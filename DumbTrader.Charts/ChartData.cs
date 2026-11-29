@@ -2,6 +2,7 @@ namespace DumbTrader.Charts;
 
 public enum PriceAdjustment { Unspecified, Unadjusted, Adjusted }
 public enum ChartMarkerKind { BuySignal, SellSignal, Entry, Exit }
+public enum ChartPriceGuideKind { Default, Short, Exit }
 
 public readonly record struct BarKey(DateOnly TradingDay, DateTime StartTime) : IComparable<BarKey>
 {
@@ -20,7 +21,7 @@ public sealed record ChartInstrument(string Symbol, string Name, string Market, 
     string PriceUnit, int PriceDecimals = 0, bool ShowTime = false);
 public sealed record ChartMetadata(string Label, string Value, DateOnly AsOf);
 public sealed record ChartMarker(BarKey Key, double Price, ChartMarkerKind Kind, string Detail);
-public sealed record ChartPriceGuide(double Price, string Label);
+public sealed record ChartPriceGuide(double Price, string Label, ChartPriceGuideKind Kind = ChartPriceGuideKind.Default);
 
 public sealed class ChartBenchmark
 {

@@ -1,12 +1,12 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Windows.Input;
+using System.Windows.Threading;
+using DumbTrader.Charts;
 using DumbTrader.Core;
 using DumbTrader.Models;
 using DumbTrader.Services;
 using Microsoft.Extensions.DependencyInjection;
-using ScottPlot;
-using ScottPlot.WPF;
 using System.IO;
 
 namespace DumbTrader.ViewModels
@@ -34,6 +34,7 @@ namespace DumbTrader.ViewModels
         private readonly LoggingService _loggingService;
         private readonly DumbTraderDbContext _dbContext;
         private readonly StockSimulationViewModel _simulationViewModel;
+        private readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
 
         // 관심 종목 리스트 바인딩
         public ObservableCollection<StrategyStockInfo> Watchlist { get; }
@@ -75,7 +76,7 @@ namespace DumbTrader.ViewModels
             {
                 if (SetProperty(ref _chartData, value))
                 {
-                    UpdatePlot();
+                    UpdateChart();
                 }
             }
         }
@@ -241,16 +242,12 @@ namespace DumbTrader.ViewModels
         public ICommand StartSimulationCommand => _simulationViewModel.StartSimulationCommand;
         public ICommand ResetSimulationCommand => _simulationViewModel.ResetSimulationCommand;
 
-        // ScottPlot WPF 컨트롤
-        public WpfPlot PlotControl { get; } = new WpfPlot();
-        private ScottPlot.Plottables.Annotation Annotation { get; set; }
-
-        private readonly DateTime _chartBaseDate = new DateTime(2000, 1, 1);
-        private readonly List<DateTime> _chartDates = new List<DateTime>();
-
-        // 데이터 X축 한계값 (OADate)
-        private double _dataMinOADate = double.NaN;
-        private double _dataMaxOADate = double.NaN;
+        private ChartData? _displayChart;
+        public ChartData? DisplayChart
+        {
+            get => _displayChart;
+            private set => SetProperty(ref _displayChart, value);
+        }
 
         // 생성자
         public StockDetailViewModel(StockDataService stockDataService,
@@ -282,61 +279,6 @@ namespace DumbTrader.ViewModels
 
             // 차트 데이터 조회
             QueryChartDataCommand = new RelayCommand(ExecuteQueryChartData);
-
-            // 마우스 호버시 가장 가까운 캔들 데이터 Annotation 표시
-            // Annotation 생성 후 바로 추가
-            Annotation = PlotControl.Plot.Add.Annotation("Hello");
-            SetAnnotation(Annotation);
-
-            PlotControl.MouseMove += (s, e) =>
-            {
-                var mouse = e.GetPosition(PlotControl);
-                var plt = PlotControl.Plot;
-                double xMin = plt.Axes.Bottom.Min;
-                double xMax = plt.Axes.Bottom.Max;
-                double width = PlotControl.ActualWidth;
-                double xCoord = xMin + (mouse.X / width) * (xMax - xMin);
-
-                // ScottPlot5.x의 CandlestickPlot에서 데이터 접근
-                var candlePlots = plt.GetPlottables().OfType<ScottPlot.Plottables.CandlestickPlot>();
-
-                // Data 접근 방식이 버전에 따라 다르므로, 만약 p.Data.GetOHLCs()가 안 되면 p.GetOHLCs() 시도 등
-                // 여기선 이전에 수정한 p.Data.GetOHLCs()를 유지
-                var ohlcData = candlePlots.SelectMany(p => p.Data.GetOHLCs()).ToList();
-
-                if (ohlcData.Any() && _chartDates.Count == ohlcData.Count)
-                {
-                    var index = (int)Math.Round(DateTime.FromOADate(xCoord).Subtract(_chartBaseDate).TotalDays);
-                    index = Math.Clamp(index, 0, ohlcData.Count - 1);
-                    var nearest = ohlcData[index];
-                    var displayDate = _chartDates[index];
-                    string text = $"Date: {displayDate:yy/MM/dd}\nOpen: {nearest.Open}\nHigh: {nearest.High}\nLow: {nearest.Low}\nClose: {nearest.Close}";
-                    Annotation.Text = text;
-                    Annotation.IsVisible = true;
-                    Annotation.Alignment = Alignment.UpperLeft;
-
-                    // compute offsets using extracted helper
-                    ComputeAnnotationOffsets(mouse.X, mouse.Y, Annotation.Text ?? string.Empty, out var offX, out var offY);
-                    Annotation.OffsetX = offX - 50;
-                    Annotation.OffsetY = offY - 5;
-
-                    //Annotation.OffsetX = (float)mouse.X;
-                    //Annotation.OffsetY = (float)mouse.Y;
-                    PlotControl.Refresh();
-                }
-                else
-                {
-                    if (Annotation.IsVisible)
-                    {
-                        Annotation.IsVisible = false;
-                        PlotControl.Refresh();
-                    }
-                }
-            };
-
-            // 마우스 상호작용(끌기/휠) 이후 X축을 데이터 범위로 강제 클램프
-            PlotControl.MouseUp += (s, e) => ClampXAxis();
-            PlotControl.MouseWheel += (s, e) => ClampXAxis();
         }
 
         private void ExecuteQueryChartData(object? parameter)
@@ -378,11 +320,15 @@ namespace DumbTrader.ViewModels
 
         private void OnStockChartDataInfoUpdated(object? sender, StockChartDataInfo e)
         {
-            // 차트 데이터가 업데이트 되었을 때 주요 정보 로그 기록
+            if (!_dispatcher.CheckAccess())
+            {
+                _ = _dispatcher.InvokeAsync(() => OnStockChartDataInfoUpdated(sender, e));
+                return;
+            }
+            if (!string.Equals(SelectedWatchlist?.Stock.shcode, e.shcode, StringComparison.OrdinalIgnoreCase)) return;
             _loggingService.Log($"차트 데이터 업데이트: 종목코드={e.shcode}, 날짜={e.cts_date}, 종가={e.diclose}");
             QueryChartData(ChartQueryPeriod.AYear);
         }
-
         private void QueryChartData(ChartQueryPeriod period)
         {
             if (SelectedWatchlist == null)
@@ -436,215 +382,11 @@ namespace DumbTrader.ViewModels
             ChartData = new ObservableCollection<StockChartData>(data);
         }
 
-        private void UpdatePlot()
+        private void UpdateChart()
         {
-            var data = ChartData
-                .OrderBy(x => x.date)
-                .ToList();
-
-            var plt = PlotControl.Plot;
-            plt.Clear();
-
-            // Annotation 생성 후 바로 추가
-            Annotation = plt.Add.Annotation("Hello");
-            SetAnnotation(Annotation);
-
-            if (data == null || data.Count == 0)
-            {
-                _chartDates.Clear();
-                PlotControl.Refresh();
-                return;
-            }
-
-            List<OHLC> ohlcs = new();
-            _chartDates.Clear();
-            for (int i = 0; i < data.Count; i++)
-            {
-                var dateTime = DateTime.ParseExact(data[i].date, "yyyyMMdd", CultureInfo.InvariantCulture);
-                _chartDates.Add(dateTime);
-                ohlcs.Add(new OHLC(
-                    data[i].open,
-                    data[i].high,
-                    data[i].low,
-                    data[i].close,
-                    _chartBaseDate.AddDays(i),
-                    TimeSpan.FromDays(1)));
-            }
-
-            // determine data X limits (OADate)
-            _dataMinOADate = ohlcs.First().DateTime.ToOADate();
-            _dataMaxOADate = ohlcs.Last().DateTime.ToOADate();
-
-            // add candlesticks
-            var candlePlot = plt.Add.Candlestick(ohlcs);
-            candlePlot.FallingColor = new ScottPlot.Color(0, 0, 255); // 파란색
-            candlePlot.RisingColor = new ScottPlot.Color(255, 0, 0); // 빨간색
-            plt.Axes.DateTimeTicksBottom();
-            if (plt.Axes.Bottom.TickGenerator is ScottPlot.TickGenerators.DateTimeAutomatic dateTimeTicks)
-            {
-                dateTimeTicks.LabelFormatter = date =>
-                {
-                    if (_chartDates.Count == 0)
-                        return string.Empty;
-
-                    var index = (int)Math.Round(date.Subtract(_chartBaseDate).TotalDays);
-                    if (index < 0 || index >= _chartDates.Count)
-                        return string.Empty;
-
-                    return _chartDates[index].ToString("yy/MM/dd");
-                };
-            }
-
-            // 초기 보기: show last N points (or full range if fewer)
-            double fullRange = _dataMaxOADate - _dataMinOADate;
-            if (fullRange <= 0)
-            {
-                plt.Axes.SetLimitsX(_dataMinOADate - 1, _dataMaxOADate + 1);
-            }
-            else
-            {
-                // show last ~60 points (or full) — adjust as desired
-                double desiredWidth = Math.Min(fullRange, 60); //60 days
-                plt.Axes.SetLimitsX(Math.Max(_dataMinOADate, _dataMaxOADate - desiredWidth), _dataMaxOADate);
-            }
-
-            // 자동 Y축 스케일링 설정
-            plt.Axes.ContinuouslyAutoscale = true;
-            plt.Axes.ContinuousAutoscaleAction = (RenderPack rp) =>
-            {
-                // 현재 보이는 날짜 범위
-                DateTime start = DateTime.FromOADate(rp.Plot.Axes.Bottom.Min);
-                DateTime end = DateTime.FromOADate(rp.Plot.Axes.Bottom.Max);
-
-                // 해당 범위에 속하는 데이터만 필터링
-                var visibleData = ohlcs
-                    .Where(d => d.DateTime >= start && d.DateTime <= end)
-                    .ToList();
-
-                int min = 0;
-                int max = 0;
-                foreach (var ohlc in visibleData)
-                {
-                    if (ohlc.Low < min || min == 0)
-                        min = (int)ohlc.Low;
-                    if (ohlc.High > max)
-                        max = (int)ohlc.High;
-                }
-                min = (int)(min * 0.999);
-                max = (int)(max * 1.001);
-                // set vertical axis limits to that range
-                rp.Plot.Axes.SetLimitsY(min, max);
-            };
-
-
-            // refresh view
-            PlotControl.Refresh();
-
-            // Ensure current X axis is within data bounds (in case autoscale or user action moved it)
-            ClampXAxis();
-        }
-
-        /// <summary>
-        /// Clamp X axis to data range so user can't pan beyond left/right data edges.
-        /// Called after user interactions (MouseUp / MouseWheel) and after plot creation.
-        /// </summary>
-        private void ClampXAxis()
-        {
-            var plt = PlotControl.Plot;
-            double min = plt.Axes.Bottom.Min;
-            double max = plt.Axes.Bottom.Max;
-
-            double dataMin = _dataMinOADate;
-            double dataMax = _dataMaxOADate;
-
-            if (double.IsNaN(dataMin) || double.IsNaN(dataMax))
-                return;
-
-            // X축 양 끝 빈 공간 확보를 위한 마진 (예: 1일 분량)
-            double margin = 2.0; 
-            double clampedMin = dataMin - margin;
-            double clampedMax = dataMax + margin;
-
-            double width = max - min;
-            double dataRange = clampedMax - clampedMin;
-
-            if (width >= dataRange)
-            {
-                // If viewport wider than data, show entire data range with margin
-                plt.Axes.SetLimitsX(clampedMin, clampedMax);
-            }
-            else
-            {
-                if (min < clampedMin)
-                {
-                    // shifted too far left
-                    plt.Axes.SetLimitsX(clampedMin, clampedMin + width);
-                }
-                else if (max > clampedMax)
-                {
-                    // shifted too far right
-                    plt.Axes.SetLimitsX(clampedMax - width, clampedMax);
-                }
-                // otherwise within bounds -> nothing to do
-            }
-
-            PlotControl.Refresh();
-        }
-
-        /// <summary>
-        /// Compute annotation offsets (OffsetX, OffsetY) such that the annotation
-        /// remains visible within the PlotControl. Uses a simple text-size heuristic.
-        /// </summary>
-        private void ComputeAnnotationOffsets(double mouseX, double mouseY, string text, out float offsetX, out float offsetY)
-        {
-            // Use fixed annotation size to simplify positioning
-            const double margin = 8.0; // padding from cursor or from edges
-            const double estimatedWidth = 90.0; // fixed annotation width
-            const double estimatedHeight = 95.0; // fixed annotation height
-
-            double x = mouseX;
-            double y = mouseY;
-
-            double finalOffsetX;
-            double finalOffsetY;
-
-            // If placing to the right would overflow the control bounds, place to the left of the cursor
-            if (PlotControl.ActualWidth > 0 && x + estimatedWidth + margin > PlotControl.ActualWidth)
-            {
-                finalOffsetX = x - estimatedWidth - margin;
-            }
-            else
-            {
-                finalOffsetX = x + margin;
-            }
-
-            // If placing below would overflow the control bounds, place above the cursor
-            if (PlotControl.ActualHeight > 0 && y + estimatedHeight + margin > PlotControl.ActualHeight)
-            {
-                finalOffsetY = y - estimatedHeight - margin;
-            }
-            else
-            {
-                finalOffsetY = y + margin;
-            }
-
-            // clamp to visible area
-            if (finalOffsetX < margin) finalOffsetX = margin;
-            if (finalOffsetY < margin) finalOffsetY = margin;
-
-            offsetX = (float)finalOffsetX;
-            offsetY = (float)finalOffsetY;
-        }
-
-        private void SetAnnotation(ScottPlot.Plottables.Annotation anno)
-        {
-            anno.IsVisible = false; // 초기에는 표시 안 함
-            anno.LabelBackgroundColor = ScottPlot.Colors.Yellow.WithAlpha(0.7);
-            anno.LabelFontColor = ScottPlot.Colors.Black;
-            anno.LabelBorderColor = ScottPlot.Colors.Black;
-            anno.LabelBorderWidth = 1;
-            anno.LabelShadowColor = ScottPlot.Colors.Transparent;
-            anno.LabelFontName = Fonts.Detect("한국어");
+            var stock = SelectedWatchlist?.Stock;
+            DisplayChart = stock is null ? null : StockChartDataAdapter.Create(
+                StockChartDataAdapter.Instrument(stock.shcode, stock.hname, stock.gubun, "일봉"), ChartData);
         }
 
         private static string GetSelectedStrategyOrEmpty(string? strategyPath, ObservableCollection<string> availableFiles)

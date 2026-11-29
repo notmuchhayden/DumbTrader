@@ -2,13 +2,12 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.Globalization;
 using System.Windows.Input;
+using System.Windows.Threading;
 using DumbTrader.Charts;
 using DumbTrader.Core;
 using DumbTrader.Models;
 using DumbTrader.Services;
 using Microsoft.EntityFrameworkCore;
-using ScottPlot;
-using ScottPlot.WPF;
 
 namespace DumbTrader.ViewModels
 {
@@ -18,6 +17,7 @@ namespace DumbTrader.ViewModels
         private readonly StrategyEvolutionRuntime _evolution;
         private readonly IDbContextFactory<DumbTraderDbContext> _dbFactory;
         private long _dailyLoadVersion;
+        private readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
         private readonly StockRealDataService _stockRealDataService;
         private readonly LoggingService _loggingService;
         private readonly StockStrategyWorkQueue _strategyWork;
@@ -25,7 +25,6 @@ namespace DumbTrader.ViewModels
             IReadOnlyList<StockStrategyPriceLevel> Levels)> _pendingStrategyLevels = new();
         private long _strategyGeneration;
         private bool _shuttingDown;
-        private readonly OFutureChartMarkers _markers;
         private readonly OFutureChartEventHistory _signals = new();
         private readonly Dictionary<string, IReadOnlyList<StockStrategyPriceLevel>> _levels = new();
         private readonly Dictionary<string, SortedDictionary<DateTime, StockMinuteBar>> _minutes = new();
@@ -49,7 +48,7 @@ namespace DumbTrader.ViewModels
             set
             {
                 if (SetProperty(ref _chartPeriod, value))
-                    UpdatePlot();
+                    UpdateChart();
             }
         }
         private bool _isReceivingRealData = false;
@@ -76,26 +75,20 @@ namespace DumbTrader.ViewModels
                     _ = LoadSelectedChartDataAsync();
                     _savedMinutes = [];
                     _ = LoadSelectedMinutesAsync(value?.shcode);
-                    UpdatePlot();
+                    UpdateChart();
                 }
             }
         }
 
-        private ChartData? _dailyChartData;
-        public ChartData? DailyChartData
+        private ChartData? _displayChart;
+        public ChartData? DisplayChart
         {
-            get => _dailyChartData;
-            private set => SetProperty(ref _dailyChartData, value);
+            get => _displayChart;
+            private set => SetProperty(ref _displayChart, value);
         }
 
-        // 1분봉, 주봉, 월봉 차트
-        public WpfPlot PlotControl { get; } = new WpfPlot();
-        private readonly DateTime _chartBaseDate = new DateTime(2000, 1, 1);
-        private readonly List<DateTime> _chartDates = new();
         private List<StockChartData> _selectedChartData = new();
         private RealS3_K3_Data? _latestSelectedRealData;
-        private double _dataMinOADate = double.NaN;
-        private double _dataMaxOADate = double.NaN;
 
         // 종목 선택 명령 (예: 상세보기로 이동)
         public ICommand SelectStockCommand { get; }
@@ -119,14 +112,13 @@ namespace DumbTrader.ViewModels
             _minuteStore = minuteStore;
             _stockDataService = stockDataService;
             stockDataService.StockMinuteBarsUpdated += (_, bars) =>
-                _ = PlotControl.Dispatcher.InvokeAsync(() => ApplyServerMinuteBars(bars));
-            _markers = new(PlotControl);
+                _ = _dispatcher.InvokeAsync(() => ApplyServerMinuteBars(bars));
             _evolution.StockChartEvent += (_, marker) =>
             {
-                if (PlotControl.Dispatcher.CheckAccess()) AddSignal(marker);
-                else _ = PlotControl.Dispatcher.InvokeAsync(() => AddSignal(marker));
+                if (_dispatcher.CheckAccess()) AddSignal(marker);
+                else _ = _dispatcher.InvokeAsync(() => AddSignal(marker));
             };
-            var chartTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+            var chartTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
             chartTimer.Tick += (_, _) =>
             {
                 MaintainMinutes();
@@ -139,14 +131,14 @@ namespace DumbTrader.ViewModels
                     }
                 if (!_chartDirty) return;
                 _chartDirty = false;
-                UpdatePlot(preserveView: true);
+                UpdateChart();
             };
             chartTimer.Start();
 
             Watchlist = _strategyService.StrategyStocks;
 
             _stockRealDataService.RealDataUpdated += OnRealDataUpdated;
-            stockDataService.StockChartDataInfoUpdated += (_, chart) => _ = PlotControl.Dispatcher.InvokeAsync(() =>
+            stockDataService.StockChartDataInfoUpdated += (_, chart) => _ = _dispatcher.InvokeAsync(() =>
             {
                 if (SelectedStockCard?.shcode != chart.shcode) return;
                 _ = LoadSelectedChartDataAsync();
@@ -161,9 +153,6 @@ namespace DumbTrader.ViewModels
             InitStockCards();
 
             SelectedStockCard = StockCards.FirstOrDefault();
-
-            PlotControl.MouseUp += (_, _) => ClampXAxis();
-            PlotControl.MouseWheel += (_, _) => ClampXAxis();
         }
 
         private void OnWatchlistChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -246,9 +235,9 @@ namespace DumbTrader.ViewModels
         private void OnRealDataUpdated(object? sender, RealS3_K3_Data e)
         {
             if (_shuttingDown) return;
-            if (!PlotControl.Dispatcher.CheckAccess())
+            if (!_dispatcher.CheckAccess())
             {
-                _ = PlotControl.Dispatcher.InvokeAsync(() => OnRealDataUpdated(sender, e));
+                _ = _dispatcher.InvokeAsync(() => OnRealDataUpdated(sender, e));
                 return;
             }
             if (e.price > 0 && DateTime.TryParseExact(e.chetime, "HHmmss", CultureInfo.InvariantCulture,
@@ -300,7 +289,7 @@ namespace DumbTrader.ViewModels
             _pendingStrategyLevels[quote.shcode] = (generation, strategy, signal.StockPriceLevels);
             if (signal.Message is not ("BUY" or "SELL") || !DateTime.TryParseExact(quote.chetime, "HHmmss",
                 CultureInfo.InvariantCulture, DateTimeStyles.None, out var time)) return;
-            _ = PlotControl.Dispatcher.InvokeAsync(() =>
+            _ = _dispatcher.InvokeAsync(() =>
             {
                 if (date == StockMinuteBarStore.MarketNow.Date && IsCurrentStrategy(quote.shcode, generation, strategy))
                     AddSignal(new(Guid.NewGuid(), date.Add(time.TimeOfDay), quote.price, signal.Count,
@@ -321,206 +310,30 @@ namespace DumbTrader.ViewModels
             }
         }
 
-        private void UpdatePlot(bool preserveView = false)
-        {
-            if (ChartPeriod == "일봉")
-            {
-                UpdateDailyChart();
-                return;
-            }
-
-            var plot = PlotControl.Plot;
-            var previousMin = plot.Axes.Bottom.Min;
-            var previousMax = plot.Axes.Bottom.Max;
-            var previousDataMax = _dataMaxOADate;
-            var wasAtEnd = previousMax >= previousDataMax;
-            plot.Clear();
-            plot.HideLegend();
-            _markers.Draw([], _ => null, false);
-            _chartDates.Clear();
-
-            if (SelectedStockCard == null)
-            {
-                _dataMinOADate = double.NaN;
-                _dataMaxOADate = double.NaN;
-                PlotControl.Refresh();
-                return;
-            }
-
-            var chartData = _selectedChartData
-                .Select(CloneChartData)
-                .ToList();
-
-            var latestRealData = _latestSelectedRealData;
-
-            if (latestRealData != null)
-            {
-                ApplyLatestRealData(chartData, latestRealData);
-            }
-            var minute = ChartPeriod == "1분봉";
-            if (minute)
-                chartData = GetMinuteChart(SelectedStockCard.shcode);
-            else if (ChartPeriod is "주봉" or "월봉")
-                chartData = AggregateChartBars(chartData);
-
-            if (chartData.Count == 0)
-            {
-                _dataMinOADate = double.NaN;
-                _dataMaxOADate = double.NaN;
-                PlotControl.Refresh();
-                return;
-            }
-
-            var ohlcs = new List<OHLC>(chartData.Count);
-            for (var i = 0; i < chartData.Count; i++)
-            {
-                if (!DateTime.TryParseExact(chartData[i].date, minute ? "yyyyMMddHHmm" : "yyyyMMdd", CultureInfo.InvariantCulture,
-                        DateTimeStyles.None, out var date))
-                {
-                    continue;
-                }
-
-                _chartDates.Add(date);
-                ohlcs.Add(new OHLC(
-                    chartData[i].open,
-                    chartData[i].high,
-                    chartData[i].low,
-                    chartData[i].close,
-                    _chartBaseDate.AddDays(ohlcs.Count),
-                    TimeSpan.FromDays(1)));
-            }
-
-            if (ohlcs.Count == 0)
-            {
-                _dataMinOADate = double.NaN;
-                _dataMaxOADate = double.NaN;
-                PlotControl.Refresh();
-                return;
-            }
-
-            var candles = plot.Add.Candlestick(ohlcs);
-            candles.FallingColor = new ScottPlot.Color(0, 0, 255);
-            candles.RisingColor = new ScottPlot.Color(255, 0, 0);
-            var slots = _chartDates.Select((date, index) => (date, index))
-                .ToDictionary(item => item.date, item => _chartBaseDate.AddDays(item.index).ToOADate());
-            _markers.Draw(_signals.ForSymbol(SelectedStockCard.shcode),
-                time => slots.TryGetValue(ChartBucket(time), out var x) ? x : null, false);
-            if (!_evolution.HasActiveVersion("Stock", SelectedStockCard.shcode)
-                && _levels.TryGetValue(SelectedStockCard.shcode, out var levels))
-            {
-                foreach (var level in levels.Where(level => double.IsFinite(level.Price) && level.Price > 0))
-                {
-                    var line = plot.Add.HorizontalLine(level.Price, color: Colors.DarkGreen);
-                    line.LinePattern = LinePattern.Dashed;
-                    line.LegendText = $"{level.Label} {level.Price:G10}";
-                }
-                if (levels.Count > 0)
-                {
-                    plot.Legend.BackgroundColor = Colors.White.WithOpacity(0.55);
-                    plot.Legend.ShadowColor = Colors.Transparent;
-                    plot.ShowLegend();
-                }
-            }
-
-            plot.Axes.DateTimeTicksBottom();
-            if (plot.Axes.Bottom.TickGenerator is ScottPlot.TickGenerators.DateTimeAutomatic ticks)
-            {
-                ticks.LabelFormatter = date =>
-                {
-                    var index = (int)Math.Round(date.Subtract(_chartBaseDate).TotalDays);
-                    return index >= 0 && index < _chartDates.Count
-                        ? _chartDates[index].ToString(minute ? "HH:mm" : "yy/MM/dd", CultureInfo.InvariantCulture)
-                        : string.Empty;
-                };
-            }
-
-            _dataMinOADate = ohlcs.First().DateTime.ToOADate();
-            _dataMaxOADate = ohlcs.Last().DateTime.ToOADate();
-            var firstVisible = Math.Max(_dataMinOADate - 2, _dataMaxOADate - 60);
-            plot.Axes.SetLimitsX(firstVisible, _dataMaxOADate + 2);
-            if (preserveView && double.IsFinite(previousDataMax) && previousMax > previousMin)
-            {
-                var shift = wasAtEnd ? _dataMaxOADate - previousDataMax : 0;
-                plot.Axes.SetLimitsX(previousMin + shift, previousMax + shift);
-            }
-
-            // 컨트롤 크기나 현재 보이는 X축 범위가 바뀔 때마다 해당 구간에 맞게 Y축을 조정한다.
-            plot.Axes.ContinuouslyAutoscale = true;
-            plot.Axes.ContinuousAutoscaleAction = renderPack =>
-            {
-                var visibleStart = DateTime.FromOADate(renderPack.Plot.Axes.Bottom.Min);
-                var visibleEnd = DateTime.FromOADate(renderPack.Plot.Axes.Bottom.Max);
-                var visibleCandles = ohlcs
-                    .Where(x => x.DateTime >= visibleStart && x.DateTime <= visibleEnd)
-                    .ToList();
-
-                if (visibleCandles.Count == 0)
-                {
-                    return;
-                }
-
-                var (minPrice, maxPrice) = _markers.IncludeVisiblePrices(visibleStart.ToOADate(), visibleEnd.ToOADate(),
-                    visibleCandles.Min(x => x.Low), visibleCandles.Max(x => x.High));
-                var priceMargin = Math.Max(1, (maxPrice - minPrice) * 0.05);
-                renderPack.Plot.Axes.SetLimitsY(minPrice - priceMargin, maxPrice + priceMargin);
-            };
-
-            PlotControl.Refresh();
-            ClampXAxis();
-        }
-
-        private void UpdateDailyChart()
+        private void UpdateChart()
         {
             if (SelectedStockCard is not { } card)
             {
-                DailyChartData = null;
+                DisplayChart = null;
                 return;
             }
 
-            var rows = _selectedChartData.ToList();
-            if (_latestSelectedRealData is { } quote)
-                ApplyLatestRealData(rows, quote);
-            var stock = Watchlist.FirstOrDefault(item => item.Stock.shcode == card.shcode)?.Stock;
-            var market = stock?.gubun switch { "1" => "KOSPI", "2" => "KOSDAQ", _ => "" };
-            var instrument = new ChartInstrument(card.shcode, card.hname, market, "일봉", "원");
-            var levels = _evolution.HasActiveVersion("Stock", card.shcode)
-                ? [] : _levels.GetValueOrDefault(card.shcode) ?? [];
-            DailyChartData = StockDashboardChartData.Create(instrument, rows, _signals.ForSymbol(card.shcode), levels);
-        }
-
-        private void ClampXAxis()
-        {
-            if (double.IsNaN(_dataMinOADate) || double.IsNaN(_dataMaxOADate))
-            {
-                return;
-            }
-
-            const double margin = 2.0;
-            var allowedMin = _dataMinOADate - margin;
-            var allowedMax = _dataMaxOADate + margin;
-            var currentMin = PlotControl.Plot.Axes.Bottom.Min;
-            var currentMax = PlotControl.Plot.Axes.Bottom.Max;
-            var currentWidth = currentMax - currentMin;
-            var allowedWidth = allowedMax - allowedMin;
-
-            if (currentWidth >= allowedWidth)
-            {
-                PlotControl.Plot.Axes.SetLimitsX(allowedMin, allowedMax);
-            }
-            else if (currentMin < allowedMin)
-            {
-                PlotControl.Plot.Axes.SetLimitsX(allowedMin, allowedMin + currentWidth);
-            }
-            else if (currentMax > allowedMax)
-            {
-                PlotControl.Plot.Axes.SetLimitsX(allowedMax - currentWidth, allowedMax);
-            }
+            List<StockChartData> rows;
+            if (ChartPeriod == "1분봉")
+                rows = GetMinuteChart(card.shcode);
             else
             {
-                return;
+                rows = _selectedChartData.ToList();
+                if (_latestSelectedRealData is { } quote)
+                    ApplyLatestRealData(rows, quote);
+                if (ChartPeriod is "주봉" or "월봉")
+                    rows = AggregateChartBars(rows);
             }
 
-            PlotControl.Refresh();
+            var stock = Watchlist.FirstOrDefault(item => item.Stock.shcode == card.shcode)?.Stock;
+            var instrument = StockChartDataAdapter.Instrument(card.shcode, card.hname, stock?.gubun, ChartPeriod);
+            var levels = _evolution.HasActiveVersion("Stock", card.shcode) ? null : _levels.GetValueOrDefault(card.shcode);
+            DisplayChart = StockChartDataAdapter.Create(instrument, rows, _signals.ForSymbol(card.shcode), levels);
         }
 
         private async Task LoadSelectedChartDataAsync()
@@ -542,26 +355,6 @@ namespace DumbTrader.ViewModels
                 _chartDirty = true;
             }
             catch (Exception ex) { _loggingService.Log($"[주식 차트] {symbol} · 일봉 조회 실패: {ex.Message}"); }
-        }
-
-        private static StockChartData CloneChartData(StockChartData source)
-        {
-            return new StockChartData
-            {
-                shcode = source.shcode,
-                date = source.date,
-                open = source.open,
-                high = source.high,
-                low = source.low,
-                close = source.close,
-                jdiff_vol = source.jdiff_vol,
-                value = source.value,
-                jongchk = source.jongchk,
-                rate = source.rate,
-                pricechk = source.pricechk,
-                ratevalue = source.ratevalue,
-                sign = source.sign
-            };
         }
 
         private void EnsureSession(DateTime date)
@@ -690,24 +483,17 @@ namespace DumbTrader.ViewModels
                 }).ToList();
         }
 
-        private DateTime ChartBucket(DateTime time) => ChartPeriod switch
-        {
-            "1분봉" => time.AddTicks(-(time.Ticks % TimeSpan.TicksPerMinute)),
-            "주봉" => time.Date.AddDays(-(((int)time.DayOfWeek + 6) % 7)),
-            "월봉" => new DateTime(time.Year, time.Month, 1),
-            _ => time.Date
-        };
-
         private List<StockChartData> AggregateChartBars(IEnumerable<StockChartData> bars) =>
             bars.Select(bar => (Bar: bar, Date: DateTime.TryParseExact(bar.date, "yyyyMMdd",
                     CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ? (DateTime?)date : null))
                 .Where(item => item.Date.HasValue).OrderBy(item => item.Date)
-                .GroupBy(item => ChartBucket(item.Date!.Value))
+                .GroupBy(item => StockChartDataAdapter.BucketStart(item.Date!.Value, ChartPeriod))
                 .Select(group => new StockChartData
                 {
                     date = group.Key.ToString("yyyyMMdd", CultureInfo.InvariantCulture),
                     open = group.First().Bar.open, high = group.Max(item => item.Bar.high),
-                    low = group.Min(item => item.Bar.low), close = group.Last().Bar.close
+                    low = group.Min(item => item.Bar.low), close = group.Last().Bar.close,
+                    jdiff_vol = group.Sum(item => item.Bar.jdiff_vol)
                 }).ToList();
 
         private static void ApplyLatestRealData(List<StockChartData> chartData, RealS3_K3_Data realData)

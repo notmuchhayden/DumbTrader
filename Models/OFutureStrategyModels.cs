@@ -47,7 +47,7 @@ namespace DumbTrader.Models
 
     public enum OFutureChartEventKind { Signal, Entry, Exit }
 
-    public sealed record OFutureChartBar(DateTime Timestamp, double Open, double High, double Low, double Close);
+    public sealed record OFutureChartBar(DateTime Timestamp, double Open, double High, double Low, double Close, long Volume = 0);
 
     public sealed record OFutureChartEvent(
         Guid Id, DateTime Timestamp, double Price, long Quantity, string Action, OFutureChartEventKind Kind,

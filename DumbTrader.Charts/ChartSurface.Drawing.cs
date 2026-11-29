@@ -27,6 +27,8 @@ internal sealed partial class ChartSurface
     private static readonly Pen ZeroLine = MakePen(ColorBrush(137, 152, 174), 1, DashStyles.Dash);
     private static readonly Pen CursorLine = MakePen(ColorBrush(72, 92, 119), 1, DashStyles.Dash);
     private static readonly Pen GuideLine = MakePen(Guide, 1, DashStyles.Dash);
+    private static readonly Pen ShortGuideLine = MakePen(Sell, 1, DashStyles.Dash);
+    private static readonly Pen ExitGuideLine = MakePen(Signal, 1, DashStyles.Dash);
     private static readonly Pen RiseLine = MakePen(Rise);
     private static readonly Pen FallLine = MakePen(Fall);
     private static readonly Pen FlatLine = MakePen(Muted);
@@ -62,7 +64,7 @@ internal sealed partial class ChartSurface
     }
 
     private sealed record Panel(Rect Legend, Rect Bounds, Axis Axis, bool DrawZero);
-    private sealed record Layout(Panel? Comparison, Panel Price, Panel Macd, Rect PlotArea, Rect TimeAxis, Rect Volume)
+    private sealed record Layout(Panel? Comparison, Panel Price, Panel? Macd, Rect PlotArea, Rect TimeAxis, Rect Volume)
     {
         public double Left => Price.Bounds.Left;
         public double Width => Price.Bounds.Width;
@@ -86,7 +88,8 @@ internal sealed partial class ChartSurface
         _layout = null;
         var count = Series.Bars.Count;
         if (count == 0) return;
-        if (ActualWidth < 240 || ActualHeight < 140)
+        var indicators = _owner.ShowIndicators;
+        if (ActualWidth < (_owner.Compact ? 170 : 240) || ActualHeight < (indicators ? 140 : 58))
         {
             DrawText(grid, "차트 영역을 넓혀 주세요", Muted, 12, 8, 5);
             return;
@@ -96,30 +99,35 @@ internal sealed partial class ChartSurface
         var (price, comparison, macd, maxVolume) = Ranges(first, last);
         var priceLabels = PriceLabels(first, last);
         var comparisonLabels = VisibleLabel(first, last, Series.ComparisonAt, ComparisonText, Relative);
-        var macdLabels = new[]
+        var macdLabels = indicators ? new[]
         {
             LastLabel(first, last, i => Series.At(i).Macd, MacdText, Macd),
             LastLabel(first, last, i => Series.At(i).Signal, MacdText, Signal),
             LastLabel(first, last, i => Series.At(i).Histogram, MacdText, Muted)
-        }.OfType<AxisLabel>().ToArray();
+        }.OfType<AxisLabel>().ToArray() : [];
 
         var hasComparison = Series.ComparisonBaseDay.HasValue;
         var compact = ActualHeight < 245;
-        var timeHeight = 27d;
+        var timeHeight = _owner.Compact ? 22d : 27d;
         var available = ActualHeight - timeHeight;
         var compareHeight = hasComparison ? available * (compact ? 0.23 : 0.20) : 0;
-        var macdHeight = available * (compact ? 0.28 : 0.25);
+        var macdHeight = indicators ? available * (compact ? 0.28 : 0.25) : 0;
         var priceHeight = available - compareHeight - macdHeight;
-        var left = 13 + Math.Max(Text("0000.00만", Muted, 10).Width, Text(VolumeText(maxVolume, maxVolume), Muted, 10).Width);
+        var leftSample = _owner.Compact ? "거래량" : "0000.00만";
+        var left = 13 + Math.Max(Text(leftSample, Muted, 10).Width, Text(VolumeText(maxVolume, maxVolume), Muted, 10).Width);
         var priceStep = Math.Pow(10, -PriceDecimals);
         var priceTicks = price.Ticks(priceHeight, priceStep).Select(PriceText);
         var compareTicks = hasComparison ? comparison.Ticks(compareHeight).Select(ComparisonText) : [];
-        var macdTicks = macd.Ticks(macdHeight).Select(MacdText);
-        var right = Math.Max(76, 17 + priceTicks.Concat(compareTicks).Concat(macdTicks)
+        var macdTicks = indicators ? macd.Ticks(macdHeight).Select(MacdText) : [];
+        var right = Math.Max(_owner.Compact ? 56 : 76, 17 + priceTicks.Concat(compareTicks).Concat(macdTicks)
             .Concat(priceLabels.Concat(comparisonLabels).Concat(macdLabels).Select(label => label.Text))
             .Select(value => Text(value, Ink, 11).Width).DefaultIfEmpty().Max());
         var width = ActualWidth - left - right;
-        if (width < 70) return;
+        if (width < (_owner.Compact ? 48 : 70))
+        {
+            DrawText(grid, "차트 영역을 넓혀 주세요", Muted, 12, 8, 5);
+            return;
+        }
 
         Panel CreatePanel(double y, double height, Axis axis, bool zero, double legendHeight)
         {
@@ -128,8 +136,17 @@ internal sealed partial class ChartSurface
                 new Rect(left, y + legendHeight, width, height - legendHeight), axis, zero);
         }
         var comparePanel = hasComparison ? CreatePanel(0, compareHeight, comparison, true, !compact && width < 520 ? 40 : 22) : null;
-        var pricePanel = CreatePanel(compareHeight, priceHeight, price, false, !compact && width < 370 ? 40 : 22);
-        var macdPanel = CreatePanel(compareHeight + priceHeight, macdHeight, macd, true, !compact && width < 490 ? 40 : 22);
+        var guideLegendHeight = 0d;
+        var guides = _data!.PriceGuides;
+        if (guides.Count > 0)
+        {
+            var legendWidth = guides.Sum(guide => Text(guide.Label, Guide, 11).Width + 15);
+            guideLegendHeight = guides.Count > 1 && legendWidth > ActualWidth - 16 && priceHeight >= 96 ? 38 : 22;
+        }
+        var priceLegendHeight = indicators ? (!compact && width < 370 ? 40 : 22) : guideLegendHeight;
+        var pricePanel = CreatePanel(compareHeight, priceHeight, price, false, priceLegendHeight);
+        var macdPanel = indicators ? CreatePanel(compareHeight + priceHeight, macdHeight, macd, true,
+            !compact && width < 490 ? 40 : 22) : null;
         var plotTop = comparePanel?.Bounds.Top ?? pricePanel.Bounds.Top;
         var volume = new Rect(left, pricePanel.Bounds.Bottom - pricePanel.Bounds.Height * 0.25, width, pricePanel.Bounds.Height * 0.25);
         var layout = new Layout(comparePanel, pricePanel, macdPanel, new Rect(left, plotTop, width, available - plotTop),
@@ -137,12 +154,10 @@ internal sealed partial class ChartSurface
         _layout = layout;
         var timeTicks = CollectTimeTicks(first, last, layout);
         var priceBadges = PlaceBadges(pricePanel, priceLabels);
-        var macdBadges = PlaceBadges(macdPanel, macdLabels);
         var comparisonBadges = comparePanel is null ? [] : PlaceBadges(comparePanel, comparisonLabels);
         if (comparePanel is not null)
             DrawPanel(grid, comparePanel, ComparisonText, timeTicks, layout, comparisonBadges);
         DrawPanel(grid, pricePanel, PriceText, timeTicks, layout, priceBadges, priceStep);
-        DrawPanel(grid, macdPanel, MacdText, timeTicks, layout, macdBadges);
         DrawVolumeAxis(grid, layout.Volume, maxVolume);
         DrawTimeAxis(grid, layout, timeTicks);
 
@@ -155,8 +170,13 @@ internal sealed partial class ChartSurface
         }
         DrawPrices(prices, layout, first, last, maxVolume);
         DrawValueLabels(prices, pricePanel, priceBadges);
-        DrawMacd(prices, layout, first, last);
-        DrawValueLabels(prices, macdPanel, macdBadges);
+        if (macdPanel is not null)
+        {
+            var macdBadges = PlaceBadges(macdPanel, macdLabels);
+            DrawPanel(grid, macdPanel, MacdText, timeTicks, layout, macdBadges);
+            DrawMacd(prices, layout, macdPanel, first, last);
+            DrawValueLabels(prices, macdPanel, macdBadges);
+        }
     }
 
     private (Axis Price, Axis Comparison, Axis Macd, long MaxVolume) Ranges(int first, int last)
@@ -174,18 +194,24 @@ internal sealed partial class ChartSurface
             var values = Series.At(i);
             low = Math.Min(low, bar.Low);
             high = Math.Max(high, bar.High);
-            Include(values.Ema20, ref low, ref high);
-            Include(values.Sma50, ref low, ref high);
-            Include(values.Sma200, ref low, ref high);
+            if (_owner.ShowIndicators)
+            {
+                Include(values.Ema20, ref low, ref high);
+                Include(values.Sma50, ref low, ref high);
+                Include(values.Sma200, ref low, ref high);
+                Include(values.Macd, ref macdLow, ref macdHigh);
+                Include(values.Signal, ref macdLow, ref macdHigh);
+                Include(values.Histogram, ref macdLow, ref macdHigh);
+            }
             foreach (var marker in _markers[bar.Key])
                 Include(marker.Price, ref low, ref high);
             Include(Series.ComparisonAt(i), ref compLow, ref compHigh);
-            Include(values.Macd, ref macdLow, ref macdHigh);
-            Include(values.Signal, ref macdLow, ref macdHigh);
-            Include(values.Histogram, ref macdLow, ref macdHigh);
             maxVolume = Math.Max(maxVolume, bar.Volume);
         }
-        var minPrice = Math.Pow(10, -Math.Clamp(_data!.Instrument.PriceDecimals, 0, 8));
+        if (_owner.IncludePriceGuidesInRange)
+            foreach (var guide in _data!.PriceGuides)
+                Include(guide.Price, ref low, ref high);
+        var minPrice = Math.Pow(10, -PriceDecimals);
         return (Axis.Padded(low, high, minPrice), Axis.Padded(compLow, compHigh, 0.1),
             Axis.Padded(macdLow, macdHigh, minPrice * 0.1), maxVolume);
     }
@@ -271,8 +297,10 @@ internal sealed partial class ChartSurface
         {
             var y = axis.Pixel(guide.Price, bounds);
             if (y < bounds.Top || y > bounds.Bottom) continue;
-            dc.DrawLine(GuideLine, new(bounds.Left, y), new(bounds.Right, y));
-            DrawText(dc, guide.Label, Guide, 10, bounds.Left + 6, Math.Max(bounds.Top, y - 16));
+            var pen = PriceGuidePen(guide.Kind);
+            dc.DrawLine(pen, new(bounds.Left, y), new(bounds.Right, y));
+            if (_owner.ShowIndicators)
+                DrawText(dc, guide.Label, pen.Brush, 10, bounds.Left + 6, Math.Max(bounds.Top, y - 16));
         }
         for (var i = first; i <= last; i++)
         {
@@ -287,9 +315,12 @@ internal sealed partial class ChartSurface
             else
                 dc.DrawRectangle(pen.Brush, null, new Rect(x - half, Math.Min(open, close), half * 2, Math.Abs(close - open)));
         }
-        DrawSeries(dc, layout, layout.Price, first, last, i => Series.At(i).Ema20, EmaLine);
-        DrawSeries(dc, layout, layout.Price, first, last, i => Series.At(i).Sma50, Sma50Line);
-        DrawSeries(dc, layout, layout.Price, first, last, i => Series.At(i).Sma200, Sma200Line);
+        if (_owner.ShowIndicators)
+        {
+            DrawSeries(dc, layout, layout.Price, first, last, i => Series.At(i).Ema20, EmaLine);
+            DrawSeries(dc, layout, layout.Price, first, last, i => Series.At(i).Sma50, Sma50Line);
+            DrawSeries(dc, layout, layout.Price, first, last, i => Series.At(i).Sma200, Sma200Line);
+        }
         DrawMarkers(dc, layout, first, last);
         dc.Pop();
     }
@@ -341,9 +372,8 @@ internal sealed partial class ChartSurface
         dc.DrawGeometry(kind == ChartMarkerKind.BuySignal ? Buy : Sell, outline, shape);
     }
 
-    private void DrawMacd(DrawingContext dc, Layout layout, int first, int last)
+    private void DrawMacd(DrawingContext dc, Layout layout, Panel panel, int first, int last)
     {
-        var panel = layout.Macd;
         var bounds = panel.Bounds;
         var zero = panel.Axis.Pixel(0, bounds);
         var half = Math.Clamp(layout.Width / _view.Span * 0.32, 0.5, 15);
@@ -396,14 +426,18 @@ internal sealed partial class ChartSurface
         dc.DrawGeometry(null, pen, path);
     }
 
-    private AxisLabel[] PriceLabels(int first, int last) =>
-        new[]
+    private AxisLabel[] PriceLabels(int first, int last)
+    {
+        var close = new AxisLabel(Series.Bars[last].Close, PriceText(Series.Bars[last].Close), Ink);
+        if (!_owner.ShowIndicators) return [close];
+        return new AxisLabel?[]
         {
-            new AxisLabel(Series.Bars[last].Close, PriceText(Series.Bars[last].Close), Ink),
+            close,
             LastLabel(first, last, i => Series.At(i).Ema20, PriceText, Ema),
             LastLabel(first, last, i => Series.At(i).Sma50, PriceText, Sma50),
             LastLabel(first, last, i => Series.At(i).Sma200, PriceText, Sma200)
         }.OfType<AxisLabel>().ToArray();
+    }
 
     private static AxisLabel[] VisibleLabel(int first, int last, Func<int, double?> value, Func<double, string> format, Brush brush) =>
         LastLabel(first, last, value, format, brush) is AxisLabel label ? [label] : [];
@@ -475,7 +509,7 @@ internal sealed partial class ChartSurface
                 monthTicks = true;
             }
         }
-        if (!monthTicks || _view.Span < 35)
+        if (time || !monthTicks || _view.Span < 35)
         {
             var step = Math.Max(1, (int)Math.Ceiling(_view.Span * 80 / layout.Width));
             for (var i = first; i <= last; i += step)
@@ -541,7 +575,7 @@ internal sealed partial class ChartSurface
     {
         var x = Math.Clamp(X(index, layout), layout.Left, layout.TimeAxis.Right);
         dc.DrawLine(CursorLine, new(x, layout.PlotArea.Top), new(x, layout.TimeAxis.Top));
-        if (layout.Price.Bounds.Contains(pointer) || layout.Macd.Bounds.Contains(pointer) ||
+        if (layout.Price.Bounds.Contains(pointer) || layout.Macd?.Bounds.Contains(pointer) == true ||
             layout.Comparison?.Bounds.Contains(pointer) == true)
             dc.DrawLine(CursorLine, new(layout.Left, pointer.Y), new(layout.TimeAxis.Right, pointer.Y));
         var selected = Text(FormatDay(Series.Bars[index].Key, _data!.Instrument.ShowTime), Brushes.White, 10);
@@ -550,6 +584,20 @@ internal sealed partial class ChartSurface
         var top = layout.TimeAxis.Top + 3;
         dc.DrawRoundedRectangle(Ink, null, new Rect(left, top, width, selected.Height + 4), 3, 3);
         dc.DrawText(selected, new(left + 6, top + 2));
+        if (_owner.Compact && layout.Price.Bounds.Contains(pointer))
+            DrawCompactDetails(dc, Series.Bars[index], x, pointer.Y, layout.Price.Bounds);
+    }
+
+    private void DrawCompactDetails(DrawingContext dc, ChartBar bar, double x, double y, Rect bounds)
+    {
+        var prices = Text($"시가 {PriceText(bar.Open)}  고가 {PriceText(bar.High)}\n" +
+            $"저가 {PriceText(bar.Low)}  종가 {PriceText(bar.Close)}\n거래량 {bar.Volume.ToString("N0", Korean)}", Ink, 10);
+        var width = prices.Width + 12;
+        var height = prices.Height + 7;
+        var left = x + width + 11 <= ActualWidth ? x + 11 : Math.Max(0, x - width - 11);
+        var top = Math.Clamp(y + 9, bounds.Top, Math.Max(bounds.Top, bounds.Bottom - height));
+        dc.DrawRoundedRectangle(Brushes.White, Boundary, new Rect(left, top, width, height), 3, 3);
+        dc.DrawText(prices, new(left + 6, top + 3));
     }
 
     private void DrawLegends(DrawingContext dc, Layout layout, int index)
@@ -563,13 +611,29 @@ internal sealed partial class ChartSurface
                 ($"기준일(종목·벤치마크) {date}", Muted));
         }
         var unit = _data!.Instrument.PriceUnit;
+        if (layout.Macd is not { } macd)
+        {
+            if (_data.PriceGuides.Count > 0)
+            {
+                var bounds = new Rect(0, layout.Price.Legend.Top, ActualWidth, layout.Price.Legend.Height);
+                DrawLegend(dc, bounds, _data.PriceGuides.Select(guide => (guide.Label, PriceGuidePen(guide.Kind).Brush)).ToArray());
+            }
+            return;
+        }
         DrawLegend(dc, layout.Price.Legend, (unit.Length > 0 ? $"가격 ({unit})" : "가격", Ink),
             ($"EMA(20) {Value(values.Ema20, PriceText)}", Ema),
             ($"SMA(50) {Value(values.Sma50, PriceText)}", Sma50), ($"SMA(200) {Value(values.Sma200, PriceText)}", Sma200));
-        DrawLegend(dc, layout.Macd.Legend, (unit.Length > 0 ? $"MACD ({unit})" : "MACD", Ink),
+        DrawLegend(dc, macd.Legend, (unit.Length > 0 ? $"MACD ({unit})" : "MACD", Ink),
             ($"MACD(12, 26) {Value(values.Macd, MacdText)}", Macd), ($"시그널(9) {Value(values.Signal, MacdText)}", Signal),
             ($"히스토그램 {Value(values.Histogram, MacdText)}", Muted));
     }
+
+    private static Pen PriceGuidePen(ChartPriceGuideKind kind) => kind switch
+    {
+        ChartPriceGuideKind.Short => ShortGuideLine,
+        ChartPriceGuideKind.Exit => ExitGuideLine,
+        _ => GuideLine
+    };
 
     private void DrawLegend(DrawingContext dc, Rect bounds, params (string Text, Brush Brush)[] entries)
     {

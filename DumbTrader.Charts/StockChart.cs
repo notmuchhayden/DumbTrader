@@ -18,6 +18,18 @@ public sealed class StockChart : UserControl
         nameof(InitialVisibleBars), typeof(int), typeof(StockChart),
         new FrameworkPropertyMetadata(120), value => value is int count && count > 0);
 
+    public static readonly DependencyProperty ShowIndicatorsProperty = DependencyProperty.Register(
+        nameof(ShowIndicators), typeof(bool), typeof(StockChart),
+        new FrameworkPropertyMetadata(true, (sender, _) => ((StockChart)sender)._surface.ScheduleFrame()));
+
+    public static readonly DependencyProperty IncludePriceGuidesInRangeProperty = DependencyProperty.Register(
+        nameof(IncludePriceGuidesInRange), typeof(bool), typeof(StockChart),
+        new FrameworkPropertyMetadata(false, (sender, _) => ((StockChart)sender)._surface.ScheduleFrame()));
+
+    public static readonly DependencyProperty CompactProperty = DependencyProperty.Register(
+        nameof(Compact), typeof(bool), typeof(StockChart),
+        new FrameworkPropertyMetadata(false, (sender, _) => ((StockChart)sender).UpdateHeaderLayout()));
+
     private readonly TextBlock _title = new() { FontSize = 18, FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _summary = new()
     {
@@ -26,6 +38,7 @@ public sealed class StockChart : UserControl
     };
     private readonly TextBlock _metadata = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
     private readonly Button _latest = new() { Content = "최신으로", Padding = new Thickness(12, 4, 12, 4) };
+    private readonly DockPanel _header = new();
     private readonly ChartSurface _surface;
 
     static StockChart() => FontFamilyProperty.OverrideMetadata(typeof(StockChart),
@@ -40,20 +53,20 @@ public sealed class StockChart : UserControl
         _latest.Click += (_, _) => GoToLatest();
         _latest.VerticalAlignment = VerticalAlignment.Top;
         DockPanel.SetDock(_latest, Dock.Right);
-        var titleRow = new DockPanel();
-        titleRow.Children.Add(_latest);
-        titleRow.Children.Add(_title);
-        var header = new StackPanel { Margin = new Thickness(12, 8, 12, 5) };
-        header.Children.Add(titleRow);
-        header.Children.Add(_summary);
-        header.Children.Add(_metadata);
-        header.SizeChanged += (_, e) => _summary.Height = e.NewSize.Width >= 820 ? 18 : 36;
-        DockPanel.SetDock(header, Dock.Top);
+        var text = new StackPanel();
+        text.Children.Add(_title);
+        text.Children.Add(_summary);
+        text.Children.Add(_metadata);
+        _header.Children.Add(_latest);
+        _header.Children.Add(text);
+        _header.SizeChanged += (_, e) => _summary.Height = Compact || e.NewSize.Width >= 820 ? 18 : 36;
+        DockPanel.SetDock(_header, Dock.Top);
         var body = new DockPanel { Background = Brushes.White, ClipToBounds = true };
-        body.Children.Add(header);
+        body.Children.Add(_header);
         body.Children.Add(_surface);
         Content = body;
-        AutomationProperties.SetName(_surface, "주식 차트");
+        AutomationProperties.SetName(_surface, "시세 차트");
+        UpdateHeaderLayout();
         SetData(null);
     }
 
@@ -67,6 +80,24 @@ public sealed class StockChart : UserControl
     {
         get => (int)GetValue(InitialVisibleBarsProperty);
         set => SetValue(InitialVisibleBarsProperty, value);
+    }
+
+    public bool ShowIndicators
+    {
+        get => (bool)GetValue(ShowIndicatorsProperty);
+        set => SetValue(ShowIndicatorsProperty, value);
+    }
+
+    public bool IncludePriceGuidesInRange
+    {
+        get => (bool)GetValue(IncludePriceGuidesInRangeProperty);
+        set => SetValue(IncludePriceGuidesInRangeProperty, value);
+    }
+
+    public bool Compact
+    {
+        get => (bool)GetValue(CompactProperty);
+        set => SetValue(CompactProperty, value);
     }
 
     /// <summary>Queue a bar for the current data snapshot on the control's dispatcher.</summary>
@@ -85,16 +116,29 @@ public sealed class StockChart : UserControl
     internal ChartSurface Surface => _surface;
     internal string SummaryText => _summary.Text;
 
+    private void UpdateHeaderLayout()
+    {
+        _header.Margin = Compact ? new Thickness(5, 2, 5, 2) : new Thickness(12, 8, 12, 5);
+        _title.Visibility = Compact ? Visibility.Collapsed : Visibility.Visible;
+        _summary.Height = Compact || _header.ActualWidth >= 820 ? 18 : 36;
+        _summary.TextWrapping = Compact ? TextWrapping.NoWrap : TextWrapping.Wrap;
+        _summary.ToolTip = Compact ? _summary.Text : null;
+        _metadata.Visibility = !Compact && _metadata.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _latest.Padding = Compact ? new Thickness(5, 0, 5, 0) : new Thickness(12, 4, 12, 4);
+        _surface.ScheduleFrame();
+    }
+
     private void SetData(ChartData? data)
     {
         _surface.Replace(data);
         var instrument = data?.Instrument;
-        _title.Text = instrument is null ? "일봉 차트" : string.Join(" · ",
+        _title.Text = instrument is null ? "시세 차트" : string.Join(" · ",
             new[] { instrument.Name, instrument.Symbol, instrument.Market, instrument.Period }
                 .Where(part => !string.IsNullOrWhiteSpace(part)));
         _metadata.Text = data is null ? "" : string.Join("   ", data.Metadata.Select(item =>
             $"{item.Label} {item.Value} ({item.AsOf:yyyy-MM-dd} 기준)"));
-        _metadata.Visibility = _metadata.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _metadata.Visibility = !Compact && _metadata.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _surface.ToolTip = null;
     }
 
     internal void UpdateSummary(int index, bool atLatest)
@@ -103,6 +147,7 @@ public sealed class StockChart : UserControl
         if (index < 0 || Data is null)
         {
             _summary.Text = Data is null ? "종목을 선택하세요." : "표시할 거래 데이터가 없습니다.";
+            _summary.ToolTip = null;
             return;
         }
         var bars = _surface.Series.Bars;
@@ -120,8 +165,13 @@ public sealed class StockChart : UserControl
             if (previous != 0)
                 change += $" ({ChartSurface.Signed(100 * difference / previous, 2)}%)";
         }
-        _summary.Text = $"{date}   시가 {Price(bar.Open)}   고가 {Price(bar.High)}   저가 {Price(bar.Low)}   " +
-            $"종가 {Price(bar.Close)}{instrument.PriceUnit}   전일\u00A0대비 {change}   거래량 {bar.Volume.ToString("N0", ChartSurface.Korean)}";
+        var changeLabel = instrument.ShowTime ? "직전 봉 대비" : "전일\u00A0대비";
+        var unit = instrument.PriceUnit.Length <= 1 ? instrument.PriceUnit : $" {instrument.PriceUnit}";
+        var summary = $"{date}   시가 {Price(bar.Open)}   고가 {Price(bar.High)}   저가 {Price(bar.Low)}   " +
+            $"종가 {Price(bar.Close)}{unit}   {changeLabel} {change}   거래량 {bar.Volume.ToString("N0", ChartSurface.Korean)}";
+        _summary.Text = Compact ? $"{date}   {Price(bar.Close)}{unit}" : summary;
+        var guides = string.Join(Environment.NewLine, Data.PriceGuides.Select(guide => guide.Label));
+        _summary.ToolTip = Compact ? summary : guides.Length > 0 ? guides : null;
     }
 }
 
@@ -158,6 +208,7 @@ internal sealed partial class ChartSurface : FrameworkElement
     internal ChartSeries Series { get; } = new();
     internal ChartViewport Viewport => _view;
     internal int PriceRenderCount { get; private set; }
+    internal int VisibleMarkerCount => _shownMarkers.Count;
     protected override int VisualChildrenCount => _visuals.Count;
     protected override Visual GetVisualChild(int index) => _visuals[index];
 
@@ -233,7 +284,7 @@ internal sealed partial class ChartSurface : FrameworkElement
         ScheduleFrame();
     }
 
-    private void ScheduleFrame()
+    internal void ScheduleFrame()
     {
         if (_frame is { Status: DispatcherOperationStatus.Pending }) return;
         _frame = Dispatcher.InvokeAsync(RenderFrame, DispatcherPriority.Render);

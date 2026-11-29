@@ -2,11 +2,10 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Input;
+using DumbTrader.Charts;
 using DumbTrader.Core;
 using DumbTrader.Models;
 using DumbTrader.Services;
-using ScottPlot;
-using ScottPlot.WPF;
 
 namespace DumbTrader.ViewModels
 {
@@ -28,13 +27,8 @@ namespace DumbTrader.ViewModels
         private readonly OFutureDataService _oFutureDataService;
         private readonly LoggingService _loggingService;
         public OFutureStrategyViewModel StrategyViewModel { get; }
-        private readonly DateTime _chartBaseDate = new(2000, 1, 1);
-        private readonly List<DateTime> _chartDates = new();
-        private double _dataMinOADate = double.NaN;
-        private double _dataMaxOADate = double.NaN;
         private DateTime _requestedStartDate;
         private DateTime _requestedEndDate;
-        private ScottPlot.Plottables.Annotation _annotation = null!;
         private bool _disposed;
 
         public ObservableCollection<OFutureContract> OFutureWatchlist { get; }
@@ -70,12 +64,17 @@ namespace DumbTrader.ViewModels
             private set
             {
                 if (SetProperty(ref _chartData, value))
-                    UpdatePlot();
+                    UpdateChart();
             }
         }
 
         public ICommand QueryOFutureChartDataCommand { get; }
-        public WpfPlot PlotControl { get; } = new();
+        private ChartData? _displayChart;
+        public ChartData? DisplayChart
+        {
+            get => _displayChart;
+            private set => SetProperty(ref _displayChart, value);
+        }
 
         public OFutureDetailViewModel(OFutureDataService oFutureDataService, LoggingService loggingService,
             OFutureStrategyViewModel strategyViewModel)
@@ -89,12 +88,6 @@ namespace DumbTrader.ViewModels
             _oFutureDataService.ChartDataUpdated += OnOFutureChartDataUpdated;
             QueryOFutureChartDataCommand = new RelayCommand(_ =>
                 QueryOFutureChartData(OFutureChartQueryPeriod.AYear));
-
-            _annotation = PlotControl.Plot.Add.Annotation(string.Empty);
-            SetAnnotation(_annotation);
-            PlotControl.MouseMove += OnPlotMouseMove;
-            PlotControl.MouseUp += (_, _) => ClampXAxis();
-            PlotControl.MouseWheel += (_, _) => ClampXAxis();
         }
 
         private void OnOFutureWatchlistUpdated(object? sender, EventArgs e)
@@ -118,6 +111,7 @@ namespace DumbTrader.ViewModels
 
             OnUiThread(() =>
             {
+                if (_disposed || !string.Equals(e.Symbol, SelectedOFutureContract?.Symbol, StringComparison.OrdinalIgnoreCase)) return;
                 var filteredData = e.Data
                     .Where(data => TryParseOFutureDate(data.Date, out var date)
                         && date.Date >= _requestedStartDate.Date
@@ -173,158 +167,10 @@ namespace DumbTrader.ViewModels
             }
         }
 
-        private void UpdatePlot()
+        private void UpdateChart()
         {
-            var data = ChartData
-                .Where(item => TryParseOFutureDate(item.Date, out _))
-                .OrderBy(item => item.Date, StringComparer.Ordinal)
-                .ToList();
-
-            var plot = PlotControl.Plot;
-            plot.Clear();
-            _annotation = plot.Add.Annotation(string.Empty);
-            SetAnnotation(_annotation);
-
-            if (data.Count == 0)
-            {
-                _chartDates.Clear();
-                _dataMinOADate = double.NaN;
-                _dataMaxOADate = double.NaN;
-                PlotControl.Refresh();
-                return;
-            }
-
-            var candles = new List<OHLC>(data.Count);
-            _chartDates.Clear();
-            for (var index = 0; index < data.Count; index++)
-            {
-                TryParseOFutureDate(data[index].Date, out var tradeDate);
-                _chartDates.Add(tradeDate);
-
-                var open = data[index].Open;
-                var close = data[index].Close;
-                var high = Math.Max(data[index].High, Math.Max(open, close));
-                var low = Math.Min(data[index].Low, Math.Min(open, close));
-                candles.Add(new OHLC(
-                    open,
-                    high,
-                    low,
-                    close,
-                    _chartBaseDate.AddDays(index),
-                    TimeSpan.FromDays(1)));
-            }
-
-            _dataMinOADate = candles[0].DateTime.ToOADate();
-            _dataMaxOADate = candles[^1].DateTime.ToOADate();
-
-            var candlePlot = plot.Add.Candlestick(candles);
-            candlePlot.FallingColor = new ScottPlot.Color(0, 0, 255);
-            candlePlot.RisingColor = new ScottPlot.Color(255, 0, 0);
-            plot.Axes.DateTimeTicksBottom();
-            if (plot.Axes.Bottom.TickGenerator is ScottPlot.TickGenerators.DateTimeAutomatic dateTimeTicks)
-            {
-                dateTimeTicks.LabelFormatter = tickDate =>
-                {
-                    if (_chartDates.Count == 0) return string.Empty;
-                    var index = (int)Math.Round(tickDate.Subtract(_chartBaseDate).TotalDays);
-                    return index >= 0 && index < _chartDates.Count
-                        ? _chartDates[index].ToString("yy/MM/dd", CultureInfo.InvariantCulture)
-                        : string.Empty;
-                };
-            }
-
-            var fullRange = _dataMaxOADate - _dataMinOADate;
-            var visibleWidth = Math.Min(fullRange, 60);
-            plot.Axes.SetLimitsX(
-                fullRange <= 0 ? _dataMinOADate - 1 : Math.Max(_dataMinOADate, _dataMaxOADate - visibleWidth),
-                fullRange <= 0 ? _dataMaxOADate + 1 : _dataMaxOADate);
-
-            plot.Axes.ContinuouslyAutoscale = true;
-            plot.Axes.ContinuousAutoscaleAction = renderPack =>
-            {
-                var visibleStart = DateTime.FromOADate(renderPack.Plot.Axes.Bottom.Min);
-                var visibleEnd = DateTime.FromOADate(renderPack.Plot.Axes.Bottom.Max);
-                var visibleCandles = candles.Where(candle => candle.DateTime >= visibleStart && candle.DateTime <= visibleEnd).ToList();
-                if (visibleCandles.Count == 0) return;
-                var min = visibleCandles.Min(candle => candle.Low);
-                var max = visibleCandles.Max(candle => candle.High);
-                var padding = Math.Max((max - min) * 0.05, Math.Max(Math.Abs(min), Math.Abs(max)) * 0.001);
-                if (padding == 0) padding = 0.01;
-                renderPack.Plot.Axes.SetLimitsY(min - padding, max + padding);
-            };
-
-            PlotControl.Refresh();
-            ClampXAxis();
-        }
-
-        private void OnPlotMouseMove(object? sender, System.Windows.Input.MouseEventArgs e)
-        {
-            var mouse = e.GetPosition(PlotControl);
-            var plot = PlotControl.Plot;
-            if (PlotControl.ActualWidth <= 0) return;
-            var x = plot.Axes.Bottom.Min + mouse.X / PlotControl.ActualWidth * (plot.Axes.Bottom.Max - plot.Axes.Bottom.Min);
-            var candles = plot.GetPlottables().OfType<ScottPlot.Plottables.CandlestickPlot>()
-                .SelectMany(candlePlot => candlePlot.Data.GetOHLCs())
-                .ToList();
-
-            if (candles.Count == 0 || candles.Count != _chartDates.Count) return;
-            var index = (int)Math.Round(DateTime.FromOADate(x).Subtract(_chartBaseDate).TotalDays);
-            index = Math.Clamp(index, 0, candles.Count - 1);
-            var candle = candles[index];
-            _annotation.Text = $"Date: {_chartDates[index]:yy/MM/dd}\nOpen: {candle.Open}\nHigh: {candle.High}\nLow: {candle.Low}\nClose: {candle.Close}";
-            _annotation.IsVisible = true;
-            _annotation.Alignment = Alignment.UpperLeft;
-            ComputeAnnotationOffsets(mouse.X, mouse.Y, out var offsetX, out var offsetY);
-            _annotation.OffsetX = offsetX - 50;
-            _annotation.OffsetY = offsetY - 5;
-            PlotControl.Refresh();
-        }
-
-        private void ClampXAxis()
-        {
-            var plot = PlotControl.Plot;
-            var min = plot.Axes.Bottom.Min;
-            var max = plot.Axes.Bottom.Max;
-            if (double.IsNaN(_dataMinOADate) || double.IsNaN(_dataMaxOADate)) return;
-
-            const double margin = 2.0;
-            var leftLimit = _dataMinOADate - margin;
-            var rightLimit = _dataMaxOADate + margin;
-            var width = max - min;
-            var availableRange = rightLimit - leftLimit;
-            if (width >= availableRange)
-                plot.Axes.SetLimitsX(leftLimit, rightLimit);
-            else if (min < leftLimit)
-                plot.Axes.SetLimitsX(leftLimit, leftLimit + width);
-            else if (max > rightLimit)
-                plot.Axes.SetLimitsX(rightLimit - width, rightLimit);
-            PlotControl.Refresh();
-        }
-
-        private void ComputeAnnotationOffsets(double mouseX, double mouseY, out float offsetX, out float offsetY)
-        {
-            const double margin = 8;
-            const double estimatedWidth = 90;
-            const double estimatedHeight = 95;
-            var x = mouseX + margin;
-            var y = mouseY + margin;
-            if (PlotControl.ActualWidth > 0 && x + estimatedWidth > PlotControl.ActualWidth)
-                x = mouseX - estimatedWidth - margin;
-            if (PlotControl.ActualHeight > 0 && y + estimatedHeight > PlotControl.ActualHeight)
-                y = mouseY - estimatedHeight - margin;
-            offsetX = (float)Math.Max(margin, x);
-            offsetY = (float)Math.Max(margin, y);
-        }
-
-        private void SetAnnotation(ScottPlot.Plottables.Annotation annotation)
-        {
-            annotation.IsVisible = false;
-            annotation.LabelBackgroundColor = ScottPlot.Colors.Yellow.WithAlpha(0.7);
-            annotation.LabelFontColor = ScottPlot.Colors.Black;
-            annotation.LabelBorderColor = ScottPlot.Colors.Black;
-            annotation.LabelBorderWidth = 1;
-            annotation.LabelShadowColor = ScottPlot.Colors.Transparent;
-            annotation.LabelFontName = Fonts.Detect("한국어");
+            DisplayChart = SelectedOFutureContract is { } contract
+                ? OFutureChartDataAdapter.Daily(contract, ChartData) : null;
         }
 
         private static bool TryParseOFutureDate(string value, out DateTime date)

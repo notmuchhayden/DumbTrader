@@ -133,7 +133,7 @@ namespace DumbTrader.Services
                     barsProcessed++;
                     ledger.Mark(bar.Close);
                     lastTradingDate = bar.Timestamp;
-                    chartBars.Add(new OFutureChartBar(bar.Timestamp, bar.Open, bar.High, bar.Low, bar.Close));
+                    chartBars.Add(new OFutureChartBar(bar.Timestamp, bar.Open, bar.High, bar.Low, bar.Close, bar.Volume));
                     if (execution.Action is "BUY" or "SELL")
                     {
                         pending = new OFutureChartEvent(Guid.NewGuid(), bar.Timestamp, bar.Close,

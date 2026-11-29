@@ -9,7 +9,6 @@ using DumbTrader.ViewModels;
 using DumbTrader.Views;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
-using ScottPlot.WPF;
 
 internal static class StockDashboardChartChecks
 {
@@ -37,7 +36,7 @@ internal static class StockDashboardChartChecks
             new OFutureChartEvent(Guid.NewGuid(), timestamp, last.low, 2, "SELL",
                 OFutureChartEventKind.Exit, symbol, "검증 전략", "저장봉 검증")
         };
-        var data = StockDashboardChartData.Create(new(symbol, "검증 종목", "KRX", "일봉", "원"),
+        var data = StockChartDataAdapter.Create(new(symbol, "검증 종목", "KRX", "일봉", "원"),
             rows, events, [new("전략 기준가", last.close)]);
         var oldBars = rows.Select(row => (Row: row, Date: DateTime.TryParseExact(row.date,
             "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ? (DateTime?)date : null))
@@ -56,6 +55,20 @@ internal static class StockDashboardChartChecks
             data.Markers.Any(marker => marker.Kind == ChartMarkerKind.Entry && marker.Price == events[1].Price) &&
             data.Markers.Any(marker => marker.Kind == ChartMarkerKind.Exit && marker.Price == events[2].Price) &&
             data.PriceGuides.Single().Price == last.close, "Signal, fill, projection timestamp and existing strategy price.");
+        var periods = new Dictionary<string, ChartData> { ["일봉"] = data };
+        foreach (var period in new[] { "1분봉", "주봉", "월봉" })
+        {
+            var start = StockChartDataAdapter.BucketStart(timestamp, period);
+            var format = period == "1분봉" ? "yyyyMMddHHmm" : "yyyyMMdd";
+            var row = new StockChartData { date = start.ToString(format, CultureInfo.InvariantCulture),
+                open = last.open, high = last.high, low = last.low, close = last.close, jdiff_vol = last.jdiff_vol };
+            var snapshot = StockChartDataAdapter.Create(
+                StockChartDataAdapter.Instrument(symbol, "검증 종목", "1", period), [row], events);
+            Check(snapshot.Bars.Single().Key.StartTime == start &&
+                snapshot.Markers.Count == 3 && snapshot.Markers.All(marker => marker.Key == snapshot.Bars[0].Key),
+                $"{period} candle and event buckets match.");
+            periods.Add(period, snapshot);
+        }
 
         var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
@@ -63,23 +76,43 @@ internal static class StockDashboardChartChecks
             try
             {
                 new DumbTrader.App().InitializeComponent();
-                var model = new ScreenData(data);
+                var model = new ScreenData(periods);
                 var view = CreateView(model);
-                AssertDaily(view, data);
-                foreach (var period in new[] { "1분봉", "주봉", "월봉" })
+                AssertDashboard(view, data, indicators: true);
+                foreach (var period in periods.Keys.Where(period => period != "일봉"))
                 {
                     model.ChartPeriod = period;
                     view.UpdateLayout();
-                    var legacy = (ContentControl)view.FindName("LegacyChart");
-                    Check(legacy.Visibility == Visibility.Visible && ReferenceEquals(legacy.Content, model.PlotControl) &&
-                        ((StockChart)view.FindName("DailyChart")).Visibility == Visibility.Collapsed, period);
+                    AssertDashboard(view, periods[period], indicators: false);
                 }
-                // A new view on the same model follows the most recent period and can return to the daily chart.
                 var reopened = CreateView(model);
-                Check(ReferenceEquals(((ContentControl)reopened.FindName("LegacyChart")).Content, model.PlotControl), "Reopen legacy view.");
+                AssertDashboard(reopened, model.DisplayChart, indicators: false);
                 model.ChartPeriod = "일봉";
                 reopened.UpdateLayout();
-                AssertDaily(reopened, data);
+                AssertDashboard(reopened, data, indicators: true);
+                var detail = new StockDetailView { DataContext = model };
+                ((TabControl)detail.FindName("HistoryTabs")).SelectedIndex = 0;
+                ArrangeView(detail);
+                AssertBinding(detail, "HistoryChart", data);
+
+                var futures = new
+                {
+                    DailyChart = data, TenMinuteChart = periods["주봉"], OneMinuteChart = periods["1분봉"],
+                    DisplayChart = data, StrategyViewModel = new { SimulationChart = periods["월봉"] }
+                };
+                var futuresDashboard = new OFutureDashboardView { DataContext = futures };
+                ArrangeView(futuresDashboard);
+                AssertBinding(futuresDashboard, "DailyChart", futures.DailyChart);
+                AssertBinding(futuresDashboard, "TenMinuteChart", futures.TenMinuteChart);
+                AssertBinding(futuresDashboard, "OneMinuteChart", futures.OneMinuteChart);
+                var futuresDetail = new OFutureDetailView { DataContext = futures };
+                var tabs = (TabControl)futuresDetail.FindName("DetailTabs");
+                tabs.SelectedIndex = 0;
+                ArrangeView(futuresDetail);
+                AssertBinding(futuresDetail, "HistoryChart", futures.DisplayChart);
+                tabs.SelectedIndex = 1;
+                futuresDetail.UpdateLayout();
+                AssertBinding(futuresDetail, "SimulationChart", futures.StrategyViewModel.SimulationChart);
                 completed.SetResult();
             }
             catch (Exception error) { completed.SetException(error); }
@@ -87,37 +120,50 @@ internal static class StockDashboardChartChecks
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         await completed.Task;
-        Console.WriteLine($"PASS: {data.Bars.Count} stored daily candles, marker and guide mapping, period switching and x86 dashboard reentry.");
+        Console.WriteLine($"PASS: {data.Bars.Count} stored candles, marker and guide mapping, x86 period switching and all chart bindings.");
     }
 
     private static StockDashboardView CreateView(ScreenData model)
     {
         var view = new StockDashboardView { DataContext = model };
-        view.Measure(new Size(1200, 710));
-        view.Arrange(new Rect(0, 0, 1200, 710));
-        view.UpdateLayout();
+        ArrangeView(view);
         return view;
     }
 
-    private static void AssertDaily(StockDashboardView view, ChartData data)
+    private static void ArrangeView(FrameworkElement view)
     {
-        var daily = (StockChart)view.FindName("DailyChart");
-        var legacy = (ContentControl)view.FindName("LegacyChart");
-        Check(daily.Visibility == Visibility.Visible && ReferenceEquals(daily.Data, data)
-            && legacy.Visibility == Visibility.Collapsed && legacy.Content is null, "Daily chart and its binding.");
+        view.Measure(new Size(1200, 710));
+        view.Arrange(new Rect(0, 0, 1200, 710));
+        view.UpdateLayout();
     }
+
+    private static void AssertDashboard(StockDashboardView view, ChartData data, bool indicators)
+    {
+        AssertBinding(view, "DashboardChart", data);
+        Check(((StockChart)view.FindName("DashboardChart")).ShowIndicators == indicators, data.Instrument.Period);
+    }
+
+    private static void AssertBinding(FrameworkElement view, string name, ChartData data) =>
+        Check(view.FindName(name) is StockChart chart && ReferenceEquals(chart.Data, data),
+            $"{view.GetType().Name}.{name} binds the chart snapshot.");
 
     private static void Check(bool condition, string label)
     {
         if (!condition) throw new InvalidOperationException(label);
     }
 
-    private sealed class ScreenData(ChartData data) : ViewModelBase
+    private sealed class ScreenData(IReadOnlyDictionary<string, ChartData> periods) : ViewModelBase
     {
         private string _chartPeriod = "일봉";
-        public string ChartPeriod { get => _chartPeriod; set => SetProperty(ref _chartPeriod, value); }
+        public string ChartPeriod
+        {
+            get => _chartPeriod;
+            set
+            {
+                if (SetProperty(ref _chartPeriod, value)) OnPropertyChanged(nameof(DisplayChart));
+            }
+        }
         public IReadOnlyList<string> ChartPeriods { get; } = ["1분봉", "일봉", "주봉", "월봉"];
-        public WpfPlot PlotControl { get; } = new();
-        public ChartData DailyChartData { get; } = data;
+        public ChartData DisplayChart => periods[ChartPeriod];
     }
 }

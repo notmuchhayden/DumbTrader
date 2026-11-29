@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Text.Json;
+using DumbTrader.Charts;
 using DumbTrader.Models;
 using DumbTrader.Services;
 using DumbTrader.ViewModels;
@@ -77,6 +78,13 @@ static async Task RunTestProgramAsync(string[] args)
             await VerifyStrategyAuthoringAsync(root);
             VerifyWorkspaceTheme(root);
             Console.WriteLine("Strategy authoring checks passed.");
+        }
+        else if (args is ["--chart-only"])
+        {
+            VerifyChartEventHistory();
+            VerifyChartRefreshPolicy();
+            await VerifyFutureChartReplayAsync();
+            Console.WriteLine("Futures chart replay and WPF rendering passed.");
         }
         else if (args is ["--theme-only"])
         {
@@ -740,9 +748,9 @@ static void VerifyChartEventHistory()
 {
     var night = new DateTime(2026, 11, 17, 23, 59, 59);
     var midnight = night.AddSeconds(1);
-    Check(DumbTrader.ViewModels.OFutureChartMarkers.BucketStart(night, 10) == night.Date.AddHours(23).AddMinutes(50)
-        && DumbTrader.ViewModels.OFutureChartMarkers.BucketStart(midnight, 10) == midnight
-        && DumbTrader.ViewModels.OFutureChartMarkers.BucketStart(night, 1) == night.AddSeconds(-59),
+    Check(ChartEventAdapter.BucketStart(night, 10) == night.Date.AddHours(23).AddMinutes(50)
+        && ChartEventAdapter.BucketStart(midnight, 10) == midnight
+        && ChartEventAdapter.BucketStart(night, 1) == night.AddSeconds(-59),
         "marker mapping keeps exchange dates and minute buckets across midnight");
     var history = new OFutureChartEventHistory();
     var time = new DateTime(2026, 11, 17, 13, 0, 0, DateTimeKind.Utc);
@@ -949,45 +957,67 @@ static void VerifyRenderedChartMarkers(OFutureSimulationRunResult result)
     {
         try
         {
-            var control = new ScottPlot.WPF.WpfPlot();
-            var overlay = new DumbTrader.ViewModels.OFutureChartMarkers(control);
             var source = result.ChartEvents.ToArray();
-            var slot = source[0].Timestamp.ToOADate();
-            var sameLocation = source[1] with { Timestamp = source[0].Timestamp, Price = source[0].Price };
-            overlay.Draw(source.Concat([sameLocation]), time => time == source[0].Timestamp ? slot : null, false);
-            var rendered = control.Plot.GetPlottables().OfType<ScottPlot.Plottables.Text>().Single();
-            Check(rendered.LabelText.Contains("△● 2"), "visible marker combines co-located records and skips missing bars");
-            var style = rendered.LabelStyle;
-            using var font = new SkiaSharp.SKFont(style.Font ?? ScottPlot.Fonts.GetTypeface(style.FontName, style.Bold, style.Italic));
-            foreach (var symbol in "△▽●◆0123456789")
-                Check(font.GetGlyph(symbol) != 0, $"the chart marker font renders '{symbol}'");
-            var (min, max) = overlay.IncludeVisiblePrices(slot - 1, slot + 1, 90, 100);
-            Check(min == 90 && max == source[0].Price, "visible marker participates in the price axis");
-            DumbTrader.ViewModels.OFuturePriceGuidePlot.Draw(control.Plot, new(new OFuturePriceLevels(108, 94, 101), 0));
-            var labels = control.Plot.GetPlottables().OfType<ScottPlot.Plottables.HorizontalLine>()
-                .Select(line => line.LegendText).ToArray();
-            Check(labels.SequenceEqual(new[] { "Long entry >= 108", "Short entry <= 94" }),
-                "the price guide legend uses ASCII labels");
-            control.Plot.Axes.SetLimits(slot - 0.1, slot + 0.1, 89, 111);
-            var imagePath = Path.Combine(Directory.GetCurrentDirectory(), "chart-markers.png");
-            control.Plot.SavePng(imagePath, 640, 360);
-            Check(new FileInfo(imagePath).Length > 0, "ScottPlot renders the marker overlay");
-
-            control.Plot.Clear();
-            var minute = TimeSpan.FromMinutes(1);
-            var bars = Enumerable.Range(0, 500).Select(i =>
-                new ScottPlot.OHLC(100, 106, 99, 102, source[0].Timestamp.AddMinutes(i), minute)).ToArray();
-            var slots = bars.ToDictionary(bar => bar.DateTime, bar => bar.DateTime.ToOADate());
-            var burst = bars.SelectMany(bar => Enumerable.Range(0, 4).Select(i =>
-                source[i] with { Id = Guid.NewGuid(), Timestamp = bar.DateTime, Price = 100 + i })).ToArray();
-            control.Plot.Add.Candlestick(bars);
-            overlay.Draw(burst, time => slots.TryGetValue(time, out var x) ? x : null, false);
-            Check(control.Plot.GetPlottables().OfType<ScottPlot.Plottables.Text>().Count() == 2000,
-                "a full dashboard marker history renders without losing distinct coordinates");
-            foreach (var first in new[] { 0, 125, 400 })
+            var first = result.ChartBars.Single(bar => bar.Timestamp == source[0].Timestamp);
+            var contract = new OFutureContract { Symbol = result.Symbol, Name = result.ContractName,
+                TickSize = 0.25, CurrencyCode = result.CurrencyCode };
+            var outside = source[0] with { Price = first.High + 10 };
+            var sameLocation = source[1] with { Timestamp = first.Timestamp, Price = outside.Price };
+            var snapshot = OFutureChartDataAdapter.Simulation(contract, result with
             {
-                control.Plot.Axes.SetLimits(bars[first].DateTime.ToOADate(), bars[first + 90].DateTime.ToOADate(), 98, 107);
-                control.Plot.SavePng(imagePath, 640, 360);
+                ChartBars = [first],
+                ChartEvents = source.Skip(1).Concat([outside, sameLocation]).ToArray(),
+                PriceGuide = new(new OFuturePriceLevels(108, 94, 101), 0)
+            });
+            Check(snapshot.Bars[0].Volume == first.Volume && snapshot.Instrument.PriceDecimals == 2,
+                "chart retains simulation volume and contract precision");
+            Check(snapshot.Markers.Count == 2 && snapshot.Markers.All(marker => marker.Key == snapshot.Bars[0].Key),
+                "co-located signal and fill share the correct bar and other events are excluded");
+            Check(snapshot.PriceGuides.Select(guide => guide.Label).SequenceEqual(new[] { "Long entry >= 108", "Short entry <= 94" }),
+                "entry guide legend retains both strategy levels");
+            var control = new StockChart { Data = snapshot, ShowIndicators = false, Compact = true, InitialVisibleBars = 500 };
+            Arrange(220, 130);
+            Check(control.Surface.VisibleMarkerCount == 1,
+                "an out-of-range marker extends the price scale, and co-located events share one group");
+            Capture(220, 130);
+
+            var bars = Enumerable.Range(0, 500).Select(i =>
+                new OFutureChartBar(first.Timestamp.AddMinutes(i), 100, 106, 99, 102, 1)).ToArray();
+            var burst = bars.SelectMany(bar => Enumerable.Range(0, 4).Select(i =>
+                source[i] with { Id = Guid.NewGuid(), Timestamp = bar.Timestamp, Price = 100 + i })).ToArray();
+            control.Compact = false;
+            control.Data = OFutureChartDataAdapter.Simulation(contract, result with
+                { IntervalMinutes = 1, PeriodName = "1분봉", ChartBars = bars, ChartEvents = burst });
+            Arrange(640, 360);
+            Check(control.Surface.VisibleMarkerCount == 2000,
+                "the dashboard's marker history renders every distinct coordinate in the full range");
+            control.Surface.ZoomAt(0.5, 0.2);
+            foreach (var left in new[] { 0, 125, 400 })
+            {
+                control.Surface.PanTo(left);
+                control.Surface.RenderFrame();
+                Check(control.Surface.VisibleMarkerCount == 400, "panning clips marker groups to the visible candles");
+                Capture(640, 360);
+            }
+
+            void Arrange(int width, int height)
+            {
+                control.Measure(new System.Windows.Size(width, height));
+                control.Arrange(new System.Windows.Rect(0, 0, width, height));
+                control.UpdateLayout();
+                control.Surface.RenderFrame();
+            }
+
+            void Capture(int width, int height)
+            {
+                var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(width, height, 96, 96,
+                    System.Windows.Media.PixelFormats.Pbgra32);
+                bitmap.Render(control);
+                var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+                using var image = File.Create(Path.Combine(Directory.GetCurrentDirectory(), "chart-markers.png"));
+                encoder.Save(image);
+                Check(image.Length > 1000, "WPF renders the candle and marker chart");
             }
         }
         catch (Exception ex) { failure = ex; }

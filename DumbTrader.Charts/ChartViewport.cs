@@ -30,7 +30,7 @@ internal sealed class ChartViewport
         (Math.Max(0, (int)Math.Floor(Left)), Math.Min(count - 1, (int)Math.Ceiling(Right) - 1));
 
     private static double LimitSpan(int count, double span) =>
-        Math.Clamp(span, Math.Min(5, Math.Max(count, 1)), Math.Max(count, 1));
+        Math.Clamp(span, 1, Math.Max(count, 1));
 
     private void Set(int count, double left, double span)
     {

@@ -1,6 +1,7 @@
 <UserControl x:Class="DumbTrader.Views.OFutureDetailView"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:charts="clr-namespace:DumbTrader.Charts;assembly=DumbTrader.Charts"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:views="clr-namespace:DumbTrader.Views"
@@ -111,7 +112,8 @@
                         <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Center" VerticalAlignment="Stretch"
                                       ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
                                       Background="{StaticResource Brush.Border}" ShowsPreview="True" />
-                        <ContentControl Grid.Column="2" Content="{Binding PlotControl, Mode=OneTime}" />
+                        <charts:StockChart x:Name="HistoryChart" Grid.Column="2" Data="{Binding DisplayChart}"
+                                           ShowIndicators="False" InitialVisibleBars="61" />
                     </Grid>
                 </Grid>
                </GroupBox>
@@ -161,7 +163,8 @@
                       <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
                     <TextBlock Text="△ 매수 신호   ▽ 매도 신호   ● 모의 진입   ◆ 모의 청산" TextWrapping="Wrap" Margin="0,0,0,4" />
-                    <ContentControl Grid.Row="1" Content="{Binding StrategyViewModel.SimulationPlot}" />
+                    <charts:StockChart x:Name="SimulationChart" Grid.Row="1" Data="{Binding StrategyViewModel.SimulationChart}"
+                                       ShowIndicators="False" InitialVisibleBars="500" />
                   </Grid>
                 </Grid>
               </TabItem>

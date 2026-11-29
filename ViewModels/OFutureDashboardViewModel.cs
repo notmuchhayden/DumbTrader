@@ -1,14 +1,13 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Threading;
 using System.Windows.Input;
+using DumbTrader.Charts;
 using DumbTrader.Core;
 using DumbTrader.Models;
 using DumbTrader.Services;
-using ScottPlot;
-using ScottPlot.WPF;
 
 namespace DumbTrader.ViewModels
 {
@@ -30,11 +29,6 @@ namespace DumbTrader.ViewModels
         private bool _checkingMinuteCache;
         private IReadOnlyList<OFutureChartData> _selectedOFutureChartData = Array.Empty<OFutureChartData>();
         private OFutureRealData? _latestSelectedTrade;
-        private double _dataMinOADate = double.NaN;
-        private double _dataMaxOADate = double.NaN;
-        private bool _dailyHasPlottedData;
-        private bool _oneMinuteHasPlottedData;
-        private bool _tenMinuteHasPlottedData;
         private volatile bool _isReceivingOFutureData;
         private volatile bool _isActive;
         private bool _hasActivated;
@@ -44,7 +38,6 @@ namespace DumbTrader.ViewModels
         private readonly System.Collections.Concurrent.ConcurrentQueue<OFutureStrategySignalEventArgs> _pendingManualMarkers = new();
         private readonly ConcurrentDictionary<string, OFutureStrategySignalEventArgs> _pendingManualStatus =
             new(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<WpfPlot, OFutureChartMarkers> _chartMarkers;
         private bool _chartMarkersDirty;
         private bool _oneMinutePlotDirty;
         private bool _tenMinutePlotDirty;
@@ -88,8 +81,15 @@ namespace DumbTrader.ViewModels
             || _lastLiveTradeReceivedAtUtc is null || DateTime.UtcNow - _lastLiveTradeReceivedAtUtc.Value > TimeSpan.FromSeconds(30);
         public string DashboardStatusText => $"{ConnectionStatus} · {ReceivingStatus} · 실시간 {(IsTradeStale ? "오래됨/캐시" : "최신")} · 수신 {LastTradeReceivedText} · 저장 {LastTradeStoredText} · {RequestStatus}";
 
-        public WpfPlot OneMinutePlot { get; } = new();
-        public WpfPlot TenMinutePlot { get; } = new();
+        private ChartData? _oneMinuteChart;
+        private ChartData? _tenMinuteChart;
+        private ChartData? _dailyChart;
+        public ChartData? OneMinuteChart { get => _oneMinuteChart; private set => SetProperty(ref _oneMinuteChart, value); }
+        public ChartData? TenMinuteChart { get => _tenMinuteChart; private set => SetProperty(ref _tenMinuteChart, value); }
+        public ChartData? DailyChart { get => _dailyChart; private set => SetProperty(ref _dailyChart, value); }
+
+        private bool HasMinuteChartBars => OneMinuteChart?.Bars.Count > 0 || TenMinuteChart?.Bars.Count > 0;
+
         public string OneMinuteRange { get => _oneMinuteRange; private set => SetProperty(ref _oneMinuteRange, value); }
 
         public string SelectedContractName => SelectedOFutureCard?.Name ?? string.Empty;
@@ -114,7 +114,6 @@ namespace DumbTrader.ViewModels
 
         public ObservableCollection<OFutureContract> OFutureWatchlist { get; }
         public ObservableCollection<OFutureCardViewModel> OFutureCards { get; } = new();
-        public WpfPlot PlotControl { get; } = new();
 
         private OFutureCardViewModel? _selectedOFutureCard;
         public OFutureCardViewModel? SelectedOFutureCard
@@ -235,12 +234,6 @@ namespace DumbTrader.ViewModels
             _sessionService = sessionService;
             _strategyService = strategyService;
             _evolution = evolution;
-            _chartMarkers = new()
-            {
-                [PlotControl] = new(PlotControl),
-                [OneMinutePlot] = new(OneMinutePlot),
-                [TenMinutePlot] = new(TenMinutePlot)
-            };
             _tradeFlushTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             _tradeFlushTimer.Tick += (_, _) =>
             {
@@ -281,10 +274,6 @@ namespace DumbTrader.ViewModels
 
             RebuildOFutureCards();
             SelectedOFutureCard = OFutureCards.FirstOrDefault();
-            PlotControl.MouseUp += (_, _) => ClampXAxis();
-            PlotControl.MouseWheel += (_, _) => ClampXAxis();
-            ConfigureMinutePlotInteraction(OneMinutePlot);
-            ConfigureMinutePlotInteraction(TenMinutePlot);
         }
 
         private void OnOFutureWatchlistUpdated(object? sender, EventArgs e)
@@ -1006,89 +995,29 @@ namespace DumbTrader.ViewModels
 
         private void RefreshMinutePlots(bool preserveView = true, bool updateOne = true, bool updateTen = true)
         {
-            var tradeDate = OneMinuteRange == "Latest" ? LatestMinuteTradeDate(_oneMinuteBars, _tenMinuteBars) : null;
+            var tradeDate = LatestMinuteTradeDate(_oneMinuteBars, _tenMinuteBars);
             var dateChanged = tradeDate != _minutePlotTradeDate;
-            var hadBars = _oneMinuteHasPlottedData || _tenMinuteHasPlottedData;
+            var hadBars = HasMinuteChartBars;
             _minutePlotTradeDate = tradeDate;
             if (updateOne || dateChanged)
-                UpdateMinutePlot(OneMinutePlot, _oneMinuteBars, 1, preserveView && !dateChanged);
+            {
+                if (!preserveView || dateChanged) OneMinuteChart = null;
+                OneMinuteChart = BuildMinuteChart(_oneMinuteBars, 1);
+            }
             if (updateTen || dateChanged)
-                UpdateMinutePlot(TenMinutePlot, _tenMinuteBars, 10, preserveView && !dateChanged);
-            if (dateChanged || hadBars != (_oneMinuteHasPlottedData || _tenMinuteHasPlottedData))
+            {
+                if (!preserveView || dateChanged) TenMinuteChart = null;
+                TenMinuteChart = BuildMinuteChart(_tenMinuteBars, 10);
+            }
+            if (dateChanged || hadBars != HasMinuteChartBars)
                 ShowCachedMinuteStatus();
         }
 
-        private void UpdateMinutePlot(WpfPlot control, IReadOnlyList<OFutureMinuteChartData> data, int interval, bool preserveView)
+        private ChartData? BuildMinuteChart(IReadOnlyList<OFutureMinuteChartData> rows, int interval)
         {
-            var plot = control.Plot;
-            var previousMin = plot.Axes.Bottom.Min;
-            var previousMax = plot.Axes.Bottom.Max;
-            var hadPlottedData = ReferenceEquals(control, OneMinutePlot) ? _oneMinuteHasPlottedData : _tenMinuteHasPlottedData;
-            var hasPreviousView = preserveView && hadPlottedData && double.IsFinite(previousMin) && double.IsFinite(previousMax) && previousMax > previousMin;
-            plot.Axes.ContinuouslyAutoscale = false;
-            plot.Clear();
-            var ordered = GetMinuteBarsForPlot(data, OneMinuteRange, _minutePlotTradeDate, DateTime.Today);
-            // Use consecutive plotting slots so missing minutes/session breaks do not create empty horizontal space.
-            var plotEpoch = new DateTime(2000, 1, 1);
-            var slotWidth = TimeSpan.FromMinutes(interval);
-            var candles = ordered.Select((bar, index) => new OHLC(bar.Open, bar.High, bar.Low, bar.Close,
-                plotEpoch + TimeSpan.FromTicks(slotWidth.Ticks * index), slotWidth)).ToArray();
-            var slots = new Dictionary<(string Date, string Time), double>();
-            for (var i = 0; i < ordered.Length; i++)
-                slots[(ordered[i].Date, ordered[i].Time)] = candles[i].DateTime.ToOADate();
-            if (candles.Length > 0)
-            {
-                plot.Add.Candlestick(candles);
-                plot.Axes.DateTimeTicksBottom();
-                if (plot.Axes.Bottom.TickGenerator is ScottPlot.TickGenerators.DateTimeAutomatic ticks)
-                    ticks.LabelFormatter = tick => FormatMinuteTick(tick, ordered, plotEpoch, interval);
-                _chartMarkers[control].Draw(SelectedChartEvents(), timestamp =>
-                {
-                    var bucket = OFutureChartMarkers.BucketStart(timestamp, interval);
-                    var key = (bucket.ToString("yyyyMMdd", CultureInfo.InvariantCulture),
-                        bucket.ToString("HHmmss", CultureInfo.InvariantCulture));
-                    return slots.TryGetValue(key, out var x) ? x : null;
-                }, false);
-                OFuturePriceGuidePlot.Draw(plot, SelectedPriceGuide());
-                plot.Axes.AutoScale();
-                if (hasPreviousView) plot.Axes.SetLimitsX(previousMin, previousMax);
-
-                plot.Axes.ContinuouslyAutoscale = true;
-                plot.Axes.ContinuousAutoscaleAction = renderPack =>
-                {
-                    var minX = renderPack.Plot.Axes.Bottom.Min;
-                    var maxX = renderPack.Plot.Axes.Bottom.Max;
-                    var firstIndex = Math.Clamp((int)Math.Floor((minX - plotEpoch.ToOADate()) * 1440 / interval) - 1, 0, ordered.Length - 1);
-                    var lastIndex = Math.Clamp((int)Math.Ceiling((maxX - plotEpoch.ToOADate()) * 1440 / interval) + 1, 0, ordered.Length - 1);
-                    var visible = ordered.Skip(firstIndex).Take(lastIndex - firstIndex + 1).ToArray();
-                    if (visible.Length == 0) return;
-                    var (min, max) = _chartMarkers[control].IncludeVisiblePrices(minX, maxX,
-                        visible.Min(bar => bar.Low), visible.Max(bar => bar.High));
-                    // A daily or ten-minute guide can sit far outside the visible intraday price range.
-                    // Keep the minute scale based on visible prices; off-screen guides remain in the legend.
-                    var padding = CalculateMinutePricePadding(min, max);
-                    renderPack.Plot.Axes.SetLimitsY(min - padding, max + padding);
-                };
-            }
-            else
-            {
-                _chartMarkers[control].Draw([], _ => null, false);
-                OFuturePriceGuidePlot.Draw(plot, null);
-            }
-            if (ReferenceEquals(control, OneMinutePlot)) _oneMinuteHasPlottedData = candles.Length > 0;
-            else _tenMinuteHasPlottedData = candles.Length > 0;
-            control.Refresh();
-        }
-
-        private double CalculateMinutePricePadding(double min, double max)
-        {
-            var range = max - min;
-            if (double.IsFinite(range) && range > 0) return range * 0.05;
-
-            var tickSize = SelectedOFutureContract?.TickSize ?? 0;
-            if (double.IsFinite(tickSize) && tickSize > 0) return tickSize * 2;
-
-            return Math.Max(Math.Max(Math.Abs(min), Math.Abs(max)) * 0.00001, 0.00000001);
+            if (SelectedOFutureContract is not { } contract) return null;
+            var bars = GetMinuteBarsForPlot(rows, OneMinuteRange, _minutePlotTradeDate, DateTime.Today);
+            return OFutureChartDataAdapter.Minute(contract, interval, bars, SelectedChartEvents(), SelectedPriceGuide());
         }
 
         private IEnumerable<OFutureChartEvent> SelectedChartEvents() =>
@@ -1099,47 +1028,6 @@ namespace DumbTrader.ViewModels
             _completedBarStrategies.TryGetValue(symbol, out var evaluator) &&
             !_evolution.HasActiveVersion("OFuture", symbol)
                 ? evaluator.PriceGuide : null;
-
-        private static string FormatMinuteTick(DateTime tick, IReadOnlyList<OFutureMinuteChartData> bars, DateTime plotEpoch, int interval)
-        {
-            var index = (int)Math.Round((tick - plotEpoch).TotalMinutes / interval);
-            if (index < 0 || index >= bars.Count) return string.Empty;
-            var bar = bars[index];
-            return DateTime.TryParseExact(bar.Date + bar.Time, "yyyyMMddHHmmss", CultureInfo.InvariantCulture,
-                DateTimeStyles.None, out var tradeTime)
-                ? tradeTime.ToString("MM/dd HH:mm", CultureInfo.InvariantCulture)
-                : string.Empty;
-        }
-
-        private void ConfigureMinutePlotInteraction(WpfPlot control)
-        {
-            var pan = control.UserInputProcessor.UserActionResponses
-                .OfType<ScottPlot.Interactivity.UserActionResponses.MouseDragPan>().FirstOrDefault();
-            if (pan is not null) pan.LockY = true;
-            control.MouseUp += (_, _) => ClampMinuteXAxis(control);
-            control.MouseWheel += (_, _) => ClampMinuteXAxis(control);
-        }
-
-        private void ClampMinuteXAxis(WpfPlot control)
-        {
-            var isOneMinute = ReferenceEquals(control, OneMinutePlot);
-            var data = isOneMinute ? _oneMinuteBars : _tenMinuteBars;
-            var interval = isOneMinute ? 1 : 10;
-            var count = GetMinuteBarsForPlot(data, OneMinuteRange, _minutePlotTradeDate, DateTime.Today).Length;
-            if (count == 0) return;
-            var axis = control.Plot.Axes.Bottom;
-            var slotDays = interval / 1440.0;
-            var epoch = new DateTime(2000, 1, 1).ToOADate();
-            var allowedMin = epoch - slotDays / 2;
-            var allowedMax = epoch + (count - 1) * slotDays + slotDays / 2;
-            var currentMin = axis.Min;
-            var currentMax = axis.Max;
-            var width = currentMax - currentMin;
-            var allowedWidth = allowedMax - allowedMin;
-            if (width >= allowedWidth) control.Plot.Axes.SetLimitsX(allowedMin, allowedMax);
-            else if (currentMin < allowedMin) control.Plot.Axes.SetLimitsX(allowedMin, allowedMin + width);
-            else if (currentMax > allowedMax) control.Plot.Axes.SetLimitsX(allowedMax - width, allowedMax);
-        }
 
         internal static string? LatestMinuteTradeDate(
             IReadOnlyList<OFutureMinuteChartData> oneMinuteBars, IReadOnlyList<OFutureMinuteChartData> tenMinuteBars)
@@ -1179,7 +1067,7 @@ namespace DumbTrader.ViewModels
 
         private void ShowCachedMinuteStatus(string? detail = null)
         {
-            var display = (_oneMinuteHasPlottedData || _tenMinuteHasPlottedData)
+            var display = HasMinuteChartBars
                 ? OFutureChartCachePolicy.ParseDate(_minutePlotTradeDate) is { } date
                     ? $"최근 거래일 {date:yyyy-MM-dd} 분봉 표시" : "선택 기간의 분봉 표시"
                 : _sessionService.IsConnected ? "선택 기간에 분봉이 없습니다"
@@ -1336,100 +1224,13 @@ namespace DumbTrader.ViewModels
 
         private void UpdatePlot(bool preserveView = true)
         {
-            var plot = PlotControl.Plot;
-            var previousMin = plot.Axes.Bottom.Min;
-            var previousMax = plot.Axes.Bottom.Max;
-            var hasPreviousView = preserveView && _dailyHasPlottedData
-                && double.IsFinite(previousMin) && double.IsFinite(previousMax) && previousMax > previousMin;
-            plot.Clear();
-            plot.HideLegend();
-            _chartMarkers[PlotControl].Draw([], _ => null, true);
-
-            if (SelectedOFutureCard is null)
-            {
-                _dataMinOADate = double.NaN;
-                _dataMaxOADate = double.NaN;
-                _dailyHasPlottedData = false;
-                PlotControl.Refresh();
-                return;
-            }
-
-            var chartData = _selectedOFutureChartData.Where(IsValidDailyBar).ToList();
-
-            var candles = new List<OHLC>(chartData.Count);
-            foreach (var item in chartData.OrderBy(item => item.Date, StringComparer.Ordinal))
-            {
-                if (!DateTime.TryParseExact(item.Date, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
-                    continue;
-                candles.Add(new OHLC(item.Open, item.High, item.Low, item.Close, date, TimeSpan.FromDays(1)));
-            }
-
-            if (candles.Count == 0)
-            {
-                _dataMinOADate = double.NaN;
-                _dataMaxOADate = double.NaN;
-                _dailyHasPlottedData = false;
-                PlotControl.Refresh();
-                return;
-            }
-
-            var candlePlot = plot.Add.Candlestick(candles);
-            var dates = candles.Select(candle => candle.DateTime.Date).ToHashSet();
-            _chartMarkers[PlotControl].Draw(SelectedChartEvents(),
-                timestamp => dates.Contains(timestamp.Date) ? timestamp.Date.ToOADate() : null, false);
-            var priceLevels = OFuturePriceGuidePlot.Draw(plot, SelectedPriceGuide());
-            candlePlot.FallingColor = new ScottPlot.Color(0, 0, 255);
-            candlePlot.RisingColor = new ScottPlot.Color(255, 0, 0);
-            plot.Axes.DateTimeTicksBottom();
-            if (plot.Axes.Bottom.TickGenerator is ScottPlot.TickGenerators.DateTimeAutomatic ticks)
-            {
-                ticks.LabelFormatter = tickDate => tickDate.ToString("yy/MM/dd", CultureInfo.InvariantCulture);
-            }
-
-            _dataMinOADate = candles[0].DateTime.ToOADate();
-            _dataMaxOADate = candles[^1].DateTime.ToOADate();
-            _dailyHasPlottedData = true;
-            if (hasPreviousView) plot.Axes.SetLimitsX(previousMin, previousMax);
-            else plot.Axes.SetLimitsX(Math.Max(_dataMinOADate - 2, _dataMaxOADate - 60), _dataMaxOADate + 2);
-            plot.Axes.ContinuouslyAutoscale = true;
-            plot.Axes.ContinuousAutoscaleAction = renderPack =>
-            {
-                var start = DateTime.FromOADate(renderPack.Plot.Axes.Bottom.Min);
-                var end = DateTime.FromOADate(renderPack.Plot.Axes.Bottom.Max);
-                var visible = candles.Where(candle => candle.DateTime >= start && candle.DateTime <= end).ToList();
-                if (visible.Count == 0) return;
-                var (min, max) = _chartMarkers[PlotControl].IncludeVisiblePrices(start.ToOADate(), end.ToOADate(),
-                    visible.Min(candle => candle.Low), visible.Max(candle => candle.High));
-                foreach (var level in priceLevels) { min = Math.Min(min, level); max = Math.Max(max, level); }
-                var padding = Math.Max((max - min) * 0.05, Math.Max(Math.Abs(min), Math.Abs(max)) * 0.001);
-                if (padding == 0) padding = 0.01;
-                renderPack.Plot.Axes.SetLimitsY(min - padding, max + padding);
-            };
-
-            PlotControl.Refresh();
-            ClampXAxis();
-        }
-
-        private void ClampXAxis()
-        {
-            if (double.IsNaN(_dataMinOADate) || double.IsNaN(_dataMaxOADate)) return;
-            const double margin = 2;
-            var allowedMin = _dataMinOADate - margin;
-            var allowedMax = _dataMaxOADate + margin;
-            var currentMin = PlotControl.Plot.Axes.Bottom.Min;
-            var currentMax = PlotControl.Plot.Axes.Bottom.Max;
-            var width = currentMax - currentMin;
-            var allowedWidth = allowedMax - allowedMin;
-
-            if (width >= allowedWidth)
-                PlotControl.Plot.Axes.SetLimitsX(allowedMin, allowedMax);
-            else if (currentMin < allowedMin)
-                PlotControl.Plot.Axes.SetLimitsX(allowedMin, allowedMin + width);
-            else if (currentMax > allowedMax)
-                PlotControl.Plot.Axes.SetLimitsX(allowedMax - width, allowedMax);
-            else return;
-
-            PlotControl.Refresh();
+            if (!preserveView) DailyChart = null;
+            DailyChart = SelectedOFutureContract is { } contract
+                ? OFutureChartDataAdapter.Daily(contract,
+                    _selectedOFutureChartData.Where(row => IsValidDailyBar(row) &&
+                        string.Equals(row.Symbol, contract.Symbol, StringComparison.OrdinalIgnoreCase)),
+                    SelectedChartEvents(), SelectedPriceGuide())
+                : null;
         }
 
         private static void OnUiThread(Action action)

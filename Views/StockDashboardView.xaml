@@ -89,7 +89,6 @@
 
         <GridSplitter Grid.Row="2" Height="4" HorizontalAlignment="Stretch" VerticalAlignment="Center" Background="{StaticResource Brush.Border}" Margin="0,6"/>
 
-        <!-- CartesianChart 오른쪽/하단 영역 -->
         <Border Grid.Row="3" Style="{StaticResource PanelSurface}" Padding="8">
         <DockPanel>
             <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,4">
@@ -108,33 +107,18 @@
                     </TextBlock.Style>
                 </TextBlock>
             </StackPanel>
-            <Grid>
-                <ContentControl x:Name="LegacyChart">
-                    <ContentControl.Style>
-                        <Style TargetType="ContentControl">
-                            <Setter Property="Content" Value="{Binding PlotControl}" />
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding ChartPeriod}" Value="일봉">
-                                    <Setter Property="Visibility" Value="Collapsed" />
-                                    <Setter Property="Content" Value="{x:Null}" />
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </ContentControl.Style>
-                </ContentControl>
-                <charts:StockChart x:Name="DailyChart" Data="{Binding DailyChartData}" InitialVisibleBars="61">
-                    <charts:StockChart.Style>
-                        <Style TargetType="charts:StockChart">
-                            <Setter Property="Visibility" Value="Collapsed" />
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding ChartPeriod}" Value="일봉">
-                                    <Setter Property="Visibility" Value="Visible" />
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </charts:StockChart.Style>
-                </charts:StockChart>
-            </Grid>
+            <charts:StockChart x:Name="DashboardChart" Data="{Binding DisplayChart}" InitialVisibleBars="61">
+                <charts:StockChart.Style>
+                    <Style TargetType="charts:StockChart">
+                        <Setter Property="ShowIndicators" Value="False" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding ChartPeriod}" Value="일봉">
+                                <Setter Property="ShowIndicators" Value="True" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </charts:StockChart.Style>
+            </charts:StockChart>
         </DockPanel>
         </Border>
     </Grid>

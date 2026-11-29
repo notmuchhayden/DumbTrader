@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="DumbTrader.Charts.Demo" />
+    <InternalsVisibleTo Include="StrategyEvolution.Tests" />
   </ItemGroup>
 </Project>

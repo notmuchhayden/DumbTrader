@@ -30,7 +30,7 @@ Visual Studio에서 `DumbTrader.Charts.Demo`를 시작 프로젝트로 선택하
 
 두 새 프로젝트를 솔루션의 Debug·Release 구성에 모두 등록한다. 메인 프로젝트가 저장소 루트에 있으므로 `DefaultItemExcludes`에 `DumbTrader.Charts\**`와 `DumbTrader.Charts.Demo\**`를 추가해 새 C#·XAML과 빌드 산출물의 중복 포함을 방지한다. 라이브러리는 Any CPU로 빌드하고 메인 앱 이식 시 기존 x86 프로세스에서도 확인한다. [솔루션](../DumbTrader.sln) · [메인 프로젝트 설정](../DumbTrader.csproj)
 
-현재 국내주식 대시보드는 ViewModel이 `WpfPlot`을 소유한다. 실제 거래일을 연속된 가상 날짜에 매핑하고 줌 범위, 가격축, 전략 마커와 가격 가이드선을 관리한다. 새 컨트롤은 XAML에 두고 ViewModel은 표시 데이터를 제공한다. 현재의 거래 공백 압축, 과거 구간을 보는 중의 위치 보존, 마커 가격을 포함한 자동 범위를 이식 기준으로 삼는다. [국내주식 대시보드](../ViewModels/StockDashboardViewModel.cs) · [현재 차트 호스트](../Views/StockDashboardView.xaml) · [기존 마커 처리](../ViewModels/OFutureChartMarkers.cs)
+이식 전 국내주식 대시보드는 ViewModel이 `WpfPlot`을 소유하고 거래일을 연속된 가상 날짜에 매핑했다. 새 컨트롤은 XAML에 두고 ViewModel은 표시 데이터를 제공한다. 거래 공백 압축, 과거 구간을 보는 중의 위치 보존, 마커 가격을 포함한 자동 범위를 이식 기준으로 삼는다. [국내주식 대시보드](../ViewModels/StockDashboardViewModel.cs) · [차트 호스트](../Views/StockDashboardView.xaml) · [신호·체결 변환](../ViewModels/ChartEventAdapter.cs)
 
 ## 4. 데이터와 계산 규약
 
@@ -84,3 +84,9 @@ dotnet run --project .\DumbTrader.Charts.Demo -c Release -- --benchmark .\obj\ch
 Visual Studio MSBuild로 솔루션의 Debug·Release 구성을 빌드했다. `MarketRead.Tests`의 `--stock-chart <DB 사본 경로>`를 x86 .NET에서 실행해 기존 차트 입력과 대시보드 어댑터의 저장 일봉 1,998개를 대조했다. 신호·체결 시점과 가격, 전략 가격선, 1분봉·주봉·월봉 전환과 화면 재진입도 검증했다. 대시보드에는 벤치마크 데이터 소스가 없어 해당 패널을 접는다. Xing 실시간 수신은 별도 확인이 필요하다.
 
 Release 성능은 Intel Xeon E3-1225 v3, 1,130 × 640 DIP, 96 DPI에서 측정했다. 10만 봉 중 최근 500봉을 표시한 뒤 이동·확대와 마지막 봉 갱신을 각각 10초 실행했다. WPF 차트의 UI 스레드 그리기 시간 95백분위는 각각 8.64ms와 7.40ms로 33ms 목표를 충족했다. 십자선 500회 이동 중 가격·지표 레이어 재생성은 0회였다.
+
+## 9. 기존 차트 전환
+
+국내주식 대시보드의 1분봉·주봉·월봉, 국내주식 상세, 해외선물 대시보드의 일봉·1분봉·10분봉, 해외선물 상세와 시뮬레이션을 WPF 차트로 전환하고 ScottPlot 패키지를 제거했다. 해외선물 시뮬레이션은 첫 화면에서 최근 500봉을 표시하며, 휠 축소로 전체 구간을 볼 수 있다.
+
+x86에서 `MarketRead.Tests --stock-chart <DB 사본 경로>`로 주기 전환과 차트 바인딩을, `StrategyEvolution.Tests --chart-only`로 해외선물 봉 재생과 신호·체결 마커 렌더링을 확인할 수 있다.
