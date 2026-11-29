@@ -37,9 +37,9 @@ namespace DumbTrader.Services
         }
 
         // 단일 종목 실시간 데이터 구독
-        public void SubscribeStockRealData(string shcode, MarketType marketType, string owner = "dashboard")
+        public void SubscribeStockRealData(string shcode, MarketType marketType, string owner = "dashboard", bool refresh = false)
         {
-            if (_subscriptionOwners.TryGetValue(shcode, out var owners))
+            if (_subscriptionOwners.TryGetValue(shcode, out var owners) && !refresh)
             {
                 owners.Add(owner);
                 return;
@@ -55,7 +55,8 @@ namespace DumbTrader.Services
                 _K3_.AdviseRealData();
             }
             _subscribtions[shcode] = marketType;
-            _subscriptionOwners.Add(shcode, [owner]);
+            if (owners is null) _subscriptionOwners.Add(shcode, [owner]);
+            else owners.Add(owner);
         }
 
         // 단일 종목 실시간 데이터 구독 해제

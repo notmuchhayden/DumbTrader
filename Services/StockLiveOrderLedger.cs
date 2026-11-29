@@ -46,6 +46,49 @@ public sealed class StockLiveOrderLedger(IDbContextFactory<DumbTraderDbContext> 
         finally { _gate.Release(); }
     }
 
+    internal async Task MarkNotSentAsync(Guid id)
+    {
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await using var db = await factory.CreateDbContextAsync().ConfigureAwait(false);
+            var order = await db.StockLiveOrders.FindAsync(id).ConfigureAwait(false);
+            if (order is not { State: StockLiveOrderState.Submitting }) return;
+            order.State = StockLiveOrderState.Rejected;
+            await db.SaveChangesAsync().ConfigureAwait(false);
+        }
+        finally { _gate.Release(); }
+    }
+
+    internal async Task ApplyReconciledOrderAsync(Guid id, LiveBrokerOrder observed)
+    {
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await using var db = await factory.CreateDbContextAsync().ConfigureAwait(false);
+            var order = await db.StockLiveOrders.FindAsync(id).ConfigureAwait(false);
+            if (order is null || order.Symbol != observed.Symbol || order.Quantity != observed.Quantity ||
+                order.OrderNumber is { } known && known != observed.Number || observed.Filled < order.FilledQuantity) return;
+            order.OrderNumber = observed.Number;
+            if (observed.AveragePrice is { } average) order.AverageFillPrice = average;
+            else if (observed.Filled != order.FilledQuantity) order.AverageFillPrice = 0;
+            order.FilledQuantity = observed.Filled;
+            order.CancelledQuantity = observed.State == "rejected" ? 0 : observed.Quantity - observed.Filled - observed.Remaining;
+            order.State = observed.State switch
+            {
+                "accepted" => StockLiveOrderState.Accepted,
+                "partially_filled" => StockLiveOrderState.PartiallyFilled,
+                "filled" => StockLiveOrderState.Filled,
+                "cancelled" => StockLiveOrderState.Cancelled,
+                "rejected" => StockLiveOrderState.Rejected,
+                _ => StockLiveOrderState.NeedsReview
+            };
+            await RebuildOrderAsync(db, order).ConfigureAwait(false);
+            await db.SaveChangesAsync().ConfigureAwait(false);
+        }
+        finally { _gate.Release(); }
+    }
+
     public async Task<bool> RecordBrokerEventAsync(StockBrokerOrderEvent update)
     {
         if (update.OrderNumber <= 0 || string.IsNullOrWhiteSpace(update.Account)
@@ -83,16 +126,18 @@ public sealed class StockLiveOrderLedger(IDbContextFactory<DumbTraderDbContext> 
             || (update.Code == "SC3" && update.OriginalOrderNumber == order.OrderNumber)))
             .ToListAsync().ConfigureAwait(false);
         var fills = events.Where(update => update.Code == "SC1").ToArray();
-        var filled = fills.Sum(fill => fill.Quantity);
-        var cancelled = events.Where(update => update.Code == "SC3").Sum(update => Math.Max(0, update.Quantity));
+        var eventFilled = fills.Sum(fill => fill.Quantity);
+        var filled = Math.Max(order.FilledQuantity, eventFilled);
+        var cancelled = Math.Max(order.CancelledQuantity, events.Where(update => update.Code == "SC3").Sum(update => Math.Max(0, update.Quantity)));
         order.FilledQuantity = filled;
         order.CancelledQuantity = cancelled;
-        order.AverageFillPrice = filled == 0 ? 0 : fills.Sum(fill => (decimal)fill.Quantity * fill.Price) / filled;
+        if (eventFilled == filled && filled > 0)
+            order.AverageFillPrice = fills.Sum(fill => (decimal)fill.Quantity * fill.Price) / filled;
         order.State = filled > order.Quantity || cancelled > order.Quantity - filled ? StockLiveOrderState.NeedsReview
             : filled == order.Quantity ? StockLiveOrderState.Filled
             : cancelled == order.Quantity - filled && cancelled > 0 ? StockLiveOrderState.Cancelled
             : filled > 0 ? StockLiveOrderState.PartiallyFilled
-            : events.Any(update => update.Code == "SC4") ? StockLiveOrderState.Rejected
+            : order.State == StockLiveOrderState.Rejected || events.Any(update => update.Code == "SC4") ? StockLiveOrderState.Rejected
             : StockLiveOrderState.Accepted;
     }
 }

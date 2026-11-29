@@ -15,6 +15,7 @@ namespace DumbTrader.Services
         private readonly IDbContextFactory<DumbTraderDbContext> _dbFactory;
         private readonly OFutureDataService? _oFutureDataService;
         private readonly LoggingService _loggingService;
+        private readonly MarketReadState? _marketReadState;
         private readonly RoslynScriptRunner _scriptRunner = new();
         private readonly string _configPath;
         private readonly Dictionary<string, OFutureStrategyAssignment> _assignments = new(StringComparer.OrdinalIgnoreCase);
@@ -30,10 +31,11 @@ namespace DumbTrader.Services
         public OFutureStrategyService(
             IDbContextFactory<DumbTraderDbContext> dbFactory,
             OFutureDataService oFutureDataService,
-            LoggingService loggingService)
+            LoggingService loggingService, MarketReadState? marketReadState = null)
             : this(dbFactory, loggingService)
         {
             _oFutureDataService = oFutureDataService;
+            _marketReadState = marketReadState;
             LoadConfig();
             SynchronizeWatchlist();
             _oFutureDataService.WatchlistUpdated += OnWatchlistUpdated;
@@ -63,7 +65,7 @@ namespace DumbTrader.Services
                 return $"전략 파일을 찾을 수 없음: {assignment.MainStrategyPath}";
             if (GetStrategyContractMismatch(assignment) is { } mismatch) return mismatch;
             if (CompletedBarInterval(assignment) is { } interval)
-                return $"전략 준비됨: {assignment.MainStrategyPath} · {(interval == 0 ? "일봉" : "10분봉")} 확정 대기 · 페이퍼 전용";
+                return $"전략 준비됨: {assignment.MainStrategyPath} · {(interval == 0 ? "일봉" : $"{interval}분봉")} 확정 대기 · 페이퍼 전용";
             return $"전략 준비됨: {assignment.MainStrategyPath} · OVC 신호 대기 · 주문 미전송";
         }
 
@@ -111,6 +113,9 @@ namespace DumbTrader.Services
                     isSimulation: false, seedMoney: 0, cancellationToken: cancellationToken).ConfigureAwait(false);
                 if (result.MainResult is { Success: true, Message: "BUY" or "SELL" or "HOLD" } signal)
                 {
+                    if (signal.Message is "BUY" or "SELL")
+                        _marketReadState?.RecordSignal("OFuture", realData.Symbol, "live", signal.Message, signal.Count,
+                            RoslynScriptRunner.ComputeHash(code), DateTimeOffset.UtcNow);
                     RaiseSignalUpdated(new OFutureStrategySignalEventArgs(
                         realData.Symbol, assignment.Contract.Name, signal.Message, signal.Count, realData.ReceivedAtUtc,
                         requestGeneration: requestGeneration)
@@ -195,6 +200,8 @@ namespace DumbTrader.Services
         private static (string Symbol, int Interval)? NamedCompletedBarStrategy(string path)
         {
             if (!string.Equals(Path.GetExtension(path), ".cs", StringComparison.OrdinalIgnoreCase)) return null;
+            if (StrategySourceFiles.Installed.FindFutureMain(path) is { Details: var details })
+                return (details.Symbol, details.IntervalMinutes);
             var name = Path.GetFileNameWithoutExtension(path);
             var separator = name.IndexOf('_');
             if (separator < 0 || separator == name.Length - 1) return null;
@@ -226,11 +233,14 @@ namespace DumbTrader.Services
             _dbFactory.CreateDbContextAsync(cancellationToken);
 
         internal void LogCompletedBarResult(OFutureStrategyAssignment assignment, int interval, DateTime timestamp,
-            StrategyExecutionResult result)
+            StrategyExecutionResult result, string sourceHash, DateTimeOffset observedAtUtc)
         {
             var evaluation = interval == 0 ? $"일봉 {timestamp:yyyy-MM-dd}" : $"{interval}분봉 {timestamp:yyyy-MM-dd HH:mm}";
             _loggingService.LogFutureStrategyResult(assignment.Contract.Symbol, assignment.MainStrategyPath,
                 $"{evaluation} · 페이퍼", result.Action, result.MainResult?.Count ?? 0);
+            if (result.Action is "BUY" or "SELL")
+                _marketReadState?.RecordSignal("OFuture", assignment.Contract.Symbol, "paper", result.Action,
+                    result.MainResult?.Count ?? 0, sourceHash, observedAtUtc);
         }
 
         private async Task<StrategyExecutionResult> RunMainScriptAsync(
@@ -279,6 +289,8 @@ namespace DumbTrader.Services
             if (string.IsNullOrWhiteSpace(fileName) || Path.GetFileName(fileName) != fileName
                 || !string.Equals(Path.GetExtension(fileName), ".cs", StringComparison.OrdinalIgnoreCase))
                 return null;
+            if (StrategySourceFiles.Installed.FindFutureMain(fileName) is { } generated)
+                return generated.Path;
             var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "strategy", "ofuture", "main", fileName);
             return File.Exists(path) ? path : null;
         }

@@ -1,5 +1,9 @@
 using DumbTrader.Views;
+using DumbTrader.Mcp;
+using DumbTrader.Services;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Data.Sqlite;
 using System.IO;
 using System.Windows;
 
@@ -10,6 +14,8 @@ namespace DumbTrader
         private ServiceProvider? _serviceProvider;
         private ViewModels.OFutureDashboardViewModel? _dashboardViewModel;
         private ViewModels.StockDashboardViewModel? _stockDashboardViewModel;
+        private MarketPipeBridge? _marketBridge;
+        private MarketFeedObserver? _marketFeed;
         public static IServiceProvider? ServiceProvider { get; private set; }
 
         protected override void OnStartup(StartupEventArgs e)
@@ -38,7 +44,20 @@ namespace DumbTrader
             var services = new ServiceCollection();
             
 
-            services.AddDbContextFactory<Services.DumbTraderDbContext>();
+            var databasePath = Path.GetFullPath("dumbtrader.db");
+            var database = new SqliteConnectionStringBuilder { DataSource = databasePath };
+            services.AddDbContextFactory<Services.DumbTraderDbContext>(options => options.UseSqlite(database.ToString()));
+            services.AddSingleton(TimeProvider.System);
+            services.AddSingleton(_ => new ClientGrants());
+            services.AddSingleton<MarketReadState>();
+            services.AddSingleton<ReadSnapshots>();
+            services.AddSingleton(sp => new MarketReadService(new MarketReadContextFactory(databasePath),
+                sp.GetRequiredService<MarketReadState>(), sp.GetRequiredService<ReadSnapshots>(),
+                sp.GetRequiredService<TimeProvider>()));
+            services.AddSingleton<MarketPipeBridge>();
+            services.AddSingleton<MarketFeedObserver>();
+            services.AddSingleton<SnapshotAnalysisService>();
+            services.AddMarketResearch();
 
             // 서비스 생성 ========================================
             // NOTE : 서비스는 생성 순서의 의존성이 있으므로, 아래 순서를 변경할 때는 의존성 관계를 반드시 확인해야 합니다.
@@ -62,10 +81,8 @@ namespace DumbTrader
             services.AddSingleton(sp => new Services.StockDataService(
                 sp.GetRequiredService<Services.DumbTraderDbContext>(),
                 sp.GetRequiredService<Services.XingTrQuerySchedulerService>()));
-            services.AddSingleton<Services.IStockOrderService>(sp => new Services.StockOrderService(
-                sp.GetRequiredService<Services.IXASessionService>(),
-                sp.GetRequiredService<Services.LoggingService>(),
-                sp.GetRequiredService<Services.XingTrQuerySchedulerService>()));
+            services.AddSingleton<Services.StockOrderService>();
+            services.AddSingleton<Services.IStockOrderService>(sp => sp.GetRequiredService<Services.StockOrderService>());
             
 
             // 주식 실시간 데이터 서비스 생성
@@ -93,7 +110,9 @@ namespace DumbTrader
             services.AddSingleton<Services.StrategyCompiler>();
             services.AddSingleton<Services.StrategyEvaluationService>();
             services.AddSingleton<Services.MarketSnapshotBuilder>();
-            services.AddSingleton<Services.ICodexStrategyGenerator, Services.CodexStrategyGenerator>();
+            services.AddSingleton<Services.CodexStrategyGenerator>();
+            services.AddSingleton<Services.ICodexStrategyGenerator>(sp => sp.GetRequiredService<Services.CodexStrategyGenerator>());
+            services.AddSingleton<Services.StrategyAuthoringService>();
             services.AddSingleton<Services.StrategyEvolutionCoordinator>();
             services.AddSingleton<Services.RiskGate>();
             services.AddSingleton<Services.PaperTradingService>();
@@ -111,7 +130,8 @@ namespace DumbTrader
             services.AddSingleton(sp => new Services.StrategyService(
                 sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<Services.DumbTraderDbContext>>(),
                 sp.GetRequiredService<Services.LoggingService>(),
-                sp.GetRequiredService<Services.StockDataService>()));
+                sp.GetRequiredService<Services.StockDataService>(),
+                sp.GetRequiredService<MarketReadState>()));
             
 
             // ViewModel 생성 ========================================
@@ -153,7 +173,8 @@ namespace DumbTrader
                 sp.GetRequiredService<Services.OFutureChartStoreService>(),
                 sp.GetRequiredService<Services.IXASessionService>(),
                 sp.GetRequiredService<Services.OFutureStrategyService>(),
-                sp.GetRequiredService<Services.StrategyEvolutionRuntime>()
+                sp.GetRequiredService<Services.StrategyEvolutionRuntime>(),
+                sp.GetRequiredService<OFutureLiveBarStore>()
             ));
             // 계정관리 ViewModel 등록
             services.AddTransient(sp => new ViewModels.AccountViewModel(
@@ -193,6 +214,15 @@ namespace DumbTrader
 
             // 데이터베이스와 테이블 자동 생성
             _serviceProvider.GetRequiredService<Services.DumbTraderDbContext>().EnsureCreatedAndExtended();
+            _marketBridge = _serviceProvider.GetRequiredService<MarketPipeBridge>();
+            try
+            {
+                if (_serviceProvider.GetRequiredService<ClientGrants>().Current.Enabled) _marketBridge.Start();
+            }
+            catch (Exception ex)
+            {
+                _serviceProvider.GetRequiredService<LoggingService>().Log($"로컬 MCP 설정 로드 실패 ({ex.GetType().Name})");
+            }
 
             // Prevent app from shutting down when the login dialog closes
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -213,6 +243,10 @@ namespace DumbTrader
 
                 if (splashResult == true)
                 {
+                    _marketFeed = _serviceProvider.GetRequiredService<MarketFeedObserver>();
+                    _serviceProvider.GetRequiredService<OFutureLiveBarStore>();
+                    _serviceProvider.GetRequiredService<StrategyOperationRuntime>().Start();
+                    _serviceProvider.GetRequiredService<ResearchRuntime>().Start();
                     _serviceProvider.GetRequiredService<Services.StrategyEvolutionRuntime>();
                     // Ensure we don't create a second MainWindow if one already exists
                     var existing = Current?.Windows.OfType<MainWindow>().FirstOrDefault();
@@ -247,6 +281,8 @@ namespace DumbTrader
 
         protected override void OnExit(ExitEventArgs e)
         {
+            _marketBridge?.Dispose();
+            _marketFeed?.Dispose();
             _stockDashboardViewModel?.StopBackgroundStrategyWork();
             try
             {

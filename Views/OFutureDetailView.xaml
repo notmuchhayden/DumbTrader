@@ -168,6 +168,9 @@
               <TabItem Header="전략 후보 관리">
                 <views:StrategyEvolutionView x:Name="CandidateManagement" />
               </TabItem>
+              <TabItem Header="AI 판단">
+                  <views:InstrumentResearchPanel x:Name="ResearchDetails" />
+              </TabItem>
             </TabControl>
         </Grid>
     </Grid>

@@ -7,7 +7,10 @@ using System.Collections.Concurrent;
 using System.Threading;
 using System.Threading.Tasks;
 using DumbTrader.Models;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Scripting;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Scripting;
 
 namespace DumbTrader.Services
@@ -71,7 +74,30 @@ namespace DumbTrader.Services
             return await RunScriptAsync(code, globals, timeout, cancellationToken).ConfigureAwait(false);
         }
 
-        private static string ComputeHash(string text)
+        internal IReadOnlyList<string> DiagnoseStrategy(string code, Type globalsType, CancellationToken token)
+        {
+            var syntax = CSharpSyntaxTree.ParseText(code, new CSharpParseOptions(kind: SourceCodeKind.Script),
+                cancellationToken: token).GetCompilationUnitRoot(token);
+            var externalReferences = syntax.DescendantTrivia(descendIntoTrivia: true).Select(trivia => trivia.GetStructure())
+                .OfType<DirectiveTriviaSyntax>()
+                .Where(node => node is ReferenceDirectiveTriviaSyntax or LoadDirectiveTriviaSyntax
+                    or LineDirectiveTriviaSyntax or LineSpanDirectiveTriviaSyntax)
+                .Select(node =>
+                    $"{node.GetLocation().GetLineSpan().StartLinePosition.Line + 1}행 · 외부 참조와 줄 번호 재지정 지시문은 지원하지 않습니다.")
+                .ToArray();
+            if (externalReferences.Length > 0) return externalReferences;
+
+            var script = CSharpScript.Create<ScriptResult>(code, _options, globalsType);
+            var errors = script.Compile(token).Where(item => item.Severity == DiagnosticSeverity.Error)
+                .Select(item => item.ToString()).ToList();
+            if (!syntax.Members.OfType<GlobalStatementSyntax>().Any(member => member.Statement
+                    .DescendantNodesAndSelf(node => node is not (LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax))
+                    .OfType<ReturnStatementSyntax>().Any(item => item.Expression is not null)))
+                errors.Add("주전략의 최상위 실행 경로에서 ScriptResult를 반환해야 합니다.");
+            return errors;
+        }
+
+        internal static string ComputeHash(string text)
         {
             var bytes = Encoding.UTF8.GetBytes(text);
             using var sha = SHA256.Create();

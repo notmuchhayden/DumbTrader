@@ -176,6 +176,17 @@ public partial class MainWindow : Window
         }
     }
 
+    private ResearchWindow? _researchWindow;
+
+    private void OpenResearch_Click(object sender, RoutedEventArgs e)
+    {
+        if (_researchWindow is not null) { _researchWindow.Activate(); return; }
+        var window = new ResearchWindow { Owner = this };
+        _researchWindow = window;
+        window.Closed += (_, _) => _researchWindow = null;
+        window.Show();
+    }
+
     private void OpenSettings_Click(object sender, RoutedEventArgs e)
     {
         var settings = new SettingsWindow { Owner = this };

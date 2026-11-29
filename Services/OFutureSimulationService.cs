@@ -76,6 +76,7 @@ namespace DumbTrader.Services
             var runId = Guid.NewGuid();
             OFutureChartEvent? pending = null;
             var strategy = assignment.MainStrategyPath;
+            var authored = StrategySourceFiles.Installed.FindFutureMain(strategy) is not null;
             var barsProcessed = 0;
             DateTime? lastTradingDate = null;
             string Side() => ledger.Position > 0 ? "LONG" : ledger.Position < 0 ? "SHORT" : "FLAT";
@@ -92,7 +93,8 @@ namespace DumbTrader.Services
                     var action = pending.Action == "BUY" ? StrategyAction.Buy : StrategyAction.Sell;
                     var before = ledger.Position;
                     var previousCosts = ledger.Metrics.TotalCosts;
-                    ledger.Fill(new StrategySignal(action, maxContracts, "수동 전략", 0), bar.Open);
+                    var quantity = authored ? (int)Math.Clamp(pending.Quantity, 0, maxContracts) : maxContracts;
+                    ledger.Fill(new StrategySignal(action, quantity, "수동 전략", 0), bar.Open);
                     if (before != ledger.Position)
                     {
                         chartEvents.Add(new OFutureChartEvent(Guid.NewGuid(), bar.Timestamp, bar.Open,
@@ -109,7 +111,8 @@ namespace DumbTrader.Services
                     {
                         chartEvents[^1] = pending with
                         {
-                            Detail = before == 0 ? "미체결 · 증거금 또는 비용 조건" : "미체결 · 동일 방향 포지션"
+                            Detail = quantity == 0 ? "미체결 · 신호 수량이 0 이하"
+                                : before == 0 ? "미체결 · 증거금 또는 비용 조건" : "미체결 · 동일 방향 포지션"
                         };
                     }
                 }

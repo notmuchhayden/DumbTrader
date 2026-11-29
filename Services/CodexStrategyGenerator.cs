@@ -15,18 +15,47 @@ public interface ICodexStrategyGenerator
 
 public sealed class CodexStrategyGenerator(StrategyCandidateRepository repository) : ICodexStrategyGenerator
 {
+    private readonly SemaphoreSlim _executionGate = new(1, 1);
     private const string ResponseSchema = """
         {"type":"object","properties":{"Code":{"type":"string"},"Summary":{"type":"string"}},
          "required":["Code","Summary"],"additionalProperties":false}
         """;
 
-    public async Task<GeneratedStrategy> GenerateAsync(Guid id, string prompt, StrategyEvolutionOptions options, CancellationToken token)
+    public Task<GeneratedStrategy> GenerateAsync(Guid id, string prompt, StrategyEvolutionOptions options, CancellationToken token)
+        => ExecuteAsync<GeneratedStrategy>(id, prompt, options, null, ResponseSchema, 65536,
+            result => !string.IsNullOrWhiteSpace(result.Code) && result.Code.Length <= 4096
+                && !string.IsNullOrWhiteSpace(result.Summary) && result.Summary.Length <= 2000, token);
+
+    internal async Task<T> ExecuteAsync<T>(Guid id, string prompt, StrategyEvolutionOptions options,
+        string? effort, string responseSchema, long maxResponseBytes, Func<T, bool> isValid, CancellationToken token,
+        Action<string>? responseObserved = null)
+        where T : class
+    {
+        using var queueDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        queueDeadline.CancelAfter(TimeSpan.FromSeconds(options.TimeoutSeconds));
+        try { await _executionGate.WaitAsync(queueDeadline.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            throw new TimeoutException("Codex 실행 대기 시간이 초과되었습니다.");
+        }
+        try
+        {
+            return await ExecuteCoreAsync(id, prompt, options, effort, responseSchema, maxResponseBytes, isValid, token,
+                responseObserved).ConfigureAwait(false);
+        }
+        finally { _executionGate.Release(); }
+    }
+
+    private async Task<T> ExecuteCoreAsync<T>(Guid id, string prompt, StrategyEvolutionOptions options,
+        string? effort, string responseSchema, long maxResponseBytes, Func<T, bool> isValid, CancellationToken token,
+        Action<string>? responseObserved)
+        where T : class
     {
         var root = string.IsNullOrWhiteSpace(options.WorkRoot) ? Path.Combine(repository.Root, "jobs") : options.WorkRoot;
         var work = Directory.CreateDirectory(Path.Combine(Path.GetFullPath(root), id.ToString("N"))).FullName;
         var output = Path.Combine(work, "response.json");
         var schema = Path.Combine(work, "schema.json");
-        await File.WriteAllTextAsync(schema, ResponseSchema, token).ConfigureAwait(false);
+        await File.WriteAllTextAsync(schema, responseSchema, token).ConfigureAwait(false);
         var info = new ProcessStartInfo
         {
             FileName = ResolveExecutable(options.CliPath),
@@ -49,6 +78,11 @@ public sealed class CodexStrategyGenerator(StrategyCandidateRepository repositor
         {
             info.ArgumentList.Add("--model");
             info.ArgumentList.Add(options.Model);
+        }
+        if (effort is not null)
+        {
+            info.ArgumentList.Add("-c");
+            info.ArgumentList.Add($"model_reasoning_effort={JsonSerializer.Serialize(effort)}");
         }
         info.ArgumentList.Add("-");
 
@@ -73,12 +107,13 @@ public sealed class CodexStrategyGenerator(StrategyCandidateRepository repositor
                 var diagnostic = (await stderr.ConfigureAwait(false)) + (await stdout.ConfigureAwait(false));
                 if (exitCode != 0)
                     throw new InvalidOperationException(ClassifyFailure(diagnostic, exitCode.Value));
-                if (!File.Exists(output) || new FileInfo(output).Length is 0 or > 65536)
+                if (!File.Exists(output) || new FileInfo(output).Length == 0 || new FileInfo(output).Length > maxResponseBytes)
                     throw new InvalidOperationException("Codex 응답이 비어 있거나 크기 제한을 초과했습니다.");
-                var result = JsonSerializer.Deserialize<GeneratedStrategy>(await File.ReadAllTextAsync(output, deadline.Token).ConfigureAwait(false));
-                if (result is null || string.IsNullOrWhiteSpace(result.Code) || result.Code.Length > 4096
-                    || string.IsNullOrWhiteSpace(result.Summary) || result.Summary.Length > 2000)
-                    throw new InvalidOperationException("Codex 응답이 전략 소스와 변경 설명 규약에 맞지 않습니다.");
+                var rawResponse = await File.ReadAllTextAsync(output, deadline.Token).ConfigureAwait(false);
+                responseObserved?.Invoke(rawResponse);
+                var result = JsonSerializer.Deserialize<T>(rawResponse);
+                if (result is null || !isValid(result))
+                    throw new InvalidOperationException("Codex 응답이 요청한 형식에 맞지 않습니다.");
                 outcome = "성공";
                 return result;
             }
@@ -96,7 +131,7 @@ public sealed class CodexStrategyGenerator(StrategyCandidateRepository repositor
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
             outcome = "시간 초과";
-            throw new TimeoutException("Codex 후보 생성 시간이 초과되었습니다.");
+            throw new TimeoutException("Codex 응답 시간이 초과되었습니다.");
         }
         catch (OperationCanceledException) { outcome = "취소됨"; throw; }
         catch (JsonException)
@@ -110,7 +145,7 @@ public sealed class CodexStrategyGenerator(StrategyCandidateRepository repositor
             repository.WriteArtifact(id, "codex-run.json", JsonSerializer.Serialize(new
             {
                 Outcome = outcome, ExitCode = exitCode, DurationMs = clock.ElapsedMilliseconds,
-                Model = options.Model, options.TimeoutSeconds
+                Model = options.Model, ReasoningEffort = effort, options.TimeoutSeconds
             }));
             File.Delete(output);
         }
@@ -154,9 +189,12 @@ public sealed class CodexStrategyGenerator(StrategyCandidateRepository repositor
 
     private static string ClassifyFailure(string output, int exitCode)
     {
-        var reason = output.Contains("401", StringComparison.OrdinalIgnoreCase) || output.Contains("auth", StringComparison.OrdinalIgnoreCase)
+        var reason = output.Contains("rate_limit_exceeded", StringComparison.OrdinalIgnoreCase)
+            || output.Contains("HTTP 429", StringComparison.OrdinalIgnoreCase) ? "Codex 호출 한도를 초과했습니다."
+            : output.Contains("401", StringComparison.OrdinalIgnoreCase) || output.Contains("auth", StringComparison.OrdinalIgnoreCase)
             ? "Codex 인증을 확인하세요."
-            : output.Contains("model", StringComparison.OrdinalIgnoreCase) ? "Codex 모델 또는 연결 설정을 확인하세요."
+            : output.Contains("reasoning", StringComparison.OrdinalIgnoreCase) ? "선택한 모델의 추론 강도를 확인하세요."
+            : output.Contains("model", StringComparison.OrdinalIgnoreCase) ? "계정에서 사용할 수 있는 Codex 모델인지 확인하세요."
             : "Codex CLI 실행에 실패했습니다.";
         return $"{reason} 종료 코드 {exitCode}";
     }

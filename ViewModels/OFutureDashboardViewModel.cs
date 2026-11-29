@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Windows;
@@ -18,18 +18,16 @@ namespace DumbTrader.ViewModels
         private readonly OFutureRealDataService _oFutureRealDataService;
         private readonly LoggingService _loggingService;
         private readonly OFutureChartStoreService _chartStore;
+        private readonly OFutureLiveBarStore _liveBarStore;
         private readonly IXASessionService _sessionService;
         private readonly OFutureStrategyService _strategyService;
         private readonly StrategyEvolutionRuntime _evolution;
         private readonly ConcurrentDictionary<string, byte> _dashboardSubscriptions = new(StringComparer.OrdinalIgnoreCase);
-        private readonly SemaphoreSlim _tradeFlushGate = new(1, 1);
-        private readonly ConcurrentDictionary<(string Symbol, int Interval, string Date, string Time), OFutureMinuteBar> _pendingMinuteBars = new();
         private readonly Dictionary<string, (long Generation, CancellationTokenSource Cancellation)> _minuteLookups = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _minuteLookupCompleted = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _dailyLookupCompleted = new(StringComparer.OrdinalIgnoreCase);
         private long _minuteLookupGeneration;
         private bool _checkingMinuteCache;
-        private readonly OFutureMinuteBarAggregator _minuteBarAggregator = new();
         private IReadOnlyList<OFutureChartData> _selectedOFutureChartData = Array.Empty<OFutureChartData>();
         private OFutureRealData? _latestSelectedTrade;
         private double _dataMinOADate = double.NaN;
@@ -71,7 +69,6 @@ namespace DumbTrader.ViewModels
         private long _nextWriteTaskId;
         private IReadOnlyList<OFutureMinuteChartData> _oneMinuteBars = Array.Empty<OFutureMinuteChartData>();
         private IReadOnlyList<OFutureMinuteChartData> _tenMinuteBars = Array.Empty<OFutureMinuteChartData>();
-        private readonly ConcurrentDictionary<string, OFutureRealData> _pendingTrades = new(StringComparer.OrdinalIgnoreCase);
         private readonly DispatcherTimer _tradeFlushTimer;
         private readonly DispatcherTimer _minuteReconciliationTimer;
         private CancellationTokenSource? _reconciliationCancellation;
@@ -197,8 +194,6 @@ namespace DumbTrader.ViewModels
             _reconciliationCancellation?.Cancel();
             foreach (var symbol in _minuteLookups.Keys.ToArray()) CancelMinuteLookup(symbol);
             _selectionCancellation?.Cancel();
-            _ = FlushTradeSnapshotsAsync();
-            _ = FlushLiveMinuteBarsAsync();
             NotifyTradeProperties();
         }
 
@@ -215,12 +210,11 @@ namespace DumbTrader.ViewModels
             _oFutureDataService.MinuteChartDataUpdated -= OnOFutureMinuteChartDataUpdated;
             _oFutureDataService.RequestFailed -= OnRequestFailed;
             _oFutureRealDataService.RealDataUpdated -= OnOFutureRealDataUpdated;
+            _liveBarStore.BatchStored -= OnLiveBatchStored;
             _strategyService.StrategySignalUpdated -= OnStrategySignalUpdated;
             _evolution.ActiveFutureChartEvent -= OnPaperChartEvent;
             _strategyService.StrategyConfigurationUpdated -= OnStrategyConfigurationUpdated;
             _oFutureRealDataService.OrderBookUpdated -= OnOFutureOrderBookUpdated;
-            await FlushTradeSnapshotsAsync().ConfigureAwait(false);
-            await FlushLiveMinuteBarsAsync().ConfigureAwait(false);
             await DrainChartWritesAsync().ConfigureAwait(false);
         }
 
@@ -230,12 +224,14 @@ namespace DumbTrader.ViewModels
             LoggingService loggingService,
             OFutureChartStoreService chartStore,
             IXASessionService sessionService,
-            OFutureStrategyService strategyService, StrategyEvolutionRuntime evolution)
+            OFutureStrategyService strategyService, StrategyEvolutionRuntime evolution, OFutureLiveBarStore liveBarStore)
         {
             _oFutureDataService = oFutureDataService;
             _oFutureRealDataService = oFutureRealDataService;
             _loggingService = loggingService;
             _chartStore = chartStore;
+            _liveBarStore = liveBarStore;
+            _liveBarStore.BatchStored += OnLiveBatchStored;
             _sessionService = sessionService;
             _strategyService = strategyService;
             _evolution = evolution;
@@ -246,7 +242,7 @@ namespace DumbTrader.ViewModels
                 [TenMinutePlot] = new(TenMinutePlot)
             };
             _tradeFlushTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-            _tradeFlushTimer.Tick += async (_, _) =>
+            _tradeFlushTimer.Tick += (_, _) =>
             {
                 if (_flushingTradeBatch || !_isActive) return;
                 _flushingTradeBatch = true;
@@ -258,12 +254,8 @@ namespace DumbTrader.ViewModels
                             _oFutureRealDataService.GetLatestOrderBook(card.Symbol));
                     while (_pendingPaperMarkers.TryDequeue(out var marker))
                         AddChartEvent(marker, marker.PublishedAtUtc);
-                    _minuteBarAggregator.Prune();
-                    var minuteFlush = FlushLiveMinuteBarsAsync();
                     RefreshLivePlots();
-                    await minuteFlush;
                     _ = EvaluateCompletedBarsAsync();
-                    await FlushTradeSnapshotsAsync();
                     if (_isActive) OnPropertyChanged(nameof(DashboardStatusText));
                 }
                 finally { _flushingTradeBatch = false; }
@@ -309,7 +301,6 @@ namespace DumbTrader.ViewModels
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
                 foreach (var symbol in previousSymbols.Where(symbol => !currentSymbols.Contains(symbol)))
                 {
-                    _minuteBarAggregator.RemoveSymbol(symbol);
                     _completedBarStrategies.Remove(symbol);
                     _pendingManualStatus.TryRemove(symbol, out _);
                     _dailyBarRequestDates.Remove(symbol);
@@ -414,9 +405,6 @@ namespace DumbTrader.ViewModels
         private void OnOFutureRealDataUpdated(object? sender, OFutureRealData e)
         {
             if (_isShuttingDown) return;
-            foreach (var bar in _minuteBarAggregator.Add(e))
-                _pendingMinuteBars[(bar.Symbol, bar.IntervalMinutes, bar.TradeDate, bar.TradeTime)] = bar;
-            _pendingTrades[e.Symbol] = e;
             if (_isActive && _isReceivingOFutureData && _dashboardSubscriptions.ContainsKey(e.Symbol))
             {
                 if (_evolution.HasActiveVersion("OFuture", e.Symbol))
@@ -431,11 +419,6 @@ namespace DumbTrader.ViewModels
                     }
                 }
                 else _ = _strategyService.RunOnLiveDataAsync(e);
-            }
-            if (!_isActive)
-            {
-                _ = FlushLiveMinuteBarsAsync();
-                _ = FlushTradeSnapshotsAsync();
             }
             OnUiThread(() =>
             {
@@ -534,39 +517,15 @@ namespace DumbTrader.ViewModels
         private bool IsSelected(string symbol) => _isActive
             && string.Equals(SelectedOFutureCard?.Symbol, symbol, StringComparison.OrdinalIgnoreCase);
 
-        private async Task FlushLiveMinuteBarsAsync()
+        private void OnLiveBatchStored(OFutureMinuteChartData[] bars, DateTime storedAtUtc)
         {
-            if (_pendingMinuteBars.IsEmpty) return;
-            var pending = new List<OFutureMinuteBar>();
-            foreach (var entry in _pendingMinuteBars.ToArray())
-                if (_pendingMinuteBars.TryRemove(entry.Key, out var bar)) pending.Add(bar);
-            if (pending.Count == 0) return;
-
-            var chartBars = pending.Select(bar => new OFutureMinuteChartData
+            ApplyLiveMinuteBarsToSelectedChart(bars.Where(IsValidMinuteBar).ToArray());
+            OnUiThread(() =>
             {
-                Symbol = bar.Symbol, IntervalMinutes = bar.IntervalMinutes, Date = bar.TradeDate, Time = bar.TradeTime,
-                Open = bar.Open, High = bar.High, Low = bar.Low, Close = bar.Close, Volume = bar.Volume
-            }).ToArray();
-            ApplyLiveMinuteBarsToSelectedChart(chartBars.Where(IsValidMinuteBar).ToArray());
-
-            try
-            {
-                await _chartStore.UpsertMinuteBarsAsync(pending).ConfigureAwait(false);
-                var storedAtUtc = DateTime.UtcNow;
-                OnUiThread(() =>
-                {
-                    _lastStoredTradeAtUtc = storedAtUtc;
-                    OnPropertyChanged(nameof(LastTradeStoredText));
-                    OnPropertyChanged(nameof(DashboardStatusText));
-                });
-            }
-            catch (Exception ex)
-            {
-                foreach (var bar in pending)
-                    _pendingMinuteBars.AddOrUpdate((bar.Symbol, bar.IntervalMinutes, bar.TradeDate, bar.TradeTime), bar,
-                        (_, current) => current.ReceivedAtUtc >= bar.ReceivedAtUtc ? current : bar);
-                _loggingService.Log($"해외선물 실시간 분봉 저장 실패: {ex.Message}");
-            }
+                _lastStoredTradeAtUtc = storedAtUtc;
+                OnPropertyChanged(nameof(LastTradeStoredText));
+                OnPropertyChanged(nameof(DashboardStatusText));
+            });
         }
 
         private void ApplyLiveMinuteBarsToSelectedChart(IReadOnlyCollection<OFutureMinuteChartData> bars)
@@ -1313,46 +1272,6 @@ namespace DumbTrader.ViewModels
                 });
             }
             catch (Exception ex) { _loggingService.Log($"해외선물 OVC 스냅샷 조회 실패: {symbol}, {ex.Message}"); }
-        }
-
-        private async Task FlushTradeSnapshotsAsync()
-        {
-            await _tradeFlushGate.WaitAsync().ConfigureAwait(false);
-            try
-            {
-                foreach (var entry in _pendingTrades.ToArray())
-                {
-                    if (!_pendingTrades.TryRemove(entry.Key, out var trade)) continue;
-                    var snapshot = new OFutureLatestTradeSnapshot
-                    {
-                        Symbol = trade.Symbol, OverseasDate = trade.OverseasDate, KoreaDate = trade.KoreaDate,
-                        TradeTime = trade.TradeTime, KoreaTradeTime = trade.KoreaTradeTime, Price = trade.Price,
-                        Change = trade.Change, ChangeSign = trade.ChangeSign, ChangeRate = trade.ChangeRate,
-                        Open = trade.Open, High = trade.High, Low = trade.Low, TradeQuantity = trade.TradeQuantity,
-                        TotalQuantity = trade.TotalQuantity, TradeDirection = trade.TradeDirection,
-                        SellTradeQuantity = trade.SellTradeQuantity, BuyTradeQuantity = trade.BuyTradeQuantity,
-                        ReceivedAtUtc = trade.ReceivedAtUtc
-                    };
-                    try
-                    {
-                        await _chartStore.UpsertLatestTradeAsync(snapshot).ConfigureAwait(false);
-                        var storedAtUtc = DateTime.UtcNow;
-                        OnUiThread(() => _lastStoredTradeAtUtc = storedAtUtc);
-                    }
-                    catch (Exception ex)
-                    {
-                        _pendingTrades.AddOrUpdate(entry.Key, trade,
-                            (_, current) => current.ReceivedAtUtc > trade.ReceivedAtUtc ? current : trade);
-                        _loggingService.Log($"해외선물 OVC 스냅샷 저장 실패: {entry.Key}, {ex.Message}");
-                    }
-                }
-            }
-            finally { _tradeFlushGate.Release(); }
-            OnUiThread(() =>
-            {
-                OnPropertyChanged(nameof(LastTradeStoredText));
-                OnPropertyChanged(nameof(DashboardStatusText));
-            });
         }
 
         private void OnOFutureChartDataUpdated(object? sender, OFutureChartDataEventArgs e)

@@ -11,7 +11,8 @@ public sealed class MarketSnapshotBuilder(IDbContextFactory<DumbTraderDbContext>
         new(contract.Symbol, contract.CurrencyCode, contract.TickSize, contract.TickValue, contract.OpeningMargin)
         { ContractName = contract.Name };
 
-    public static StrategyInstrument Stock(StockInfo stock) => new(stock.shcode, "KRW", 1, 1, 1, "Stock", stock.gubun == "2");
+    public static StrategyInstrument Stock(StockInfo stock) =>
+        new(stock.shcode, "KRW", 1, 1, 1, "Stock", stock.gubun == "2") { ContractName = stock.hname };
 
     public async Task<StrategySnapshot> BuildAsync(StrategyInstrument instrument, int interval, DateTime start,
         StrategyEvolutionOptions options, string championCode, Guid? championId, CancellationToken token,

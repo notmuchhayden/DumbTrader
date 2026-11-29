@@ -31,7 +31,15 @@ namespace DumbTrader.Services
             _cancelOrderQuery = CreateQuery("Res\\CIDBT01000.res", ReceiveCancelOrderData);
         }
 
-        public Task<OFutureOrderResult> PlaceOrderAsync(OFutureOrderRequest request, CancellationToken cancellationToken = default)
+        public Task<OFutureOrderResult> PlaceOrderAsync(OFutureOrderRequest request, CancellationToken cancellationToken = default) =>
+            PlaceCoreAsync(request, null, null, cancellationToken);
+
+        internal Task<OFutureOrderResult> PlaceDemoReviewedOrderAsync(OFutureOrderRequest request,
+            Func<bool> stillValid, Action beforeSubmit, CancellationToken cancellationToken) =>
+            PlaceCoreAsync(request, () => DemoReviewAllowed(stillValid), beforeSubmit, cancellationToken);
+
+        private Task<OFutureOrderResult> PlaceCoreAsync(OFutureOrderRequest request,
+            Func<bool>? stillValid, Action? beforeSubmit, CancellationToken cancellationToken)
         {
             var validation = ValidateOrderRequest(request, requireSide: true, requireOrderPattern: true, requireOriginalOrder: false, requireProductType: false, requireQuantity: true);
             if (validation is not null) return Task.FromResult(validation);
@@ -53,10 +61,18 @@ namespace DumbTrader.Services
                 Set(_newOrderQuery, "CIDBT00100InBlock1", "PrdtCode", request.ProductCode);
                 Set(_newOrderQuery, "CIDBT00100InBlock1", "DueYymm", request.MaturityYearMonth);
                 Set(_newOrderQuery, "CIDBT00100InBlock1", "ExchCode", request.ExchangeCode);
-            }, cancellationToken);
+            }, cancellationToken, stillValid, beforeSubmit);
         }
 
-        public Task<OFutureOrderResult> ModifyOrderAsync(OFutureOrderRequest request, CancellationToken cancellationToken = default)
+        public Task<OFutureOrderResult> ModifyOrderAsync(OFutureOrderRequest request, CancellationToken cancellationToken = default) =>
+            ModifyCoreAsync(request, null, null, cancellationToken);
+
+        internal Task<OFutureOrderResult> ModifyDemoReviewedOrderAsync(OFutureOrderRequest request,
+            Func<bool> stillValid, Action beforeSubmit, CancellationToken cancellationToken) =>
+            ModifyCoreAsync(request, () => DemoReviewAllowed(stillValid), beforeSubmit, cancellationToken);
+
+        private Task<OFutureOrderResult> ModifyCoreAsync(OFutureOrderRequest request, Func<bool>? stillValid,
+            Action? beforeSubmit, CancellationToken cancellationToken)
         {
             var validation = ValidateOrderRequest(request, requireSide: true, requireOrderPattern: true, requireOriginalOrder: true, requireProductType: false, requireQuantity: true);
             if (validation is not null) return Task.FromResult(validation);
@@ -79,10 +95,18 @@ namespace DumbTrader.Services
                 Set(_modifyOrderQuery, "CIDBT00900InBlock1", "OvrsDrvtPrdtCode", request.ProductCode);
                 Set(_modifyOrderQuery, "CIDBT00900InBlock1", "DueYymm", request.MaturityYearMonth);
                 Set(_modifyOrderQuery, "CIDBT00900InBlock1", "ExchCode", request.ExchangeCode);
-            }, cancellationToken);
+            }, cancellationToken, stillValid, beforeSubmit);
         }
 
-        public Task<OFutureOrderResult> CancelOrderAsync(OFutureOrderRequest request, CancellationToken cancellationToken = default)
+        public Task<OFutureOrderResult> CancelOrderAsync(OFutureOrderRequest request, CancellationToken cancellationToken = default) =>
+            CancelCoreAsync(request, null, null, cancellationToken);
+
+        internal Task<OFutureOrderResult> CancelDemoReviewedOrderAsync(OFutureOrderRequest request,
+            Func<bool> stillValid, Action beforeSubmit, CancellationToken cancellationToken) =>
+            CancelCoreAsync(request, () => DemoReviewAllowed(stillValid), beforeSubmit, cancellationToken);
+
+        private Task<OFutureOrderResult> CancelCoreAsync(OFutureOrderRequest request,
+            Func<bool>? stillValid, Action? beforeSubmit, CancellationToken cancellationToken)
         {
             var validation = ValidateOrderRequest(request, requireSide: false, requireOrderPattern: false, requireOriginalOrder: true, requireProductType: true, requireQuantity: false);
             if (validation is not null) return Task.FromResult(validation);
@@ -98,10 +122,14 @@ namespace DumbTrader.Services
                 Set(_cancelOrderQuery, "CIDBT01000InBlock1", "FutsOrdTpCode", request.OrderTypeCode);
                 Set(_cancelOrderQuery, "CIDBT01000InBlock1", "PrdtTpCode", request.ProductTypeCode);
                 Set(_cancelOrderQuery, "CIDBT01000InBlock1", "ExchCode", request.ExchangeCode);
-            }, cancellationToken);
+            }, cancellationToken, stillValid, beforeSubmit);
         }
 
-        private async Task<OFutureOrderResult> ExecuteAsync(string trCode, IXAQueryService query, Action populate, CancellationToken cancellationToken)
+        private bool DemoReviewAllowed(Func<bool> confirmed) => _sessionService is XASessionService session &&
+            XingReviewSession.IsDemoServer(session.ConnectedServer) && session.IsConnected && confirmed();
+
+        private async Task<OFutureOrderResult> ExecuteAsync(string trCode, IXAQueryService query, Action populate,
+            CancellationToken cancellationToken, Func<bool>? stillValid = null, Action? beforeSubmit = null)
         {
             var validation = Validate(trCode, query);
             if (validation is not null) return validation;
@@ -123,6 +151,12 @@ namespace DumbTrader.Services
                         _pendingResult = new TaskCompletionSource<OFutureOrderResult>(TaskCreationOptions.RunContinuationsAsynchronously);
                         query.ClearBlockdata(blockName);
                         populate();
+                        if (stillValid?.Invoke() == false)
+                        {
+                            requestSent.TrySetCanceled();
+                            return -1;
+                        }
+                        beforeSubmit?.Invoke();
                         var requestResult = query.Request(false);
                         requestSent.TrySetResult(requestResult);
                         return requestResult;

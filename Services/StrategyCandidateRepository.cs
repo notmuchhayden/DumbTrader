@@ -172,8 +172,12 @@ public sealed class StrategyCandidateRepository
     public string ReadArtifact(Guid id, string name) => File.ReadAllText(Path.Combine(DirectoryFor(id), name));
     public void RecordPaperSample(Guid id, Guid session, StrategyPaperSample sample)
     {
-        File.AppendAllText(Path.Combine(DirectoryFor(id), $"paper-{session:N}.jsonl"),
-            JsonSerializer.Serialize(sample) + Environment.NewLine);
+        var path = Path.Combine(DirectoryFor(id), $"paper-{session:N}.jsonl");
+        var content = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(sample) + Environment.NewLine);
+        // Retry opening only. Replaying an append after a write failure could duplicate a sample.
+        using (var stream = WithFileRetry(() => new FileStream(path, FileMode.Append, FileAccess.Write,
+                   FileShare.Read | FileShare.Delete)))
+            stream.Write(content);
         AtomicWrite(PaperReportPath(id, session), JsonSerializer.Serialize(sample.Report), overwrite: true);
     }
 
@@ -277,6 +281,7 @@ public sealed class StrategyCandidateRepository
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var committed = false;
         try
         {
             using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -284,9 +289,31 @@ public sealed class StrategyCandidateRepository
                 stream.Write(Encoding.UTF8.GetBytes(content));
                 stream.Flush(flushToDisk: true);
             }
-            File.Move(temp, path, overwrite);
+            WithFileRetry(() =>
+            {
+                File.Move(temp, path, overwrite);
+                return true;
+            });
+            committed = true;
         }
-        finally { File.Delete(temp); }
+        finally
+        {
+            if (!committed) File.Delete(temp);
+        }
+    }
+
+    private static T WithFileRetry<T>(Func<T> operation)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try { return operation(); }
+            catch (Exception ex) when (attempt < 5 && (ex is IOException or UnauthorizedAccessException)
+                && (ex.HResult & 0xffff) is 5 or 32 or 33)
+            {
+                // A scanner or another reader can briefly block a Windows rename or open.
+                Thread.Sleep(10 << attempt);
+            }
+        }
     }
 
     private SqliteConnection Open()

@@ -6,6 +6,8 @@ namespace DumbTrader.Services
     public class XASessionService : IXASessionService
     {
         private XASession? _session;
+        private string? _connectedServer;
+        internal string? ConnectedServer => Volatile.Read(ref _connectedServer);
 
         public XASessionService()
         {
@@ -29,11 +31,15 @@ namespace DumbTrader.Services
             }
             catch { /* Ignore */ }
 
-            return _session.ConnectServer(serverName, port);
+            Volatile.Write(ref _connectedServer, null);
+            var connected = _session.ConnectServer(serverName, port);
+            if (connected) Volatile.Write(ref _connectedServer, serverName);
+            return connected;
         }
 
         public void Disconnect()
         {
+            Volatile.Write(ref _connectedServer, null);
             if (_session == null) return;
             try
             {

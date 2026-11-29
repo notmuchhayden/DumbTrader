@@ -23,7 +23,13 @@ namespace DumbTrader.Services
         public DbSet<OFutureLatestTradeSnapshot> OFutureLatestTradeSnapshots { get; set; }
 
         protected override void OnConfiguring(DbContextOptionsBuilder options)
-            => options.UseSqlite("Data Source=dumbtrader.db");
+        {
+            if (!options.IsConfigured) options.UseSqlite("Data Source=dumbtrader.db");
+        }
+
+        public DumbTraderDbContext() { }
+
+        public DumbTraderDbContext(DbContextOptions<DumbTraderDbContext> options) : base(options) { }
 
         // 복합키 설정
         protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -61,6 +67,7 @@ namespace DumbTrader.Services
         public void EnsureCreatedAndExtended()
         {
             Database.EnsureCreated();
+            EnsureStockBarObservationColumns();
             Database.ExecuteSqlRaw("""
                 CREATE TABLE IF NOT EXISTS StockLiveOrders (
                     IntentId TEXT PRIMARY KEY NOT NULL, Account TEXT NOT NULL, TradeDate TEXT NOT NULL,
@@ -171,6 +178,17 @@ namespace DumbTrader.Services
                     "StoredAtUtc" TEXT NOT NULL
                 );
                 """);
+        }
+        private void EnsureStockBarObservationColumns()
+        {
+            var columns = Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('StockChartDatas')")
+                .AsEnumerable().ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (!columns.Contains("ReceivedAtUtc"))
+                Database.ExecuteSqlRaw("ALTER TABLE StockChartDatas ADD COLUMN ReceivedAtUtc TEXT NULL");
+            if (!columns.Contains("SessionOpen"))
+                Database.ExecuteSqlRaw("ALTER TABLE StockChartDatas ADD COLUMN SessionOpen TEXT NULL");
+            if (!columns.Contains("SessionClose"))
+                Database.ExecuteSqlRaw("ALTER TABLE StockChartDatas ADD COLUMN SessionClose TEXT NULL");
         }
     }
 

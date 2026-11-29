@@ -5,11 +5,12 @@ namespace DumbTrader.Views;
 
 internal static class StrategyEvolutionWindow
 {
-    internal static void Open(Window? owner, StrategyInstrument instrument)
+    internal static void Open(Window? owner, StrategyInstrument instrument, Action<Services.StrategySourceFile> strategySaved)
     {
         try
         {
             var view = new StrategyEvolutionView { Instrument = instrument };
+            view.StrategySaved += strategySaved;
             var window = new Window
             {
                 Owner = owner,

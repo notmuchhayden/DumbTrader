@@ -229,8 +229,11 @@ internal sealed class StrategyLedger
             throw new InvalidOperationException("가격 또는 비용으로 유한한 성과를 계산할 수 없습니다.");
     }
 
-    private double FillCost(double price, int direction) => _costModel.Commission + _costModel.SlippageTicks * _instrument.TickValue
-        + Math.Abs(price) * (_costModel.CommissionRate + (direction < 0 ? _costModel.SellTaxRate : 0));
+    private double FillCost(double price, int direction) => CostPerUnit(_instrument, _costModel, price, direction);
+
+    internal static double CostPerUnit(StrategyInstrument instrument, StrategyCosts costs, double price, int direction) =>
+        costs.Commission + costs.SlippageTicks * instrument.TickValue
+        + Math.Abs(price) * (costs.CommissionRate + (direction < 0 ? costs.SellTaxRate : 0));
 
     private double OpenProfit(double price)
         => Position == 0 ? 0 : Math.Round((price - _entry) / _instrument.TickSize, MidpointRounding.AwayFromZero)

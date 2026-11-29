@@ -23,6 +23,7 @@ internal sealed class OFutureCompletedBarStrategy(
     private DateTime _rolloverUtc;
     private DateTime _retryAfterUtc;
     private string? _code;
+    private string? _sourceHash;
 
     public bool Matches(OFutureStrategyAssignment current) =>
         _assignment.Contract.Symbol == current.Contract.Symbol &&
@@ -52,6 +53,7 @@ internal sealed class OFutureCompletedBarStrategy(
         _retryAfterUtc = now.AddSeconds(interval == 0 ? 15 : 2);
 
         _code ??= await strategies.LoadMainScriptAsync(_assignment, cancellationToken).ConfigureAwait(false);
+        _sourceHash ??= RoslynScriptRunner.ComputeHash(_code);
         await using var db = await strategies.CreateBarContextAsync(cancellationToken).ConfigureAwait(false);
         var symbol = _assignment.Contract.Symbol;
         var start = (_processedThrough == default ? bucket.AddYears(-1) : _processedThrough).ToString("yyyyMMdd", CultureInfo.InvariantCulture);
@@ -98,7 +100,7 @@ internal sealed class OFutureCompletedBarStrategy(
             if (result.MainResult?.FuturePriceLevels is { } levels)
                 PriceGuide = new(levels, _ledger.Position);
             if (bar.Time < _firstEligible) continue;
-            strategies.LogCompletedBarResult(_assignment, interval, bar.Time, result);
+            strategies.LogCompletedBarResult(_assignment, interval, bar.Time, result, _sourceHash, _clock.GetUtcNow());
             if (result.Action is not ("BUY" or "SELL")) continue;
 
             var before = _ledger.Position;

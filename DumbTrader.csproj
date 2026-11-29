@@ -7,6 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <PlatformTarget>x86</PlatformTarget>
+    <DefaultItemExcludes>$(DefaultItemExcludes);DumbTrader.McpHost\**;DumbTrader.StrategyWorker\**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
@@ -38,6 +39,22 @@
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="9.0.11" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="9.0.11" />
     <PackageReference Include="ScottPlot.WPF" Version="5.1.58" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <McpHostFile Include="DumbTrader.McpHost.exe;DumbTrader.McpHost.dll;DumbTrader.McpHost.deps.json;DumbTrader.McpHost.runtimeconfig.json;System.Security.Cryptography.ProtectedData.dll" />
+    <Content Include="@(McpHostFile->'DumbTrader.McpHost\bin\$(Configuration)\net9.0-windows\%(Identity)')"
+             Link="McpHost\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+    <ProjectReference Include="DumbTrader.McpHost\DumbTrader.McpHost.csproj" ReferenceOutputAssembly="false"
+                      GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PlatformTarget;OutDir" />
+    <StrategyWorkerFile Include="DumbTrader.StrategyWorker.exe;DumbTrader.StrategyWorker.dll;DumbTrader.StrategyWorker.deps.json;DumbTrader.StrategyWorker.runtimeconfig.json;Microsoft.CodeAnalysis.dll;Microsoft.CodeAnalysis.CSharp.dll" />
+    <Content Include="@(StrategyWorkerFile->'DumbTrader.StrategyWorker\bin\$(Configuration)\net9.0-windows\%(Identity)')"
+             Link="StrategyWorker\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+    <ProjectReference Include="DumbTrader.StrategyWorker\DumbTrader.StrategyWorker.csproj" ReferenceOutputAssembly="false"
+                      GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PlatformTarget;OutDir" />
   </ItemGroup>
 
   <ItemGroup>
@@ -47,6 +64,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="MarketRead.Tests" />
     <None Remove="Assets\splash.png" />
     <Compile Remove="strategy\**\*.cs" />
     <Compile Remove="tests\**\*.cs" />

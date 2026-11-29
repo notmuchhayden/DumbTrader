@@ -7,47 +7,96 @@ using DumbTrader.ViewModels;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Data.Sqlite;
 
-if (args.FirstOrDefault() == "exec")
-{
-    var mode = args[Array.IndexOf(args, "--model") + 1];
-    var output = args[Array.IndexOf(args, "--output-last-message") + 1];
-    await Console.In.ReadToEndAsync();
-    if (mode == "timeout") await Task.Delay(TimeSpan.FromSeconds(30));
-    if (mode == "auth")
-    {
-        Console.Error.WriteLine("401 auth rejected");
-        Environment.ExitCode = 1;
-        return;
-    }
-    var payload = mode == "invalid" ? "{" : JsonSerializer.Serialize(new GeneratedStrategy("1", "fixture CLI"));
-    File.WriteAllText(output, payload);
-    return;
-}
-
-var root = Directory.CreateTempSubdirectory("dumbtrader-evolution-").FullName;
-var originalDirectory = Directory.GetCurrentDirectory();
-var replayDatabase = args.Length is 2 or 3 && args[0] == "--replay-futures-db" ? Path.GetFullPath(args[1]) : null;
 try
 {
-    Directory.SetCurrentDirectory(root);
-    if (args is ["--theme-only"])
-    {
-        VerifyWorkspaceTheme(root);
-        Console.WriteLine("Workspace theme rendering passed.");
-    }
-    else if (replayDatabase is null)
-    {
-        await RunAsync(root);
-        VerifyWorkspaceTheme(root);
-        Console.WriteLine("Strategy evolution checks passed.");
-    }
-    else await VerifyStoredFutureChartsAsync(replayDatabase, args.Length == 3 ? args[2] : null);
+    await RunTestProgramAsync(args);
+    return Environment.ExitCode;
 }
-finally
+catch (Exception exception)
 {
-    Directory.SetCurrentDirectory(originalDirectory);
-    SqliteConnection.ClearAllPools();
-    Directory.Delete(root, recursive: true);
+    Console.Error.WriteLine(exception);
+    return 1;
+}
+
+static async Task RunTestProgramAsync(string[] args)
+{
+    if (args.FirstOrDefault() == "exec")
+    {
+        Console.InputEncoding = System.Text.Encoding.UTF8;
+        var mode = args[Array.IndexOf(args, "--model") + 1];
+        var output = args[Array.IndexOf(args, "--output-last-message") + 1];
+        var prompt = await Console.In.ReadToEndAsync();
+        if (mode == "authoring-fixture")
+        {
+            Check(args.Contains("model_reasoning_effort=\"high\""), "CLI receives the chosen reasoning level");
+            Check(prompt.Contains("시가보다 높으면 매수"), "CLI receives the original Korean request");
+            var stock = prompt.Contains("stock simulator");
+            object reply;
+            if (prompt.Contains("Numbered source:"))
+            {
+                Check(prompt.Contains("1: return UnknownValue;") && prompt.Contains("CS0103"),
+                    "evaluation gets the latest on-disk code with line numbers and compiler diagnostics");
+                reply = new StrategyCodeFindings([new("high", 1, "정의되지 않은 값", "ScriptResult를 반환하세요.")]);
+            }
+            else
+            {
+                var code = stock ? """
+                    if (IsSimulation && RealData.price > RealData.open) return new ScriptResult(true, "BUY", 1);
+                    return new ScriptResult(true, "HOLD", 0);
+                    """ : """
+                    if (PositionSide == "FLAT" && RealData.Price > RealData.Open) return new ScriptResult(true, "BUY", 1);
+                    return new ScriptResult(true, "HOLD", 0);
+                    """;
+                reply = prompt.Contains("보완 요청") ? new AuthoredScript("", "청산 조건을 입력하세요.", -1)
+                    : prompt.Contains("형식 오류 요청") ? new AuthoredScript("return 1;", "잘못된 형식", 10)
+                    : new AuthoredScript(code, "종가가 시가보다 높으면 매수", stock ? 0 : 10);
+            }
+            File.WriteAllText(output, JsonSerializer.Serialize(reply));
+            return;
+        }
+        if (mode == "timeout") await Task.Delay(TimeSpan.FromSeconds(30));
+        if (mode == "auth")
+        {
+            Console.Error.WriteLine("401 auth rejected");
+            Environment.ExitCode = 1;
+            return;
+        }
+        var payload = mode == "invalid" ? "{" : JsonSerializer.Serialize(new GeneratedStrategy("1", "fixture CLI"));
+        File.WriteAllText(output, payload);
+        return;
+    }
+
+    var root = Directory.CreateTempSubdirectory("dumbtrader-evolution-").FullName;
+    var originalDirectory = Directory.GetCurrentDirectory();
+    var replayDatabase = args.Length is 2 or 3 && args[0] == "--replay-futures-db" ? Path.GetFullPath(args[1]) : null;
+    try
+    {
+        Directory.SetCurrentDirectory(root);
+        if (args is ["--authoring-only"])
+        {
+            await VerifyStrategyAuthoringAsync(root);
+            VerifyWorkspaceTheme(root);
+            Console.WriteLine("Strategy authoring checks passed.");
+        }
+        else if (args is ["--theme-only"])
+        {
+            VerifyWorkspaceTheme(root);
+            Console.WriteLine("Workspace theme rendering passed.");
+        }
+        else if (replayDatabase is null)
+        {
+            await RunAsync(root);
+            VerifyWorkspaceTheme(root);
+            Console.WriteLine("Strategy evolution checks passed.");
+        }
+        else await VerifyStoredFutureChartsAsync(replayDatabase, args.Length == 3 ? args[2] : null);
+    }
+    finally
+    {
+        Directory.SetCurrentDirectory(originalDirectory);
+        SqliteConnection.ClearAllPools();
+        Directory.Delete(root, recursive: true);
+    }
 }
 
 static void VerifyWorkspaceTheme(string root)
@@ -62,15 +111,28 @@ static void VerifyWorkspaceTheme(string root)
             var detail = new DumbTrader.Views.OFutureDetailView();
             var detailTabs = (System.Windows.Controls.TabControl)detail.FindName("DetailTabs");
             var tabs = detailTabs.Items.Cast<System.Windows.Controls.TabItem>().ToArray();
-            Check(tabs.Select(tab => tab.Header).SequenceEqual(new[] { "과거 데이터", "전략 / 시뮬레이션", "전략 후보 관리" }),
-                "futures candidate management follows strategy and simulation in the detail tabs");
+            Check(tabs.Select(tab => tab.Header).SequenceEqual(new[] { "과거 데이터", "전략 / 시뮬레이션", "전략 후보 관리", "AI 판단" }),
+                "futures candidate management and AI decisions follow strategy and simulation in the detail tabs");
             var candidateView = (DumbTrader.Views.StrategyEvolutionView)tabs[2].Content;
-            detail.DataContext = new { CandidateInstrument = new StrategyInstrument("LHCX26", "USD", 1, 1, 100) };
-            Check(candidateView.Instrument?.Symbol == "LHCX26", "the candidate tab follows the selected instrument");
+            var researchView = (DumbTrader.Views.InstrumentResearchPanel)tabs[3].Content;
+            Check(candidateView.FindName("Description") is System.Windows.Controls.TextBox { AcceptsReturn: true }
+                && candidateView.FindName("Model") is System.Windows.Controls.ComboBox
+                && candidateView.FindName("Effort") is System.Windows.Controls.ComboBox
+                && candidateView.FindName("Generate") is System.Windows.Controls.Button { IsEnabled: false }
+                && candidateView.FindName("Review") is System.Windows.Controls.Button { IsEnabled: false }
+                && candidateView.FindName("OpenSource") is System.Windows.Controls.Button { IsEnabled: false }
+                && candidateView.FindName("CandidateTabs") is null,
+                "the shared form replaces the old management tabs and gates actions without a strategy");
+            var cattle = new OFutureContract { Symbol = "LHCX26", ExchangeCode = "CME", MaturityYear = "2026", MaturityMonth = "11" };
+            detail.DataContext = new FutureDetailThemeSample(new("LHCX26", "USD", 1, 1, 100), cattle);
+            Check(candidateView.Instrument?.Symbol == "LHCX26" && ReferenceEquals(researchView.Instrument, cattle),
+                "the candidate and AI tabs follow the selected contract");
             detailTabs.SelectedIndex = 2;
             detailTabs.SelectedIndex = 0;
-            detail.DataContext = new { CandidateInstrument = new StrategyInstrument("HBIX26", "HKD", 1, 1, 100) };
-            Check(candidateView.Instrument?.Symbol == "HBIX26", "the hidden candidate tab follows instrument changes");
+            var hongKong = new OFutureContract { Symbol = "HBIX26", ExchangeCode = "HKEX", MaturityYear = "2026", MaturityMonth = "11" };
+            detail.DataContext = new FutureDetailThemeSample(new("HBIX26", "HKD", 1, 1, 100), hongKong);
+            Check(candidateView.Instrument?.Symbol == "HBIX26" && ReferenceEquals(researchView.Instrument, hongKong),
+                "the hidden candidate and AI tabs follow contract changes");
 
             var sidebar = new DumbTrader.Views.SidebarView
             {
@@ -168,8 +230,112 @@ static async Task VerifyStoredFutureChartsAsync(string path, string? symbol)
     Console.WriteLine($"Stored futures replay checks passed ({tested} contracts).");
 }
 
+static async Task VerifyStrategyAuthoringAsync(string root)
+{
+    const string description = "10분봉 종가가 시가보다 높으면 매수";
+    var repository = new StrategyCandidateRepository(Path.Combine(root, "authoring-records"));
+    repository.SaveOptions(new()
+    {
+        CliPath = Path.Combine(AppContext.BaseDirectory, "StrategyEvolution.Tests.exe"),
+        TimeoutSeconds = 20
+    });
+    var cli = new CodexStrategyGenerator(repository);
+    var authoring = new StrategyAuthoringService(cli, repository);
+    var factory = new TestDbFactory();
+    var contract = new OFutureContract
+    {
+        Symbol = "AUTHORTEST", Name = "한글 전략 검증", CurrencyCode = "USD", TickSize = 1, TickValue = 1, OpeningMargin = 100
+    };
+    var instrument = MarketSnapshotBuilder.Instrument(contract);
+    var file = await authoring.GenerateAsync(instrument, description, "authoring-fixture", "high", default);
+    try
+    {
+        var fileName = Path.GetFileName(file.Path);
+        Check(fileName.StartsWith("한글 전략 검증_") && file.Details.Description == description
+            && StrategySourceFiles.Installed.FutureMainNames().Contains(fileName)
+            && authoring.FindLatest(instrument)?.Path == file.Path
+            && authoring.FindLatest(instrument with { Symbol = "OTHER" }) is null,
+            "saved named futures source is visible to the main strategy list and restored for its own contract");
+        var strategy = new OFutureStrategyService(factory, new LoggingService());
+        var assignment = new OFutureStrategyAssignment { Contract = contract, MainStrategyPath = fileName };
+        Check(OFutureStrategyService.CompletedBarInterval(assignment) == 10, "generated metadata drives the normal bar period");
+        Check(OFutureStrategyService.GetStrategyContractMismatch(new()
+        {
+            Contract = new() { Symbol = "OTHER" }, MainStrategyPath = fileName
+        }) is not null, "the generated strategy cannot silently run for a different contract");
+        var start = new DateTime(2026, 11, 17);
+        await using (var db = factory.CreateDbContext())
+        {
+            db.EnsureCreatedAndExtended();
+            db.OFutureMinuteBars.AddRange(
+                new OFutureMinuteBar { Symbol = contract.Symbol, IntervalMinutes = 10, TradeDate = "20261117",
+                    TradeTime = "090000", Open = 100, High = 101, Low = 100, Close = 101, Volume = 10 },
+                new OFutureMinuteBar { Symbol = contract.Symbol, IntervalMinutes = 10, TradeDate = "20261117",
+                    TradeTime = "091000", Open = 102, High = 102, Low = 101, Close = 101, Volume = 10 });
+            await db.SaveChangesAsync();
+        }
+        var result = await new OFutureSimulationService(factory, strategy).RunAsync(assignment, 10000, start, 10, 3);
+        Check(result.ChartEvents is [{ Action: "BUY", Kind: OFutureChartEventKind.Signal },
+            { Kind: OFutureChartEventKind.Entry, Quantity: 1 }],
+            "the normal simulator loads the generated script and fills its requested quantity");
+
+        await ThrowsAsync<InvalidOperationException>(() => authoring.GenerateAsync(instrument, description + " 보완 요청",
+            "authoring-fixture", "high", default), "a clarification does not replace the successful file");
+        await ThrowsAsync<InvalidOperationException>(() => authoring.GenerateAsync(instrument, description + " 형식 오류 요청",
+            "authoring-fixture", "high", default), "numeric candidate code fails the ScriptResult compile check");
+        Check(authoring.FindLatest(instrument)?.Path == file.Path, "failed generation keeps the last usable source");
+        var editor = StrategySourceEditor.CreateStartInfo("fixture-editor.exe", file.Path);
+        Check(editor.ArgumentList.SequenceEqual([file.Path]) && !editor.UseShellExecute, "editor gets one absolute Unicode path argument");
+
+        File.WriteAllText(file.Path, "return UnknownValue;");
+        var review = await authoring.ReviewAsync(file, "authoring-fixture", "high", default);
+        Check(review.ReviewError is null && review.Diagnostics.Any(item => item.Contains("CS0103"))
+            && review.Findings is [{ Severity: "high", Line: 1 }] && StrategyAuthoringService.MatchesReview(file, review),
+            "review displays compiler diagnostics and structured AI findings for the modified file");
+        var aiFailure = await authoring.ReviewAsync(file, "auth", "high", default);
+        Check(aiFailure.ReviewError?.Contains("인증") == true && aiFailure.Diagnostics.Count > 0,
+            "an authentication failure preserves available local compiler diagnostics");
+        File.WriteAllText(file.Path, "return new ScriptResult(true, \"HOLD\", 0);");
+        Check(!StrategyAuthoringService.MatchesReview(file, review), "saving new source invalidates the previous review");
+    }
+    finally
+    {
+        File.Delete(file.Path);
+        File.Delete(file.Path + ".strategy.json");
+    }
+    await ThrowsAsync<FileNotFoundException>(() => authoring.ReviewAsync(file, "authoring-fixture", "high", default),
+        "evaluation identifies a missing strategy file");
+
+    var stockFiles = new StrategySourceFiles(Path.Combine(root, "strategy"));
+    var stockAuthoring = new StrategyAuthoringService(cli, repository, stockFiles);
+    var stockInfo = new StockInfo { shcode = "005930", hname = "국내주식 검증" };
+    var stock = MarketSnapshotBuilder.Stock(stockInfo);
+    var stockFile = await stockAuthoring.GenerateAsync(stock, "일봉 종가가 시가보다 높으면 매수", "authoring-fixture", "high", default);
+    Check(Path.GetDirectoryName(stockFile.Path) == Path.Combine(root, "strategy", "main")
+        && stockFile.Details is { Market: "Stock", IntervalMinutes: 0 }, "stock generation uses the stock loader path and daily contract");
+    await using (var db = factory.CreateDbContext())
+    {
+        db.StockChartDatas.Add(new StockChartData
+        {
+            shcode = stock.Symbol, date = "20261117", open = 1000, high = 1001, low = 1000, close = 1001, jdiff_vol = 10
+        });
+        await db.SaveChangesAsync();
+    }
+    var logging = new LoggingService();
+    var stockSimulation = new SimulationService(factory, new StrategyService(factory, logging, null!), logging);
+    var stockResult = await stockSimulation.RunAsync(new()
+    {
+        Stock = stockInfo, Strategy = new() { MainStrategyPath = stockFile.Path }
+    }, 10000, new DateTime(2026, 11, 17));
+    Check(stockResult is { BuyCount: 1, HasOpenPosition: true },
+        "a generated stock main strategy can produce a simulated trade by itself");
+    var models = CodexStrategyModel.Load();
+    Check(models.Count > 1 && models.All(model => model.Efforts.Contains(model.DefaultEffort)), "model picker offers valid per-model defaults");
+}
+
 static async Task RunAsync(string root)
 {
+    await VerifyStrategyAuthoringAsync(root);
     await VerifyFuturePreviewAsync(root);
     await VerifyStockStrategyQueueAsync();
     VerifyOpeningRangeStrategy();
@@ -333,7 +499,10 @@ static async Task RunAsync(string root)
             var report = paper.Current(instrument.Market, instrument.Symbol);
             if (i >= 60 && report?.Candidate is { HasPosition: false, Trades: >= 2 }) break;
         }
-        Check(paper.Current(instrument.Market, instrument.Symbol)?.Candidate.NetProfit > 0, "next-bucket paper fills");
+        var paperResult = paper.Current(instrument.Market, instrument.Symbol);
+        Check(paperResult?.Candidate.NetProfit > 0,
+            $"next-bucket paper fills (report: {paperResult}, stop: {repository.Get(candidate.Id)?.Paper?.StopReason})");
+        await VerifyPaperReportFileSharingAsync(repository, paperResult!);
         Check(activatedMarkers.Count == 0, "candidate-only paper sessions do not emit active chart markers");
         clock.Now = clock.Now.AddSeconds(-30);
         paper.Approve(candidate.Id);
@@ -424,23 +593,33 @@ static async Task VerifyFuturePreviewAsync(string root)
 static async Task VerifyStockStrategyQueueAsync()
 {
     var work = new StockStrategyWorkQueue(_ => { });
-    var caller = Environment.CurrentManagedThreadId;
     var order = new List<int>();
     using var release = new ManualResetEventSlim();
     var first = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
     var anotherSymbol = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var last = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    work.Enqueue("005930", () =>
+    // The real caller is the UI thread. A pool thread could be reused after the test awaits,
+    // even when the work was correctly queued.
+    var caller = new Thread(() =>
     {
-        first.SetResult(Environment.CurrentManagedThreadId);
-        if (release.Wait(TimeSpan.FromSeconds(10))) order.Add(1);
-    });
-    work.Enqueue("005930", () => order.Add(2));
-    work.Enqueue("005930", () => { order.Add(3); last.SetResult(); });
-    work.Enqueue("000660", () => anotherSymbol.SetResult());
+        try
+        {
+            work.Enqueue("005930", () =>
+            {
+                first.SetResult(Environment.CurrentManagedThreadId);
+                if (release.Wait(TimeSpan.FromSeconds(10))) order.Add(1);
+            });
+            work.Enqueue("005930", () => order.Add(2));
+            work.Enqueue("005930", () => { order.Add(3); last.SetResult(); });
+            work.Enqueue("000660", () => anotherSymbol.SetResult());
+        }
+        catch (Exception ex) { first.TrySetException(ex); }
+    }) { IsBackground = true };
+    caller.Start();
     try
     {
-        Check(await first.Task.WaitAsync(TimeSpan.FromSeconds(10)) != caller, "strategy evaluation is dispatched to a worker");
+        Check(await first.Task.WaitAsync(TimeSpan.FromSeconds(10)) != caller.ManagedThreadId,
+            "strategy evaluation is dispatched to a worker");
         await anotherSymbol.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Check(!last.Task.IsCompleted, "one symbol cannot overtake its own blocked work");
     }
@@ -887,6 +1066,39 @@ static void VerifyMinuteChartRange()
     Check(OFutureDashboardViewModel.LatestMinuteTradeDate([], []) is null, "no saved minutes means no trade date");
 }
 
+static async Task VerifyPaperReportFileSharingAsync(StrategyCandidateRepository repository, StrategyPaperReport template)
+{
+    var id = Guid.NewGuid();
+    var session = Guid.NewGuid();
+    var time = template.LastQuoteUtc;
+    var report = template with { SessionId = session, Samples = 1 };
+    var sample = new StrategyPaperSample(time, new(time, 100, 100, 100, 100, 1), null, null,
+        0, 0, 100, 0, 0, 0, null, report);
+    var reportName = $"paper-{session:N}-latest.json";
+    var journalPath = Path.Combine(repository.DirectoryFor(id), $"paper-{session:N}.jsonl");
+    Directory.CreateDirectory(repository.DirectoryFor(id));
+    repository.RecordPaperSample(id, session, sample);
+
+    Task update;
+    using (var reader = File.Open(Path.Combine(repository.DirectoryFor(id), reportName), FileMode.Open,
+               FileAccess.Read, FileShare.Read))
+    {
+        var appended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        update = Task.Run(() =>
+        {
+            appended.SetResult();
+            repository.RecordPaperSample(id, session, sample with { Report = report with { Samples = 2 } });
+        });
+        await appended.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(60);
+        Check(!update.IsCompleted, "paper report waits for a transient Windows sharing conflict");
+    }
+    await update;
+    var latest = JsonSerializer.Deserialize<StrategyPaperReport>(repository.ReadArtifact(id, reportName));
+    Check(latest?.Samples == 2 && File.ReadLines(journalPath).Count() == 2,
+        "paper report replacement succeeds without replaying the journal append");
+}
+
 static void Feed(PaperTradingService paper, TestClock clock, string symbol, double price)
 {
     var now = clock.GetUtcNow().UtcDateTime;
@@ -916,6 +1128,13 @@ static async Task ThrowsAsync<T>(Func<Task> action, string message) where T : Ex
 sealed class TestDbFactory : IDbContextFactory<DumbTraderDbContext>
 {
     public DumbTraderDbContext CreateDbContext() => new();
+}
+
+sealed class FutureDetailThemeSample(StrategyInstrument instrument, OFutureContract contract)
+{
+    public StrategyInstrument CandidateInstrument { get; } = instrument;
+    public OFutureContract[] OFutureWatchlist { get; } = [contract];
+    public OFutureContract? SelectedOFutureContract { get; set; } = contract;
 }
 
 sealed class SummaryThemeSample(IReadOnlyList<OFutureBalanceRow> rows)

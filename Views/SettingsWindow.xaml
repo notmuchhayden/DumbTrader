@@ -1,15 +1,69 @@
 <Window x:Class="DumbTrader.Views.SettingsWindow"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="Settings" Width="480" Height="320"
- WindowStartupLocation="CenterOwner"
- Background="{StaticResource Brush.Background}">
-    <Grid Margin="12">
-        <TextBlock Text="Settings" FontSize="18" Foreground="{StaticResource Brush.TextPrimary}" />
-        <!-- Placeholder content -->
-        <StackPanel Margin="0,36,0,0">
-            <TextBlock Foreground="{StaticResource Brush.TextSecondary}" Text="(Put settings controls here)" />
-            <Button Content="Close" Width="80" HorizontalAlignment="Right" Margin="0,12,0,0" Click="Close_Click"/>
+ Title="설정 · 로컬 MCP" Width="680" Height="560" MinWidth="560" MinHeight="430"
+ WindowStartupLocation="CenterOwner" FontFamily="{StaticResource AppFont}"
+ Foreground="{StaticResource Brush.TextPrimary}" Background="{StaticResource Brush.Background}">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="18">
+            <TextBlock Text="로컬 MCP" FontSize="21" FontWeight="SemiBold" />
+            <CheckBox x:Name="BridgeEnabled" Content="로컬 MCP 브리지 사용" Margin="0,12,0,5"
+                      Click="BridgeEnabled_Click" />
+            <TextBlock x:Name="DatabasePath" Foreground="{StaticResource Brush.TextSecondary}"
+                       TextWrapping="Wrap" Margin="0,0,0,14"/>
+            <Border Style="{StaticResource PanelSurface}">
+                <StackPanel>
+                    <TextBlock Text="클라이언트" FontWeight="SemiBold" />
+                    <ListBox x:Name="Clients" DisplayMemberPath="Label" Height="102" Margin="0,7,0,5"
+                             AutomationProperties.Name="MCP 클라이언트" SelectionChanged="Clients_SelectionChanged"/>
+                    <Label Content="_이름" Target="{Binding ElementName=ClientName}" Padding="0" Margin="0,5,0,3" />
+                    <TextBox x:Name="ClientName" AutomationProperties.Name="새 클라이언트 이름"
+                             Text="Codex" MaxLength="40" />
+                    <WrapPanel Margin="0,8,0,8">
+                        <CheckBox x:Name="StatusScope" Content="상태" IsChecked="True" Margin="0,0,14,0" />
+                        <CheckBox x:Name="MarketScope" Content="시세" IsChecked="True" Margin="0,0,14,0" />
+                        <CheckBox x:Name="SignalScope" Content="신호" Margin="0,0,14,0" />
+                        <CheckBox x:Name="ResearchScope" Content="연구 기록" />
+                        <CheckBox x:Name="DraftScope" Content="초안 제출" Margin="14,0,0,0" />
+                        <CheckBox x:Name="BacktestScope" Content="과거 재생 작업" Margin="14,0,0,0" />
+                        <CheckBox x:Name="PaperScope" Content="그림자·모의 운용" Margin="14,0,0,0" />
+                    </WrapPanel>
+                    <WrapPanel Margin="0,0,0,8">
+                        <CheckBox x:Name="ExecutionScope" Content="주문 대사 조회" VerticalAlignment="Center" Margin="0,0,7,0" />
+                        <ComboBox x:Name="ExecutionAccount" Width="190" DisplayMemberPath="Label"
+                                  IsEnabled="{Binding ElementName=ExecutionScope, Path=IsChecked}"
+                                  AutomationProperties.Name="주문 조회를 허용할 계좌" />
+                    </WrapPanel>
+                    <WrapPanel>
+                        <Button Style="{StaticResource ActionButton}" Content="자격 발급" Click="Issue_Click" Margin="0,0,6,5"/>
+                        <Button x:Name="CopyButton" Style="{StaticResource ActionButton}" Content="PowerShell 등록 명령 복사"
+                                Click="Copy_Click" Margin="0,0,6,5"/>
+                        <Button x:Name="TestButton" Style="{StaticResource ActionButton}" Content="연결 시험"
+                                Click="Test_Click" Margin="0,0,6,5"/>
+                        <Button x:Name="RevokeButton" Style="{StaticResource ActionButton}" Content="자격 폐기" Click="Revoke_Click" Margin="0,0,0,5"/>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource PanelSurface}" Margin="0,10,0,0">
+                <StackPanel>
+                    <TextBlock Text="조회 스냅숏 대조" FontWeight="SemiBold" />
+                    <DockPanel Margin="0,6,0,0">
+                        <Button DockPanel.Dock="Right" Style="{StaticResource ActionButton}" Content="찾기"
+                                Click="FindSnapshot_Click" Margin="6,0,0,0"/>
+                        <TextBox x:Name="SnapshotId" AutomationProperties.Name="스냅숏 ID" MaxLength="36"
+                                 VerticalContentAlignment="Center" />
+                    </DockPanel>
+                    <TextBlock x:Name="SnapshotResult" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                    <Button x:Name="AnalyzeButton" Style="{StaticResource ActionButton}" Content="Codex에 관찰 분석 요청"
+                            ToolTip="스냅숏의 최근 완성봉과 기록된 신호를 Codex에 보냅니다."
+                            HorizontalAlignment="Left" Margin="0,6,0,0" Click="Analyze_Click" />
+                    <TextBlock x:Name="AnalysisResult" TextWrapping="Wrap" Margin="0,6,0,0" />
+                </StackPanel>
+            </Border>
+            <TextBlock x:Name="Feedback" TextWrapping="Wrap" Margin="0,10,0,4"
+                       AutomationProperties.LiveSetting="Polite" />
+            <Button Style="{StaticResource ActionButton}" Content="닫기" IsCancel="True" Width="84"
+                    HorizontalAlignment="Right" Margin="0,4,0,0" />
         </StackPanel>
-    </Grid>
+    </ScrollViewer>
 </Window>

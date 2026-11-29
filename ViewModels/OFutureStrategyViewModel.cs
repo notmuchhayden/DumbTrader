@@ -208,9 +208,14 @@ namespace DumbTrader.ViewModels
             MainStrategyFiles.Clear();
             MainStrategyFiles.Add(string.Empty);
             var directory = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "strategy", "ofuture", "main");
-            if (!Directory.Exists(directory)) return;
-            foreach (var path in Directory.GetFiles(directory, "*.cs", SearchOption.TopDirectoryOnly).OrderBy(Path.GetFileName))
-                MainStrategyFiles.Add(Path.GetFileName(path));
+            var manual = Directory.Exists(directory) ? Directory.EnumerateFiles(directory, "*.cs").Select(Path.GetFileName) : [];
+            foreach (var name in manual.Concat(StrategySourceFiles.Installed.FutureMainNames()).Order())
+                if (name is not null) AddMainStrategyFile(name);
+        }
+
+        internal void AddMainStrategyFile(string name)
+        {
+            if (!MainStrategyFiles.Contains(name, StringComparer.OrdinalIgnoreCase)) MainStrategyFiles.Add(name);
         }
 
         private void ResetResults()

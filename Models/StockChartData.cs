@@ -16,6 +16,9 @@ namespace DumbTrader.Models
         public long pricechk { get; set; } = 0; // 수정주가반영항목
         public long ratevalue { get; set; } = 0; // 수정비율반영거래대금
         public string sign { get; set; } = string.Empty; // 종가등락구분 (1:상한 2:상승 3:보합)
+        public DateTime? ReceivedAtUtc { get; set; }
+        public string? SessionOpen { get; set; }
+        public string? SessionClose { get; set; }
     }
 
     // t8410OutBlock 에서 나오는 데이터

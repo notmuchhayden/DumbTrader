@@ -315,6 +315,9 @@ namespace DumbTrader.Services
                 return;
             }
 
+            var received = DateTime.UtcNow;
+            var marketDate = TimeZoneInfo.ConvertTimeFromUtc(received, MarketTime.Seoul).Date;
+            var currentDate = MarketTime.DateKey(marketDate);
             int count = t8410.GetBlockCount("t8410OutBlock1");
             for (int i = 0; i < count; i++)
             {
@@ -332,19 +335,38 @@ namespace DumbTrader.Services
                     rate = float.Parse(t8410.GetFieldData("t8410OutBlock1", "rate", i).Trim()),
                     pricechk = long.Parse(t8410.GetFieldData("t8410OutBlock1", "pricechk", i).Trim()),
                     ratevalue = long.Parse(t8410.GetFieldData("t8410OutBlock1", "ratevalue", i).Trim()),
-                    sign = t8410.GetFieldData("t8410OutBlock1", "sign", i).Trim()
+                    sign = t8410.GetFieldData("t8410OutBlock1", "sign", i).Trim(),
+                    ReceivedAtUtc = received
                 };
-                
-                // DBContext 에 저장
+
+                if (data.date == currentDate &&
+                    MarketTime.TryTime(data.date, stockChartDataInfo.s_time, out var sessionOpen) &&
+                    MarketTime.TryTime(data.date, stockChartDataInfo.e_time, out var sessionClose) &&
+                    sessionOpen < sessionClose)
+                {
+                    data.SessionOpen = stockChartDataInfo.s_time;
+                    data.SessionClose = stockChartDataInfo.e_time;
+                }
+
                 var existingData = _dbContext.StockChartDatas.Find(data.shcode, data.date);
                 if (existingData == null)
                 {
                     _dbContext.StockChartDatas.Add(data);
                 }
-                //else
-                //{
-                //    _dbContext.StockChartDatas.Update(data);
-                //}
+                else
+                {
+                    data.SessionOpen ??= existingData.SessionOpen;
+                    data.SessionClose ??= existingData.SessionClose;
+                    var previousReceipt = existingData.ReceivedAtUtc;
+                    var entry = _dbContext.Entry(existingData);
+                    data.ReceivedAtUtc = previousReceipt;
+                    entry.CurrentValues.SetValues(data);
+                    var confirmsClose = MarketTime.TryTime(data.date, data.SessionClose ?? "153000", out var close)
+                        && MarketTime.TryUtc(close, MarketTime.Seoul, out var closeUtc)
+                        && received >= closeUtc.UtcDateTime && (previousReceipt is null || previousReceipt < closeUtc.UtcDateTime);
+                    if (entry.State == EntityState.Modified || confirmsClose)
+                        existingData.ReceivedAtUtc = received;
+                }
             }
 
             _dbContext.SaveChanges();

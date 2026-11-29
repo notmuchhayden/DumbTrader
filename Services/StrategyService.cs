@@ -42,14 +42,16 @@ namespace DumbTrader.Services
         private readonly ConcurrentDictionary<string, byte> _runningStocks = new(StringComparer.Ordinal);
         
         private readonly LoggingService _loggingService;
+        private readonly MarketReadState? _marketReadState;
 
         public StrategyService(IDbContextFactory<DumbTraderDbContext> dbFactory,
             LoggingService loggingService,
-            StockDataService stockDataService)
+            StockDataService stockDataService, MarketReadState? marketReadState = null)
         {
             _dbFactory = dbFactory;
             _loggingService = loggingService;
             _stockDataService = stockDataService;
+            _marketReadState = marketReadState;
 
             _strategyStocks = new ObservableCollection<StrategyStockInfo>();
             _configPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config.json");
@@ -116,6 +118,12 @@ namespace DumbTrader.Services
                     LogStrategyProblem(shcode, $"[{scope}] 주전략 파일 없음 · {scriptName}");
                     return FailedExecution();
                 }
+                var authored = StrategySourceFiles.FindStockMain(mainFullPath);
+                if (authored is not null && !string.Equals(authored.Details.Symbol, shcode, StringComparison.OrdinalIgnoreCase))
+                {
+                    LogStrategyProblem(shcode, $"[{scope}] {scriptName} · {authored.Details.Symbol} 전용 전략");
+                    return FailedExecution();
+                }
 
                 var sellFullPath = GetScriptFullPath(item.Strategy.SellStrategyPath, "sell");
                 var buyFullPath = GetScriptFullPath(item.Strategy.BuyStrategyPath, "buy");
@@ -127,7 +135,9 @@ namespace DumbTrader.Services
                     StockDataService = _stockDataService, Logging = _loggingService,
                     IsSimulation = isSimulation, SeedMoney = seedMoney
                 };
-                var result = RunScript(mainFullPath, globals);
+                var mainCode = File.ReadAllText(mainFullPath);
+                var result = Task.Run(() => _scriptRunner.RunScriptAsync(mainCode, globals, TimeSpan.FromSeconds(5)))
+                    .GetAwaiter().GetResult();
 
                 if (result is not ScriptResult scriptResult)
                 {
@@ -143,8 +153,13 @@ namespace DumbTrader.Services
 
                 if (scriptResult.Message is "BUY" or "SELL")
                 {
+                    if (!isSimulation)
+                        _marketReadState?.RecordSignal("Stock", shcode, "live", scriptResult.Message, scriptResult.Count,
+                            RoslynScriptRunner.ComputeHash(mainCode), DateTimeOffset.UtcNow);
                     var action = LoggingService.TradeActionLabel(scriptResult.Message);
                     _loggingService.Log($"[주식 전략 신호] {scope} · {shcode} · {scriptName} · {action} {scriptResult.Count}주 · 기준가 {realData.price:N0} · 시각 {realData.chetime}");
+                    if (isSimulation && authored is not null)
+                        return new StrategyExecutionResult(true, scriptResult.Message, scriptResult, null);
                     stage = $"{action} 스크립트";
                     var orderScript = scriptResult.Message == "BUY" ? buyFullPath : sellFullPath;
                     scriptName = Path.GetFileName(orderScript);

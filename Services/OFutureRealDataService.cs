@@ -31,13 +31,18 @@ namespace DumbTrader.Services
             return SubscribeTrade(symbol) & SubscribeOrderBook(symbol);
         }
 
-        public bool SubscribeTrade(string symbol, string owner = "dashboard")
+        public bool SubscribeTrade(string symbol, string owner = "dashboard", bool refresh = false)
         {
             if (string.IsNullOrWhiteSpace(symbol)) return false;
             lock (_tradeGate)
             {
                 if (_tradeSubscriptions.TryGetValue(symbol, out var owners))
                 {
+                    if (refresh)
+                    {
+                        _tradeFeed.SetFieldData("InBlock", "symbol", symbol);
+                        _tradeFeed.AdviseRealData();
+                    }
                     owners.Add(owner);
                     return true;
                 }

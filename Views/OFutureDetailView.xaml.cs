@@ -11,6 +11,13 @@ namespace DumbTrader.Views
             InitializeComponent();
             CandidateManagement.SetBinding(StrategyEvolutionView.InstrumentProperty,
                 new Binding($"DataContext.{nameof(OFutureDetailViewModel.CandidateInstrument)}") { Source = this });
+            ResearchDetails.SetBinding(InstrumentResearchPanel.InstrumentProperty,
+                new Binding($"DataContext.{nameof(OFutureDetailViewModel.SelectedOFutureContract)}") { Source = this });
+            CandidateManagement.StrategySaved += file =>
+            {
+                if (DataContext is OFutureDetailViewModel detail)
+                    detail.StrategyViewModel.AddMainStrategyFile(System.IO.Path.GetFileName(file.Path));
+            };
             Unloaded += (_, _) =>
             {
                 CandidateManagement.CancelGeneration();

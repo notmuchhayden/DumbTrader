@@ -1,11 +1,7 @@
-using System.Globalization;
 using System.IO;
 using System.Text;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Data;
-using System.Windows.Threading;
 using DumbTrader.Models;
 using DumbTrader.Services;
 using Microsoft.Extensions.DependencyInjection;
@@ -14,20 +10,18 @@ namespace DumbTrader.Views;
 
 public partial class StrategyEvolutionView : UserControl
 {
-    private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
     public static readonly DependencyProperty InstrumentProperty = DependencyProperty.Register(
         nameof(Instrument), typeof(StrategyInstrument), typeof(StrategyEvolutionView),
-        new PropertyMetadata(null, (view, _) => ((StrategyEvolutionView)view).InstrumentChanged()));
+        new PropertyMetadata(null, (view, _) => ((StrategyEvolutionView)view).ChangeInstrument()));
 
-    private static IServiceProvider Services => App.ServiceProvider
-        ?? throw new InvalidOperationException("앱의 전략 서비스를 사용할 수 없습니다.");
-    private static StrategyCandidateRepository Repository => Services.GetRequiredService<StrategyCandidateRepository>();
-    private static StrategyEvolutionCoordinator Coordinator => Services.GetRequiredService<StrategyEvolutionCoordinator>();
-    private static PaperTradingService Paper => Services.GetRequiredService<PaperTradingService>();
-    private static StrategyEvolutionRuntime Runtime => Services.GetRequiredService<StrategyEvolutionRuntime>();
-    private readonly DispatcherTimer _refresh = new() { Interval = TimeSpan.FromSeconds(5) };
-    private CancellationTokenSource? _run;
-    private bool _updating;
+    private static StrategyAuthoringService Authoring => App.ServiceProvider?.GetRequiredService<StrategyAuthoringService>()
+        ?? throw new InvalidOperationException("전략 생성 서비스를 사용할 수 없습니다.");
+
+    private CancellationTokenSource? _work;
+    private StrategySourceFile? _file;
+    private StrategySourceReview? _review;
+    private Window? _owner;
+    private (string Market, string Symbol)? _target;
 
     public StrategyInstrument? Instrument
     {
@@ -35,252 +29,179 @@ public partial class StrategyEvolutionView : UserControl
         set => SetValue(InstrumentProperty, value);
     }
 
-    private StrategyCandidate? Selected => Candidates.SelectedItem as StrategyCandidate;
+    internal event Action<StrategySourceFile>? StrategySaved;
 
     public StrategyEvolutionView()
     {
         InitializeComponent();
-        StartDate.SelectedDate = DateTime.Today.AddYears(-1);
-        _refresh.Tick += (_, _) => RunUi(() => Refresh());
-        Loaded += (_, _) => RunUi(RefreshInstrument);
-        Unloaded += (_, _) => _refresh.Stop();
-    }
-
-    internal void CancelGeneration() => _run?.Cancel();
-
-    private void InstrumentChanged()
-    {
-        if (!IsLoaded) return;
-        if (_run is null) Status.Text = string.Empty;
-        RunUi(RefreshInstrument);
-    }
-
-    private void RefreshInstrument()
-    {
-        _refresh.Stop();
-        var instrument = Instrument;
-        GenerationControls.IsEnabled = CandidateTabs.IsEnabled = instrument is not null;
-        if (instrument is null)
+        Loaded += (_, _) =>
         {
-            InstrumentTitle.Text = "왼쪽에서 해외선물 계약을 선택하세요.";
-            Candidates.ItemsSource = null;
-            Report.Clear();
+            if (Model.ItemsSource is null)
+            {
+                Model.ItemsSource = CodexStrategyModel.Load();
+                Model.SelectedIndex = 0;
+            }
+            _owner = Window.GetWindow(this);
+            if (_owner is not null) _owner.Activated += OnActivated;
+            ChangeInstrument();
+            RefreshReview();
+        };
+        Unloaded += (_, _) =>
+        {
+            if (_owner is not null) _owner.Activated -= OnActivated;
+            _owner = null;
+        };
+    }
+
+    internal void CancelGeneration() => _work?.Cancel();
+
+    private void ChangeInstrument()
+    {
+        (string Market, string Symbol)? target = Instrument is { } instrument
+            ? (instrument.Market, instrument.Symbol) : null;
+        if (!IsLoaded)
+        {
+            if (_target != target) CancelGeneration();
+            return;
+        }
+        InstrumentTitle.Text = Instrument is { } selected
+            ? $"{selected.ContractName ?? selected.Symbol} · {selected.Symbol}"
+            : "전략을 생성할 계약이나 종목을 선택하세요.";
+        if (_target == target)
+        {
+            UpdateButtons();
             return;
         }
 
-        InstrumentTitle.Text = $"{instrument.Symbol} · {instrument.Currency} · {(instrument.Market == "Stock" ? "주식" : "해외선물")} 신호 전용";
-        if (Interval.ItemsSource is null)
+        _target = target;
+        CancelGeneration();
+        _file = null;
+        _review = null;
+        Status.Text = string.Empty;
+        if (Instrument is { } current)
         {
-            SettingsEditor.Text = JsonSerializer.Serialize(Repository.LoadOptions(), Json);
-            OFutureSimulationPeriodOption[] periods = instrument.Market == "Stock"
-                ? [new("일봉", 0)] : [new("일봉", 0), new("1분봉", 1), new("10분봉", 10)];
-            Interval.ItemsSource = periods;
-            Interval.SelectedIndex = 0;
+            try { _file = Authoring.FindLatest(current); }
+            catch (Exception ex) { Status.Text = ex.Message; }
         }
-        _refresh.Start();
-        Refresh();
+        Description.Text = _file?.Details.Description ?? string.Empty;
+        ShowSource();
+        UpdateButtons();
+    }
+
+    private void Description_Changed(object sender, TextChangedEventArgs e) => UpdateButtons();
+
+    private void Model_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (Model.SelectedItem is CodexStrategyModel model)
+        {
+            Effort.ItemsSource = model.Efforts;
+            Effort.SelectedItem = model.DefaultEffort;
+        }
+        UpdateButtons();
+    }
+
+    private void UpdateButtons()
+    {
+        if (!IsInitialized) return;
+        var ready = Instrument is not null && _work is null;
+        Generate.IsEnabled = ready && Model.SelectedItem is CodexStrategyModel && !string.IsNullOrWhiteSpace(Description.Text);
+        var hasSource = _file is { } file && File.Exists(file.Path);
+        Review.IsEnabled = ready && hasSource;
+        OpenSource.IsEnabled = ready && hasSource;
     }
 
     private async void Generate_Click(object sender, RoutedEventArgs e)
     {
-        if (_run is not null || Instrument is not { } instrument
-            || Interval.SelectedItem is not OFutureSimulationPeriodOption interval || StartDate.SelectedDate is not { } start) return;
-        using var cancel = new CancellationTokenSource();
-        _run = cancel;
-        Generate.IsEnabled = false;
-        CancelRun.IsEnabled = true;
-        Status.Text = $"{instrument.Symbol} · Codex 후보 생성 및 검증 중";
-        try
+        if (Instrument is not { } instrument) return;
+        var description = Description.Text;
+        await RunAsync("전략 생성 중", "전략 생성 실패", async (model, effort, token) =>
         {
-            var result = await Coordinator.RunAsync(instrument, interval.IntervalMinutes, start, cancellationToken: cancel.Token);
-            if (IsLoaded) Refresh(Instrument?.Symbol == instrument.Symbol ? result?.Id : null);
-            var outcome = result is null ? "후보 생성 작업 없음" : $"작업 완료 · {CandidateStatusLabelConverter.Label(result.Status)}";
-            Status.Text = $"{instrument.Symbol} · {outcome}";
-        }
-        catch (OperationCanceledException) { Status.Text = "작업 취소됨"; }
-        catch (Exception ex) { Status.Text = ex.Message; }
+            var file = await Authoring.GenerateAsync(instrument, description, model, effort, token);
+            StrategySaved?.Invoke(file);
+            if (token.IsCancellationRequested) return;
+            _file = file;
+            _review = null;
+            Status.Text = "전략 생성 완료";
+            ShowSource();
+        });
+    }
+
+    private async void Review_Click(object sender, RoutedEventArgs e)
+    {
+        if (_file is not { } file) return;
+        await RunAsync("소스 평가 중", "소스 평가 실패", async (model, effort, token) =>
+        {
+            var review = await Authoring.ReviewAsync(file, model, effort, token);
+            if (token.IsCancellationRequested) return;
+            _review = review;
+            Status.Text = review.ReviewError is null ? "소스 평가 완료" : $"Codex 평가 실패 · {review.ReviewError}";
+            RefreshReview();
+        });
+    }
+
+    private async Task RunAsync(string progress, string failure, Func<string?, string?, CancellationToken, Task> action)
+    {
+        if (_work is not null || Model.SelectedItem is not CodexStrategyModel model) return;
+        using var work = new CancellationTokenSource();
+        _work = work;
+        UpdateButtons();
+        Status.Text = progress;
+        try { await action(model.Id, model.GetEffort(Effort.SelectedItem as string), work.Token); }
+        catch (OperationCanceledException) when (work.IsCancellationRequested) { }
+        catch (Exception ex) when (work.IsCancellationRequested) { System.Diagnostics.Debug.WriteLine(ex); }
+        catch (Exception ex) { Status.Text = $"{failure} · {ex.Message}"; }
         finally
         {
-            _run = null;
-            Generate.IsEnabled = true;
-            CancelRun.IsEnabled = false;
+            _work = null;
+            UpdateButtons();
         }
     }
 
-    private void Cancel_Click(object sender, RoutedEventArgs e) => _run?.Cancel();
-    private void Refresh_Click(object sender, RoutedEventArgs e) => RunUi(() => Refresh());
-    private void Candidate_Changed(object sender, SelectionChangedEventArgs e)
+    private void OpenSource_Click(object sender, RoutedEventArgs e)
     {
-        if (!_updating) RunUi(ShowReport);
-    }
-    private void StartPaper_Click(object sender, RoutedEventArgs e)
-    {
-        if (Selected?.IsNonRecommendedStockCandidate() == true
-            && MessageBox.Show(Window.GetWindow(this), "과거 데이터 평가 기준을 충족하지 못한 후보입니다. 실시간 시세로 모의 운용을 시작하시겠습니까?",
-                "비추천 후보 모의 운용", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
-            return;
-        ApplySelected(id => Runtime.StartPaper(id));
-    }
-    private void StopPaper_Click(object sender, RoutedEventArgs e) => RunUi(() =>
-    {
-        if (Instrument is not { } instrument) return;
-        Paper.Stop(instrument.Market, instrument.Symbol);
-        Refresh();
-    });
-    private void Reject_Click(object sender, RoutedEventArgs e) => ApplySelected(id =>
-    {
-        var selected = Repository.Get(id);
-        if (Paper.Current(selected.Market, selected.Symbol) is { } current && selected.Paper?.SessionId == current.SessionId)
-            Paper.Stop(selected.Market, selected.Symbol);
-        Coordinator.Reject(id);
-    });
-
-    private void Approve_Click(object sender, RoutedEventArgs e)
-    {
-        if (Selected is not null && MessageBox.Show(Window.GetWindow(this), "모의 운용 결과와 전략 변경을 확인하고 이 신호 버전을 승인하시겠습니까?",
-            "후보 승인", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
-            ApplySelected(id => Paper.Approve(id));
+        if (_file is not { } file) return;
+        try { StrategySourceEditor.Open(file.Path); }
+        catch (Exception ex) { Status.Text = $"소스코드 열기 실패 · {ex.Message}{Environment.NewLine}{file.Path}"; }
     }
 
-    private void Activate_Click(object sender, RoutedEventArgs e) => ApplySelected(id => Paper.Activate(id, rollback: false));
-    private void Rollback_Click(object sender, RoutedEventArgs e) => ApplySelected(id => Paper.Activate(id, rollback: true));
-
-    private void ApplySelected(Action<Guid> action) => RunUi(() =>
+    private void ShowSource()
     {
-        if (Selected is not { } candidate || Instrument is not { } instrument || candidate.Market != instrument.Market
-            || !string.Equals(candidate.Symbol, instrument.Symbol, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("현재 계약의 후보를 선택하세요.");
-        action(candidate.Id);
-        Refresh(candidate.Id);
-    });
+        FileName.Text = _file is null ? string.Empty : Path.GetFileName(_file.Path);
+        FileName.ToolTip = _file?.Path;
+        Report.Text = _file?.Details.Summary ?? string.Empty;
+    }
 
-    private void SaveSettings_Click(object sender, RoutedEventArgs e) => RunUi(() => SaveSettings(ReadSettings()));
-
-    private void SetSchedule_Click(object sender, RoutedEventArgs e) => RunUi(() =>
+    private void OnActivated(object? sender, EventArgs e)
     {
-        if (Instrument is not { } instrument) return;
-        if (Interval.SelectedItem is not OFutureSimulationPeriodOption interval || StartDate.SelectedDate is not { } start)
-            throw new InvalidOperationException("봉 주기와 시작일을 선택하세요.");
-        SaveSettings(ReadSettings() with
+        if (_work is null && _file is { } file && !File.Exists(file.Path))
+            Status.Text = $"전략 파일을 찾을 수 없습니다. {file.Path}";
+        UpdateButtons();
+        RefreshReview();
+    }
+
+    private void RefreshReview()
+    {
+        if (_file is not { } file || _review is not { } review) return;
+        var report = new StringBuilder();
+        if (!StrategyAuthoringService.MatchesReview(file, review))
+            report.AppendLine("평가한 소스를 확인할 수 없거나 파일이 변경됐습니다. 다시 평가하세요.").AppendLine();
+        if (review.Diagnostics.Count > 0)
         {
-            ScheduleEnabled = true,
-            ScheduledTarget = new(instrument, interval.IntervalMinutes, Math.Max(1, (DateTime.Today - start.Date).Days))
-        });
-    });
-
-    private StrategyEvolutionOptions ReadSettings()
-        => JsonSerializer.Deserialize<StrategyEvolutionOptions>(SettingsEditor.Text)
-            ?? throw new InvalidOperationException("실행 설정을 입력하세요.");
-
-    private void SaveSettings(StrategyEvolutionOptions settings)
-    {
-        Repository.SaveOptions(settings);
-        SettingsEditor.Text = JsonSerializer.Serialize(settings, Json);
-        Status.Text = "실행 설정 저장됨";
-    }
-
-    private void Refresh(Guid? id = null)
-    {
-        if (Instrument is not { } instrument) return;
-        id ??= Selected?.Id;
-        var candidates = Repository.List(instrument.Market, instrument.Symbol);
-        _updating = true;
-        try
-        {
-            Candidates.ItemsSource = candidates;
-            Candidates.SelectedItem = candidates.FirstOrDefault(item => item.Id == id) ?? candidates.FirstOrDefault();
+            report.AppendLine("컴파일 진단");
+            foreach (var diagnostic in review.Diagnostics) report.AppendLine(diagnostic);
+            report.AppendLine();
         }
-        finally { _updating = false; }
-        ShowReport();
-    }
-
-    private void ShowReport()
-    {
-        if (Instrument is not { } instrument) return;
-        var repository = Repository;
-        StartPaper.IsEnabled = Selected?.CanStartPaper() == true;
-        var output = new StringBuilder();
-        var champion = repository.Active(instrument.Market, instrument.Symbol);
-        output.AppendLine(champion is null ? "활성 버전 없음 · 평가 기준은 내장 이동평균 전략" : $"활성 버전 {champion.Id}");
-        if (Runtime.Latest(instrument) is { } live && (live.CandidateId == champion?.Id || live.Error is not null))
-            output.AppendLine($"최근 실시간 신호 {live.QuoteUtc.ToLocalTime():g} · {live.Signal?.Action.ToString() ?? live.Error} · {live.CandidateId}");
-        if (Selected is { } selected)
+        if (review.ReviewError is null)
         {
-            output.AppendLine().AppendLine($"{selected.Id} · {CandidateStatusLabelConverter.Label(selected.Status)}");
-            output.AppendLine(selected.Summary);
-            if (selected.IsNonRecommendedStockCandidate())
-                output.AppendLine("과거 데이터 평가에서 비추천된 주식 후보입니다. 모의 운용 시작을 눌러 실시간 시세로 검증할 수 있습니다.");
-            if (selected.Status == CandidateStatus.Preview)
-                output.AppendLine("후보 식만 확인할 수 있습니다. 검증에 필요한 봉을 확보한 뒤 후보를 다시 생성하세요.");
-            if (selected.FailureReason is { } failed) output.AppendLine(failed);
-            var promptPath = Path.Combine(repository.DirectoryFor(selected.Id), "prompt-v1.txt");
-            if (File.Exists(promptPath)) output.AppendLine($"생성 프롬프트 파일  {promptPath}");
-            if (selected.CodeHash is not null)
+            report.AppendLine("Codex 코드 검토");
+            if (review.Findings.Length == 0) report.AppendLine("검토 범위에서 발견 사항 없음");
+            foreach (var finding in review.Findings)
             {
-                var snapshot = repository.ReadSnapshot(selected.Id);
-                var costs = instrument.Market == "Stock" ? snapshot.Options.StockCosts : snapshot.Options.Costs;
-                output.AppendLine($"비용 모델 v1 · 편도 수수료 {costs.Commission:N2} + {costs.CommissionRate:P2} · 매도세 {costs.SellTaxRate:P2} · 슬리피지 {costs.SlippageTicks:N2}틱");
-                output.AppendLine($"초기 자본 {snapshot.Options.CapitalFor(snapshot.Instrument):N2} · 최대 수량 {snapshot.Options.MaxQuantity} · 기준 낙폭 {snapshot.Options.MaxDrawdown:P1} · 구간별 최소 거래 {snapshot.Options.MinTradesPerWindow}");
-                output.AppendLine("종가 신호 → 다음 봉 시가 · 미청산은 마지막 가격으로 평가");
-                output.AppendLine($"비교 식  {snapshot.ChampionCode}");
-                output.AppendLine($"후보 파일  {repository.CodePath(selected)}");
-                try { output.AppendLine($"후보 식  {repository.ReadCode(selected)}"); }
-                catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-                {
-                    output.AppendLine("저장된 위치에서 후보 파일을 찾을 수 없습니다.");
-                }
-                output.AppendLine($"SHA-256  {selected.CodeHash}");
+                var severity = finding.Severity switch { "high" => "높음", "medium" => "보통", _ => "낮음" };
+                var location = finding.Line == 0 ? "파일 전체" : $"{finding.Line}행";
+                report.AppendLine($"[{severity}] {location} · {finding.Impact}").AppendLine($"수정 제안 · {finding.Suggestion}").AppendLine();
             }
-            if (selected.Evaluation is { } evaluation)
-                foreach (var window in evaluation.Windows)
-                {
-                    output.AppendLine().AppendLine($"{window.Name} · {window.From:g} ~ {window.Through:g} · {window.Bars}봉 · {window.Regime}");
-                    output.AppendLine($"후보  {Metrics(window.Candidate)}");
-                    output.AppendLine($"기준  {Metrics(window.Champion)}");
-                    output.AppendLine($"비용 2배 순손익 {window.DoubleCostProfit:N2}");
-                }
-            var running = Paper.Current(instrument.Market, instrument.Symbol);
-            var paper = selected.Paper is { } saved && running?.SessionId == saved.SessionId
-                ? running : repository.LatestPaperReport(selected);
-            if (paper is not null)
-            {
-                output.AppendLine().AppendLine($"모의 운용 · 시작 {paper.StartedAtUtc.ToLocalTime():g} · {paper.Samples}봉 · 신호 차이 {paper.SignalDifferences} · 지연 {paper.LatencyMilliseconds}ms");
-                output.AppendLine($"후보  {Metrics(paper.Candidate)}");
-                output.AppendLine($"기준  {Metrics(paper.Champion)}");
-                output.AppendLine(paper.StopReason ?? (running?.SessionId != paper.SessionId ? "세션 종료 또는 앱 재시작" : "시세 수신 중"));
-            }
-            output.AppendLine().AppendLine("감사 이력");
-            foreach (var audit in selected.Audit)
-                output.AppendLine($"{audit.AtUtc.ToLocalTime():g} · {CandidateStatusLabelConverter.Label(audit.Status)} · {audit.Reason}");
-            output.AppendLine().AppendLine($"기록 폴더  {repository.DirectoryFor(selected.Id)}");
         }
-        var next = output.ToString();
-        if (Report.Text != next)
-        {
-            var offset = Report.VerticalOffset;
-            Report.Text = next;
-            Report.ScrollToVerticalOffset(offset);
-        }
+        Report.Text = report.ToString();
     }
-
-    private static string Metrics(StrategyMetrics metrics) =>
-        $"비용 전 {metrics.GrossProfit:N2} · 순손익 {metrics.NetProfit:N2} ({metrics.Return:P2}) · 비용 {metrics.TotalCosts:N2} · 낙폭 {metrics.MaxDrawdown:P2} · 회복 {metrics.RecoveryBars}봉 · 위험조정 {metrics.RiskAdjustedReturn:N3} · 거래 {metrics.Trades} · 평균 {metrics.AverageTrade:N2} · 최대 거래 손실 {metrics.WorstTrade:N2} · {(metrics.HasPosition ? "보유 중" : "FLAT")}";
-
-    private void RunUi(Action action)
-    {
-        try { action(); }
-        catch (Exception ex) { Status.Text = ex.Message; }
-    }
-}
-
-public sealed class CandidateStatusLabelConverter : IValueConverter
-{
-    internal static string Label(CandidateStatus status) =>
-        status == CandidateStatus.Rejected ? "비추천" : status.ToString();
-
-    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
-        value is CandidateStatus status ? Label(status) : DependencyProperty.UnsetValue;
-
-    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
-        Binding.DoNothing;
 }

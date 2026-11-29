@@ -234,7 +234,7 @@ public sealed class PaperTradingService(StrategyCandidateRepository repository, 
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             session.Blocked = true;
-            return (null, "모의 체결 기록을 저장할 수 없습니다.");
+            return (null, $"모의 체결 기록을 저장할 수 없습니다. ({ex.GetType().Name}, 0x{ex.HResult:X8})");
         }
     }
 
