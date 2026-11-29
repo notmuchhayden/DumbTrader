@@ -8,7 +8,8 @@ namespace DumbTrader.Services;
 public sealed class MarketSnapshotBuilder(IDbContextFactory<DumbTraderDbContext> factory)
 {
     public static StrategyInstrument Instrument(OFutureContract contract) =>
-        new(contract.Symbol, contract.CurrencyCode, contract.TickSize, contract.TickValue, contract.OpeningMargin);
+        new(contract.Symbol, contract.CurrencyCode, contract.TickSize, contract.TickValue, contract.OpeningMargin)
+        { ContractName = contract.Name };
 
     public static StrategyInstrument Stock(StockInfo stock) => new(stock.shcode, "KRW", 1, 1, 1, "Stock", stock.gubun == "2");
 

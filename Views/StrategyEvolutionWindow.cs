@@ -1,0 +1,32 @@
+using System.Windows;
+using DumbTrader.Models;
+
+namespace DumbTrader.Views;
+
+internal static class StrategyEvolutionWindow
+{
+    internal static void Open(Window? owner, StrategyInstrument instrument)
+    {
+        try
+        {
+            var view = new StrategyEvolutionView { Instrument = instrument };
+            var window = new Window
+            {
+                Owner = owner,
+                Title = "전략 후보 관리",
+                Width = 980,
+                Height = 690,
+                MinWidth = 720,
+                MinHeight = 500,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Content = view
+            };
+            window.Closed += (_, _) => view.CancelGeneration();
+            window.ShowDialog();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "전략 후보 관리", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+}

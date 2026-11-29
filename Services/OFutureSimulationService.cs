@@ -45,6 +45,10 @@ namespace DumbTrader.Services
                 throw new InvalidOperationException("계약 수는 1~1000 범위여야 합니다.");
             if (intervalMinutes is not (0 or 1 or 10))
                 throw new InvalidOperationException("시뮬레이션 주기는 일봉, 1분봉 또는 10분봉이어야 합니다.");
+            if (OFutureStrategyService.GetStrategyContractMismatch(assignment) is { } mismatch)
+                throw new InvalidOperationException(mismatch);
+            if (OFutureStrategyService.CompletedBarInterval(assignment) is { } requiredInterval && requiredInterval != intervalMinutes)
+                throw new InvalidOperationException($"{assignment.MainStrategyPath}의 시뮬레이션 주기를 {(requiredInterval == 0 ? "일봉" : $"{requiredInterval}분봉")}으로 선택하세요.");
             if (!double.IsFinite(contract.TickSize) || contract.TickSize <= 0
                 || !double.IsFinite(contract.TickValue) || contract.TickValue <= 0
                 || !double.IsFinite(contract.OpeningMargin) || contract.OpeningMargin <= 0)

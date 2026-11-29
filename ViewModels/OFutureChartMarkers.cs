@@ -81,6 +81,7 @@ internal sealed class OFutureChartMarkers
     {
         _control.ToolTip = null;
         var points = new List<(Coordinates, string[])>();
+        var markerFont = Fonts.GetTypeface("Segoe UI Symbol", bold: false, italic: false);
         var groups = events.Select(e => (Event: e, X: resolveX(e.ProjectionTimestamp ?? e.Timestamp)))
             .Where(item => item.X.HasValue && double.IsFinite(item.Event.Price))
             .GroupBy(item => (X: item.X!.Value, item.Event.Price));
@@ -92,6 +93,7 @@ internal sealed class OFutureChartMarkers
             var marker = _control.Plot.Add.Text(items.Length == 1 ? glyph : $"{glyph} {items.Length}",
                 position.X, position.Y);
             marker.Alignment = Alignment.MiddleCenter;
+            marker.LabelStyle.Font = markerFont;
             marker.LabelFontSize = 16;
             marker.LabelFontColor = items[0].Action == "BUY" ? Colors.DarkGreen : Colors.DarkMagenta;
             points.Add((position, items.Select(e =>

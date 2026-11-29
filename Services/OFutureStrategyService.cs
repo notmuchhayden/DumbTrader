@@ -61,6 +61,7 @@ namespace DumbTrader.Services
                 return "전략 미설정 · 상세 화면의 ‘전략 / 시뮬레이션’에서 주전략을 선택하세요";
             if (ResolveMainScriptPath(assignment.MainStrategyPath) is null)
                 return $"전략 파일을 찾을 수 없음: {assignment.MainStrategyPath}";
+            if (GetStrategyContractMismatch(assignment) is { } mismatch) return mismatch;
             if (CompletedBarInterval(assignment) is { } interval)
                 return $"전략 준비됨: {assignment.MainStrategyPath} · {(interval == 0 ? "일봉" : "10분봉")} 확정 대기 · 페이퍼 전용";
             return $"전략 준비됨: {assignment.MainStrategyPath} · OVC 신호 대기 · 주문 미전송";
@@ -94,7 +95,7 @@ namespace DumbTrader.Services
             if (realData is null || string.IsNullOrWhiteSpace(realData.Symbol)) return null;
             var assignment = FindAssignment(realData.Symbol);
             if (assignment is null || string.IsNullOrWhiteSpace(assignment.MainStrategyPath)) return null;
-            if (CompletedBarInterval(assignment) is not null) return null;
+            if (NamedCompletedBarStrategy(assignment.MainStrategyPath) is not null) return null;
             if (!_runningSymbols.TryAdd(realData.Symbol, 0)) return null;
 
             try
@@ -177,10 +178,29 @@ namespace DumbTrader.Services
 
         internal static int? CompletedBarInterval(OFutureStrategyAssignment assignment)
         {
-            var symbol = assignment.Contract.Symbol;
-            var name = Path.GetFileName(assignment.MainStrategyPath);
-            if (string.Equals(name, $"daily_{symbol}.cs", StringComparison.OrdinalIgnoreCase)) return 0;
-            if (string.Equals(name, $"minute10_{symbol}.cs", StringComparison.OrdinalIgnoreCase)) return 10;
+            if (NamedCompletedBarStrategy(assignment.MainStrategyPath) is { } strategy
+                && string.Equals(strategy.Symbol, assignment.Contract.Symbol, StringComparison.OrdinalIgnoreCase))
+                return strategy.Interval;
+            return null;
+        }
+
+        internal static string? GetStrategyContractMismatch(OFutureStrategyAssignment assignment)
+        {
+            if (NamedCompletedBarStrategy(assignment.MainStrategyPath) is { } strategy
+                && !string.Equals(strategy.Symbol, assignment.Contract.Symbol, StringComparison.OrdinalIgnoreCase))
+                return $"{assignment.MainStrategyPath}은(는) {strategy.Symbol} 전용입니다. {assignment.Contract.Symbol}에 맞는 주전략을 선택하세요.";
+            return null;
+        }
+
+        private static (string Symbol, int Interval)? NamedCompletedBarStrategy(string path)
+        {
+            if (!string.Equals(Path.GetExtension(path), ".cs", StringComparison.OrdinalIgnoreCase)) return null;
+            var name = Path.GetFileNameWithoutExtension(path);
+            var separator = name.IndexOf('_');
+            if (separator < 0 || separator == name.Length - 1) return null;
+            var symbol = name[(separator + 1)..];
+            if (name.StartsWith("daily_", StringComparison.OrdinalIgnoreCase)) return (symbol, 0);
+            if (name.StartsWith("minute10_", StringComparison.OrdinalIgnoreCase)) return (symbol, 10);
             return null;
         }
 

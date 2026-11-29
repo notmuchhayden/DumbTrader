@@ -11,7 +11,10 @@ public sealed record StrategyBar(DateTime Time, double Open, double High, double
 }
 
 public sealed record StrategyInstrument(string Symbol, string Currency, double TickSize, double TickValue,
-    double Margin, string Market = "OFuture", bool Kosdaq = false);
+    double Margin, string Market = "OFuture", bool Kosdaq = false)
+{
+    public string? ContractName { get; init; }
+}
 
 public sealed record StrategyCosts(double Commission = 0, double SlippageTicks = 0,
     double CommissionRate = 0, double SellTaxRate = 0);
@@ -103,6 +106,8 @@ public sealed record StrategyCandidate(Guid Id, string Market, string Symbol, Da
     string? FailureReason, StrategyEvaluation? Evaluation, StrategyPaperReport? Paper,
     IReadOnlyList<StrategyAudit> Audit, DateTime? ApprovedAtUtc = null, DateTime? ActivatedAtUtc = null)
 {
+    public string? CodeFileName { get; init; }
+
     public bool IsNonRecommendedStockCandidate() =>
         Market == "Stock" && Status == CandidateStatus.Rejected && CodeHash is not null
         && Evaluation is { Failures.Count: > 0, Windows.Count: > 0 }

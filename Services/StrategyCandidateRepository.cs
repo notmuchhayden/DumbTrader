@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -12,14 +13,17 @@ public sealed class StrategyCandidateRepository
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
     private readonly string _connection;
     private readonly Lazy<bool> _initialized;
+    private readonly string _futureCodeDirectory;
     public string Root { get; }
 
     public StrategyCandidateRepository() : this(Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DumbTrader", "strategy-evolution")) { }
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DumbTrader", "strategy-evolution"),
+        Path.Combine(AppContext.BaseDirectory, "strategy", "ofuture")) { }
 
-    public StrategyCandidateRepository(string root)
+    public StrategyCandidateRepository(string root, string? futureCodeDirectory = null)
     {
         Root = Path.GetFullPath(root);
+        _futureCodeDirectory = Path.GetFullPath(futureCodeDirectory ?? Path.Combine(Root, "strategy", "ofuture"));
         _connection = new SqliteConnectionStringBuilder { DataSource = Path.Combine(Root, "candidates.db"), DefaultTimeout = 5 }.ToString();
         _initialized = new Lazy<bool>(Initialize);
     }
@@ -223,15 +227,43 @@ public sealed class StrategyCandidateRepository
     private string CheckpointPath(StrategyCandidate candidate) =>
         Path.Combine(DirectoryFor(candidate.Id), $"active-{candidate.ActivatedAtUtc?.Ticks}.json");
 
-    public string WriteCode(Guid id, string code)
+    public (string Hash, string? FileName) WriteCode(StrategyCandidate candidate, string? contractName, string code)
     {
-        WriteArtifact(id, "candidate.cs", code);
-        return Hash(ReadArtifact(id, "candidate.cs"));
+        if (candidate.Market != "OFuture")
+        {
+            var path = LegacyCodePath(candidate.Id);
+            AtomicWrite(path, code);
+            return (Hash(File.ReadAllText(path)), null);
+        }
+
+        var invalid = Path.GetInvalidFileNameChars();
+        var name = string.IsNullOrWhiteSpace(contractName) ? candidate.Symbol : contractName;
+        var prefix = new string(name.Trim().Select(c => invalid.Contains(c) ? '_' : c).ToArray());
+        for (var created = candidate.CreatedAtUtc.ToLocalTime(); ; created = created.AddTicks(1))
+        {
+            var timestamp = created.ToString("yyyyMMdd_HHmmss_fffffff", CultureInfo.InvariantCulture);
+            var fileName = $"{prefix}_{timestamp}.cs";
+            var path = Path.Combine(_futureCodeDirectory, fileName);
+            try { AtomicWrite(path, code); }
+            catch (IOException) when (File.Exists(path)) { continue; }
+            return (Hash(File.ReadAllText(path)), fileName);
+        }
     }
+
+    public string CodePath(StrategyCandidate candidate)
+    {
+        var legacyPath = LegacyCodePath(candidate.Id);
+        if (candidate.Market == "OFuture" && candidate.CodeFileName is { } fileName)
+            return Path.Combine(_futureCodeDirectory, fileName);
+        return candidate.Market == "OFuture" && !File.Exists(legacyPath) ? FutureCodePath(candidate.Id) : legacyPath;
+    }
+
+    private string LegacyCodePath(Guid id) => Path.Combine(DirectoryFor(id), "candidate.cs");
+    private string FutureCodePath(Guid id) => Path.Combine(_futureCodeDirectory, $"candidate-{id:N}.cs");
 
     public string ReadCode(StrategyCandidate candidate)
     {
-        var code = ReadArtifact(candidate.Id, "candidate.cs");
+        var code = File.ReadAllText(CodePath(candidate));
         if (Hash(code) != candidate.CodeHash) throw new InvalidOperationException("후보 코드 체크섬이 일치하지 않습니다.");
         return code;
     }

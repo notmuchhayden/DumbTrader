@@ -3,6 +3,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:views="clr-namespace:DumbTrader.Views"
     mc:Ignorable="d"
     d:DesignHeight="600" d:DesignWidth="1200">
     <Grid Background="{StaticResource Brush.Background}" Margin="8">
@@ -76,7 +77,7 @@
                 </WrapPanel>
             </GroupBox>
 
-            <TabControl Grid.Row="1" Background="{StaticResource Brush.CardAlt}">
+            <TabControl x:Name="DetailTabs" Grid.Row="1" Background="{StaticResource Brush.CardAlt}">
               <TabItem Header="과거 데이터">
                <GroupBox Header="해외선물 과거 데이터" Background="{StaticResource Brush.CardAlt}">
                 <Grid>
@@ -144,7 +145,6 @@
                       <WrapPanel Margin="0,0,0,8">
                         <Button Content="시뮬레이션 실행" Command="{Binding StrategyViewModel.StartSimulationCommand}" Margin="0,0,8,4" />
                         <Button Content="결과 초기화" Command="{Binding StrategyViewModel.ResetSimulationCommand}" Margin="0,0,8,4" />
-                        <Button Content="Codex 전략 후보" Click="OpenEvolution_Click" Margin="0,0,8,4" />
                       </WrapPanel>
                       <TextBlock Text="{Binding StrategyViewModel.SimulationStatus}" TextWrapping="Wrap" Margin="0,0,0,6" />
                       <TextBlock Text="{Binding StrategyViewModel.ResultSummary}" TextWrapping="Wrap" FontWeight="SemiBold" />
@@ -164,6 +164,9 @@
                     <ContentControl Grid.Row="1" Content="{Binding StrategyViewModel.SimulationPlot}" />
                   </Grid>
                 </Grid>
+              </TabItem>
+              <TabItem Header="전략 후보 관리">
+                <views:StrategyEvolutionView x:Name="CandidateManagement" />
               </TabItem>
             </TabControl>
         </Grid>

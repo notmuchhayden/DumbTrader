@@ -53,9 +53,9 @@ public sealed class StrategyEvolutionCoordinator(StrategyCandidateRepository rep
                 repository.WriteArtifact(candidate.Id, "prompt-v1.txt", prompt);
                 var generated = await generator.GenerateAsync(candidate.Id, prompt, options, token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
-                var hash = repository.WriteCode(candidate.Id, generated.Code);
+                var (hash, fileName) = repository.WriteCode(candidate, instrument.ContractName, generated.Code);
                 candidate = repository.Update(candidate.Id, CandidateStatus.Generating, CandidateStatus.Generated, "후보 코드 저장",
-                    item => item with { CodeHash = hash, Summary = generated.Summary });
+                    item => item with { CodeHash = hash, CodeFileName = fileName, Summary = generated.Summary });
                 var compiled = compiler.Compile(repository.ReadCode(candidate));
                 candidate = repository.Update(candidate.Id, CandidateStatus.Generated, CandidateStatus.Compiled, "Roslyn 진단 통과");
                 if (snapshot.Bars.Length < StrategyEvaluationService.MinimumBars)

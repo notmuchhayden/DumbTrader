@@ -59,6 +59,19 @@ static void VerifyWorkspaceTheme(string root)
         {
             var app = new DumbTrader.App();
             app.InitializeComponent();
+            var detail = new DumbTrader.Views.OFutureDetailView();
+            var detailTabs = (System.Windows.Controls.TabControl)detail.FindName("DetailTabs");
+            var tabs = detailTabs.Items.Cast<System.Windows.Controls.TabItem>().ToArray();
+            Check(tabs.Select(tab => tab.Header).SequenceEqual(new[] { "과거 데이터", "전략 / 시뮬레이션", "전략 후보 관리" }),
+                "futures candidate management follows strategy and simulation in the detail tabs");
+            var candidateView = (DumbTrader.Views.StrategyEvolutionView)tabs[2].Content;
+            detail.DataContext = new { CandidateInstrument = new StrategyInstrument("LHCX26", "USD", 1, 1, 100) };
+            Check(candidateView.Instrument?.Symbol == "LHCX26", "the candidate tab follows the selected instrument");
+            detailTabs.SelectedIndex = 2;
+            detailTabs.SelectedIndex = 0;
+            detail.DataContext = new { CandidateInstrument = new StrategyInstrument("HBIX26", "HKD", 1, 1, 100) };
+            Check(candidateView.Instrument?.Symbol == "HBIX26", "the hidden candidate tab follows instrument changes");
+
             var sidebar = new DumbTrader.Views.SidebarView
             {
                 DataContext = new DumbTrader.ViewModels.SidebarViewModel { SelectedIndex = 1 },
@@ -349,7 +362,7 @@ static async Task RunAsync(string root)
             && reopened.Get(candidate.Id).Status == CandidateStatus.RolledBack, "stale quote automatically rolls back");
     }
 
-    File.AppendAllText(Path.Combine(repository.DirectoryFor(candidate.Id), "candidate.cs"), " + 1");
+    File.AppendAllText(repository.CodePath(candidate), " + 1");
     Throws<InvalidOperationException>(() => repository.ReadCode(candidate), "code checksum");
     var risk = new RiskGate();
     Check(risk.CheckQuote(options with { KillSwitch = true }, clock.GetUtcNow().UtcDateTime, clock.GetUtcNow().UtcDateTime, 100) is not null,
@@ -375,16 +388,34 @@ static async Task VerifyFuturePreviewAsync(string root)
         });
         await db.SaveChangesAsync();
     }
-    var repository = new StrategyCandidateRepository(Path.Combine(root, "preview-versions"));
+    var futureCodeDirectory = Path.Combine(root, "strategy", "ofuture");
+    var repository = new StrategyCandidateRepository(Path.Combine(root, "preview-versions"), futureCodeDirectory);
     var compiler = new StrategyCompiler();
     var snapshots = new MarketSnapshotBuilder(factory);
     using var coordinator = new StrategyEvolutionCoordinator(repository, snapshots,
         new FixtureGenerator { Code = "1" }, compiler, new StrategyEvaluationService());
-    var instrument = new StrategyInstrument("PREVIEW", "USD", 1, 1, 100);
+    var instrument = MarketSnapshotBuilder.Instrument(new OFutureContract
+    {
+        Symbol = "PREVIEW", Name = "미니/원유", CurrencyCode = "USD", TickSize = 1, TickValue = 1, OpeningMargin = 100
+    });
     var candidate = await coordinator.RunAsync(instrument, 0, new DateTime(2026, 1, 1));
     Check(candidate is { Status: CandidateStatus.Preview, Evaluation: null }
         && repository.ReadSnapshot(candidate.Id).Bars.Length == 1,
         "one completed futures candle generates a preview without evaluation");
+    var timestamp = candidate!.CreatedAtUtc.ToLocalTime().ToString("yyyyMMdd_HHmmss_fffffff", CultureInfo.InvariantCulture);
+    var codePath = Path.Combine(futureCodeDirectory, $"미니_원유_{timestamp}.cs");
+    Check(repository.CodePath(candidate) == codePath && File.ReadAllText(codePath) == "1"
+        && new StrategyCandidateRepository(repository.Root, futureCodeDirectory).ReadCode(repository.Get(candidate.Id)) == "1",
+        "futures candidate code uses the contract name and stored creation time and is readable after reopening");
+    File.AppendAllText(codePath, " + 1");
+    Throws<InvalidOperationException>(() => repository.ReadCode(candidate), "relocated code is checked for changes");
+    File.WriteAllText(codePath, "1");
+    var previousCandidate = candidate with { CodeFileName = null };
+    var previousPath = Path.Combine(futureCodeDirectory, $"candidate-{candidate.Id:N}.cs");
+    File.Move(codePath, previousPath);
+    Check(repository.ReadCode(previousCandidate) == "1", "GUID-named futures candidate files are still readable");
+    File.Move(previousPath, Path.Combine(repository.DirectoryFor(candidate.Id), "candidate.cs"));
+    Check(repository.ReadCode(previousCandidate) == "1", "futures candidate code in the previous location is still readable");
     using var paper = new PaperTradingService(repository, compiler, new RiskGate());
     Throws<InvalidOperationException>(() => paper.Start(candidate!.Id), "preview cannot enter paper trading");
     Throws<InvalidOperationException>(() => paper.Activate(candidate!.Id, false), "preview cannot activate");
@@ -619,6 +650,18 @@ static async Task VerifyFutureChartReplayAsync()
     VerifyRenderedChartMarkers(simulation);
 
     var simulator = new OFutureSimulationService(factory, services);
+    try
+    {
+        await simulator.RunAsync(assignment, 100_000, start.Date, 0, 1);
+        throw new InvalidOperationException("a 10-minute strategy must reject daily replay");
+    }
+    catch (InvalidOperationException ex) when (ex.Message.Contains("10분봉으로 선택하세요")) { }
+    var mismatched = new OFutureStrategyAssignment { Contract = assignment.Contract, MainStrategyPath = "daily_LHCX26.cs" };
+    Check(OFutureStrategyService.GetStrategyContractMismatch(mismatched)?.Contains("LHCX26 전용") == true,
+        "a contract mismatch names the intended symbol");
+    await ThrowsAsync<InvalidOperationException>(
+        () => simulator.RunAsync(mismatched, 100_000, start.Date, 10, 1),
+        "a futures strategy from another contract is rejected before replaying");
     var insufficientMargin = await simulator.RunAsync(assignment, 50, start.Date, 10, 1);
     Check(insufficientMargin.EntryCount == 0 && insufficientMargin.ChartEvents.Count == 2
         && insufficientMargin.ChartEvents.All(e => e.Kind == OFutureChartEventKind.Signal
@@ -735,6 +778,10 @@ static void VerifyRenderedChartMarkers(OFutureSimulationRunResult result)
             overlay.Draw(source.Concat([sameLocation]), time => time == source[0].Timestamp ? slot : null, false);
             var rendered = control.Plot.GetPlottables().OfType<ScottPlot.Plottables.Text>().Single();
             Check(rendered.LabelText.Contains("△● 2"), "visible marker combines co-located records and skips missing bars");
+            var style = rendered.LabelStyle;
+            using var font = new SkiaSharp.SKFont(style.Font ?? ScottPlot.Fonts.GetTypeface(style.FontName, style.Bold, style.Italic));
+            foreach (var symbol in "△▽●◆0123456789")
+                Check(font.GetGlyph(symbol) != 0, $"the chart marker font renders '{symbol}'");
             var (min, max) = overlay.IncludeVisiblePrices(slot - 1, slot + 1, 90, 100);
             Check(min == 90 && max == source[0].Price, "visible marker participates in the price axis");
             DumbTrader.ViewModels.OFuturePriceGuidePlot.Draw(control.Plot, new(new OFuturePriceLevels(108, 94, 101), 0));

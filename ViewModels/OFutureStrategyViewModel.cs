@@ -44,10 +44,11 @@ namespace DumbTrader.ViewModels
                 if (!SetProperty(ref _selectedMainStrategyFile, value)) return;
                 if (_selectedAssignment is null) return;
                 _selectedAssignment.MainStrategyPath = value ?? string.Empty;
+                SelectStrategyPeriod();
                 ResetResults();
                 _strategyService.SaveConfig();
                 _strategyService.ResetLiveContext(_selectedAssignment.Contract.Symbol);
-                SimulationStatus = string.IsNullOrWhiteSpace(value) ? "주전략을 선택하세요" : "전략 설정 저장됨 · 실시간 신호 전용";
+                ShowStrategyStatus("전략 설정 저장됨 · 실시간 신호 전용");
             }
         }
 
@@ -130,14 +131,17 @@ namespace DumbTrader.ViewModels
             var selectedFile = _selectedAssignment?.MainStrategyPath ?? string.Empty;
             if (SetProperty(ref _selectedMainStrategyFile, selectedFile, nameof(SelectedMainStrategyFile)))
                 OnPropertyChanged(nameof(SelectedMainStrategyFile));
+            SelectStrategyPeriod();
             SimulationStartDate = DateTime.Today.AddYears(-1);
             ResetResults();
-            if (contract is null)
-                SimulationStatus = "관심계약을 선택하세요";
-            else if (string.IsNullOrWhiteSpace(selectedFile))
-                SimulationStatus = "해외선물 주전략을 선택하세요";
-            else
-                SimulationStatus = "전략 설정 준비됨 · 실제 주문은 전송하지 않음";
+            ShowStrategyStatus("전략 설정 준비됨 · 실제 주문은 전송하지 않음");
+        }
+
+        private void SelectStrategyPeriod()
+        {
+            if (_selectedAssignment is { } assignment && OFutureStrategyService.CompletedBarInterval(assignment) is { } interval)
+                SetProperty(ref _selectedSimulationPeriod, SimulationPeriods.First(period => period.IntervalMinutes == interval),
+                    nameof(SelectedSimulationPeriod));
         }
 
         private async Task ExecuteStartSimulationAsync(object? parameter)
@@ -147,7 +151,7 @@ namespace DumbTrader.ViewModels
                 SimulationStatus = "관심계약을 선택하세요";
                 return;
             }
-            if (SelectedSimulationPeriod is null)
+            if (SelectedSimulationPeriod is not { } period)
             {
                 SimulationStatus = "시뮬레이션 주기를 선택하세요";
                 return;
@@ -159,22 +163,32 @@ namespace DumbTrader.ViewModels
             using var cancellation = new CancellationTokenSource();
             _simulationCancellation = cancellation;
             var costs = new StrategyCosts(CommissionPerSide, SlippageTicksPerSide);
-            SimulationStatus = "저장된 봉과 전략 확인 중";
+            var assignment = new OFutureStrategyAssignment
+            {
+                Contract = _selectedAssignment.Contract,
+                MainStrategyPath = _selectedAssignment.MainStrategyPath
+            };
+            var seedMoney = SimulationSeedMoney;
+            var startDate = SimulationStartDate;
+            var maxContracts = MaxContracts;
+            SimulationStatus = $"{assignment.Contract.Symbol} · {period.Name} 시뮬레이션 실행 중";
             ResultSummary = "—";
             try
             {
-                var result = await _simulationService.RunAsync(
-                    _selectedAssignment, SimulationSeedMoney, SimulationStartDate,
-                    SelectedSimulationPeriod.IntervalMinutes, MaxContracts,
-                    cancellation.Token, costs);
+                var result = await Task.Run(() => _simulationService.RunAsync(
+                    assignment, seedMoney, startDate, period.IntervalMinutes, maxContracts,
+                    cancellation.Token, costs), cancellation.Token);
                 if (version != _resultVersion) return;
                 DrawResult(result);
                 ResultSummary = $"{result.FinalCapital:N2} {result.CurrencyCode} · 손익 {result.TotalProfit:+#,##0.00;-#,##0.00;0.00} · 수익률 {result.ProfitRate:P2} · 승률 {result.WinRate:P1} · 거래 {result.CompletedTrades}회 · 진입 {result.EntryCount}회 / 청산 {result.ExitCount}회 · {result.BarsProcessed:N0}봉";
+                var signals = result.ChartEvents.Count(item => item.Kind == OFutureChartEventKind.Signal);
+                ResultSummary += $" · 매수·매도 신호 {signals:N0}건";
                 if (result.HasOpenPosition)
                     ResultSummary += $" · 미청산 {result.PositionSide} {result.PositionQuantity}계약";
                 if (result.Metrics is { } metrics)
                     ResultSummary += $" · 비용 전 {metrics.GrossProfit:N2} · 체결 비용 {metrics.TotalCosts:N2} · 최대 낙폭 {metrics.MaxDrawdown:P2} · 위험조정 {metrics.RiskAdjustedReturn:N3}";
-                SimulationStatus = $"완료 · {result.FirstBarDate:g} ~ {result.LastBarDate:g} · 편도 수수료 {costs.Commission:N2} · 편도 슬리피지 {costs.SlippageTicks:N2}틱";
+                var outcome = signals == 0 ? "완료 · 매수·매도 신호 없음" : "완료";
+                SimulationStatus = $"{outcome} · {result.FirstBarDate:g} ~ {result.LastBarDate:g} · 편도 수수료 {costs.Commission:N2} · 편도 슬리피지 {costs.SlippageTicks:N2}틱";
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
             catch (Exception ex)
@@ -212,9 +226,14 @@ namespace DumbTrader.ViewModels
             plot.Axes.SetLimits(0, 1, 0, 1);
             SimulationPlot.Refresh();
             ResultSummary = "—";
-            if (_selectedAssignment is null) SimulationStatus = "관심계약을 선택하세요";
-            else if (string.IsNullOrWhiteSpace(_selectedAssignment.MainStrategyPath)) SimulationStatus = "해외선물 주전략을 선택하세요";
-            else SimulationStatus = "시뮬레이션 대기";
+            ShowStrategyStatus("시뮬레이션 대기");
+        }
+
+        private void ShowStrategyStatus(string readyStatus)
+        {
+            if (_selectedAssignment is not { } assignment) SimulationStatus = "관심계약을 선택하세요";
+            else if (string.IsNullOrWhiteSpace(assignment.MainStrategyPath)) SimulationStatus = "해외선물 주전략을 선택하세요";
+            else SimulationStatus = OFutureStrategyService.GetStrategyContractMismatch(assignment) ?? readyStatus;
         }
 
         private void DrawResult(OFutureSimulationRunResult result)

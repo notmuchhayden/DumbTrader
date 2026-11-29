@@ -1,6 +1,5 @@
-using System.Windows;
 using System.Windows.Controls;
-using DumbTrader.Services;
+using System.Windows.Data;
 using DumbTrader.ViewModels;
 
 namespace DumbTrader.Views
@@ -10,13 +9,13 @@ namespace DumbTrader.Views
         public OFutureDetailView()
         {
             InitializeComponent();
-            Unloaded += (_, _) => (DataContext as System.IDisposable)?.Dispose();
-        }
-
-        private void OpenEvolution_Click(object sender, RoutedEventArgs e)
-        {
-            if (DataContext is OFutureDetailViewModel { SelectedOFutureContract: { } contract })
-                StrategyEvolutionWindow.Open(Window.GetWindow(this), MarketSnapshotBuilder.Instrument(contract));
+            CandidateManagement.SetBinding(StrategyEvolutionView.InstrumentProperty,
+                new Binding($"DataContext.{nameof(OFutureDetailViewModel.CandidateInstrument)}") { Source = this });
+            Unloaded += (_, _) =>
+            {
+                CandidateManagement.CancelGeneration();
+                (DataContext as System.IDisposable)?.Dispose();
+            };
         }
     }
 }

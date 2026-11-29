@@ -38,6 +38,8 @@ namespace DumbTrader.ViewModels
         private bool _disposed;
 
         public ObservableCollection<OFutureContract> OFutureWatchlist { get; }
+        public StrategyInstrument? CandidateInstrument => SelectedOFutureContract is { } contract
+            ? MarketSnapshotBuilder.Instrument(contract) : null;
 
         private OFutureContract? _selectedOFutureContract;
         public OFutureContract? SelectedOFutureContract
@@ -47,6 +49,7 @@ namespace DumbTrader.ViewModels
             {
                 if (SetProperty(ref _selectedOFutureContract, value))
                 {
+                    OnPropertyChanged(nameof(CandidateInstrument));
                     StrategyViewModel.SetSelectedContract(value);
                     if (value is null)
                     {
