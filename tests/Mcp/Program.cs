@@ -8,6 +8,12 @@ using DumbTrader.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
+if (args is ["--stock-chart", var historyPath])
+{
+    await StockDashboardChartChecks.RunAsync(Path.GetFullPath(historyPath));
+    return;
+}
+
 if (args is ["--strategy-worker"])
 {
     try

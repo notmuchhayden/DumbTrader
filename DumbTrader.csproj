@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <PlatformTarget>x86</PlatformTarget>
-    <DefaultItemExcludes>$(DefaultItemExcludes);DumbTrader.McpHost\**;DumbTrader.StrategyWorker\**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);DumbTrader.McpHost\**;DumbTrader.StrategyWorker\**;DumbTrader.Charts\**;DumbTrader.Charts.Demo\**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
@@ -43,6 +43,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="DumbTrader.Charts\DumbTrader.Charts.csproj" />
     <McpHostFile Include="DumbTrader.McpHost.exe;DumbTrader.McpHost.dll;DumbTrader.McpHost.deps.json;DumbTrader.McpHost.runtimeconfig.json;System.Security.Cryptography.ProtectedData.dll" />
     <Content Include="@(McpHostFile->'DumbTrader.McpHost\bin\$(Configuration)\net9.0-windows\%(Identity)')"
              Link="McpHost\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"

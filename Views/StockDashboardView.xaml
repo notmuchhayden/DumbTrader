@@ -4,6 +4,7 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:controls="clr-namespace:DumbTrader.Views"
+             xmlns:charts="clr-namespace:DumbTrader.Charts;assembly=DumbTrader.Charts"
              mc:Ignorable="d" Background="{StaticResource Brush.Background}">
     <Grid Margin="16">
         <Grid.RowDefinitions>
@@ -107,7 +108,33 @@
                     </TextBlock.Style>
                 </TextBlock>
             </StackPanel>
-            <ContentControl Content="{Binding PlotControl, Mode=OneTime}" />
+            <Grid>
+                <ContentControl x:Name="LegacyChart">
+                    <ContentControl.Style>
+                        <Style TargetType="ContentControl">
+                            <Setter Property="Content" Value="{Binding PlotControl}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding ChartPeriod}" Value="일봉">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Setter Property="Content" Value="{x:Null}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ContentControl.Style>
+                </ContentControl>
+                <charts:StockChart x:Name="DailyChart" Data="{Binding DailyChartData}" InitialVisibleBars="61">
+                    <charts:StockChart.Style>
+                        <Style TargetType="charts:StockChart">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding ChartPeriod}" Value="일봉">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </charts:StockChart.Style>
+                </charts:StockChart>
+            </Grid>
         </DockPanel>
         </Border>
     </Grid>

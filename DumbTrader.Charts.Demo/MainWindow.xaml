@@ -1,0 +1,35 @@
+<Window x:Class="DumbTrader.Charts.Demo.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:charts="clr-namespace:DumbTrader.Charts;assembly=DumbTrader.Charts"
+        Title="DumbTrader · 주식 차트" Width="1190" Height="780" MinWidth="500" MinHeight="475"
+        Background="#EAF0F7" FontFamily="맑은 고딕" WindowStartupLocation="CenterScreen"
+        UseLayoutRounding="True" SnapsToDevicePixels="True">
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Padding" Value="12,5" />
+            <Setter Property="Margin" Value="0,0,8,4" />
+        </Style>
+    </Window.Resources>
+    <DockPanel Margin="18">
+        <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+            <TextBlock Text="샘플" VerticalAlignment="Center" Margin="0,0,8,4" />
+            <ComboBox x:Name="Scenario" MinWidth="154" SelectedIndex="0"
+                      Margin="0,0,16,4" Padding="6,3" SelectionChanged="ScenarioChanged">
+                <ComboBoxItem Content="표준 · 420봉" />
+                <ComboBoxItem Content="종목 전환 · 70봉" />
+                <ComboBoxItem Content="벤치마크 없음" />
+                <ComboBoxItem Content="한 봉 · 거래량 0" />
+                <ComboBoxItem Content="빈 데이터" />
+                <ComboBoxItem Content="대용량 · 10만 봉" />
+            </ComboBox>
+            <Button x:Name="ReviseButton" Content="마지막 봉 수정" Click="Revise" />
+            <Button x:Name="AppendButton" Content="새 봉 추가" Click="Append" />
+        </WrapPanel>
+        <TextBlock DockPanel.Dock="Bottom" Margin="0,7,0,0" Foreground="#536478"
+                   Text="휠 확대·축소   ·   드래그로 이동   ·   마커를 클릭하여 상세 보기" TextWrapping="Wrap" />
+        <Border Background="White" BorderBrush="#C7D2E0" BorderThickness="1" CornerRadius="6" Padding="2">
+            <charts:StockChart x:Name="Chart" InitialVisibleBars="160" />
+        </Border>
+    </DockPanel>
+</Window>

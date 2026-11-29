@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.Globalization;
 using System.Windows.Input;
+using DumbTrader.Charts;
 using DumbTrader.Core;
 using DumbTrader.Models;
 using DumbTrader.Services;
@@ -80,7 +81,14 @@ namespace DumbTrader.ViewModels
             }
         }
 
-        // 선택 종목의 일봉 차트
+        private ChartData? _dailyChartData;
+        public ChartData? DailyChartData
+        {
+            get => _dailyChartData;
+            private set => SetProperty(ref _dailyChartData, value);
+        }
+
+        // 1분봉, 주봉, 월봉 차트
         public WpfPlot PlotControl { get; } = new WpfPlot();
         private readonly DateTime _chartBaseDate = new DateTime(2000, 1, 1);
         private readonly List<DateTime> _chartDates = new();
@@ -315,6 +323,12 @@ namespace DumbTrader.ViewModels
 
         private void UpdatePlot(bool preserveView = false)
         {
+            if (ChartPeriod == "일봉")
+            {
+                UpdateDailyChart();
+                return;
+            }
+
             var plot = PlotControl.Plot;
             var previousMin = plot.Axes.Bottom.Min;
             var previousMax = plot.Axes.Bottom.Max;
@@ -453,6 +467,25 @@ namespace DumbTrader.ViewModels
 
             PlotControl.Refresh();
             ClampXAxis();
+        }
+
+        private void UpdateDailyChart()
+        {
+            if (SelectedStockCard is not { } card)
+            {
+                DailyChartData = null;
+                return;
+            }
+
+            var rows = _selectedChartData.ToList();
+            if (_latestSelectedRealData is { } quote)
+                ApplyLatestRealData(rows, quote);
+            var stock = Watchlist.FirstOrDefault(item => item.Stock.shcode == card.shcode)?.Stock;
+            var market = stock?.gubun switch { "1" => "KOSPI", "2" => "KOSDAQ", _ => "" };
+            var instrument = new ChartInstrument(card.shcode, card.hname, market, "일봉", "원");
+            var levels = _evolution.HasActiveVersion("Stock", card.shcode)
+                ? [] : _levels.GetValueOrDefault(card.shcode) ?? [];
+            DailyChartData = StockDashboardChartData.Create(instrument, rows, _signals.ForSymbol(card.shcode), levels);
         }
 
         private void ClampXAxis()
