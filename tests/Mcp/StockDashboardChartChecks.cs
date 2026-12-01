@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using DumbTrader.Charts;
@@ -14,6 +15,8 @@ internal static class StockDashboardChartChecks
 {
     public static async Task RunAsync(string path)
     {
+        VerifyTraceProjection();
+        await VerifyStockScriptsAsync();
         var connection = new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadOnly };
         await using var db = new DumbTraderDbContext(new DbContextOptionsBuilder<DumbTraderDbContext>()
             .UseSqlite(connection.ToString()).Options);
@@ -90,10 +93,15 @@ internal static class StockDashboardChartChecks
                 model.ChartPeriod = "일봉";
                 reopened.UpdateLayout();
                 AssertDashboard(reopened, data, indicators: true);
-                var detail = new StockDetailView { DataContext = model };
-                ((TabControl)detail.FindName("HistoryTabs")).SelectedIndex = 0;
+                var detailModel = new { model.DisplayChart, SimulationViewModel = new { SimulationChart = periods["주봉"] } };
+                var detail = new StockDetailView { DataContext = detailModel };
+                var stockTabs = (TabControl)detail.FindName("HistoryTabs");
+                stockTabs.SelectedIndex = 0;
                 ArrangeView(detail);
                 AssertBinding(detail, "HistoryChart", data);
+                stockTabs.SelectedIndex = 1;
+                detail.UpdateLayout();
+                AssertBinding(detail, "SimulationChart", detailModel.SimulationViewModel.SimulationChart);
 
                 var futures = new
                 {
@@ -121,6 +129,65 @@ internal static class StockDashboardChartChecks
         thread.Start();
         await completed.Task;
         Console.WriteLine($"PASS: {data.Bars.Count} stored candles, marker and guide mapping, x86 period switching and all chart bindings.");
+    }
+
+    private static async Task VerifyStockScriptsAsync()
+    {
+        var scripts = new RoslynScriptRunner();
+        var globals = new StrategyGlobals
+        {
+            Stock = new() { shcode = "TEST" }, RealData = new() { price = 100, chetime = "20261127" },
+            IsSimulation = true, Context = new()
+        };
+        globals.Context["ClosePrices"] = new Queue<long>(Enumerable.Repeat(100L, 20));
+        globals.Context["Main02ClosePrices"] = Enumerable.Repeat(100L, 20).ToList();
+        globals.Context["Main03DailyBars"] = Enumerable.Range(0, 200).Select(_ =>
+            new StockChartData { open = 100, high = 100, low = 100, close = 100 }).ToList();
+        foreach (var name in new[] { "main01.cs", "main02.cs", "main03.cs" })
+        {
+            var file = Path.Combine(AppContext.BaseDirectory, "strategy", "main", name);
+            var result = await scripts.RunScriptFromFileAsync(file, globals) as ScriptResult;
+            Check(result is { Success: true, Message: "HOLD" } && result.Traces.Any(point =>
+                point.Kind == StrategyTraceKind.Line && point.Value == 100), $"{name} emits its own evaluated moving average on HOLD.");
+        }
+    }
+
+    private static void VerifyTraceProjection()
+    {
+        var date = new DateTime(2026, 11, 27, 9, 0, 0);
+        var history = new StrategyTraceHistory();
+        void Emit(int second, StrategyTraceKind kind, double? value, string series = "기준")
+            => history.Add(new("A", "돌파", date.AddSeconds(second), [new(series, kind, value)]));
+        Emit(1, StrategyTraceKind.Step, 100);
+        Emit(12, StrategyTraceKind.Condition, 101);
+        Emit(45, StrategyTraceKind.Condition, 103);
+        Emit(50, StrategyTraceKind.Step, 102);
+        Emit(30, StrategyTraceKind.Step, 999);
+        Emit(50, StrategyTraceKind.Band, 1, "허용");
+        Emit(62, StrategyTraceKind.Step, null);
+        history.Add(new("B", "돌파", date, [new("기준", StrategyTraceKind.Step, 500)]));
+        history.Add(new("A", "일봉 전략", date.Date,
+            [new("고가", StrategyTraceKind.Line, 109)]) { IntervalMinutes = 0 });
+        var input = history.ForSymbol("A").ToArray();
+        var rows = new[] { new StockChartData { date = "202611270900" }, new StockChartData { date = "202611270901" } };
+        var minute = StockChartDataAdapter.Create(StockChartDataAdapter.Instrument("A", "시험", "1", "1분봉"),
+            rows, traces: input);
+        Check(minute.Traces.Count(p => p.Kind == ChartTraceKind.Condition) == 2
+            && minute.Traces.Any(p => p.Kind == ChartTraceKind.Condition && p.Value == 101 && p.Detail!.Contains("09:00:12")),
+            "Multiple condition occurrences survive later evaluations in one candle.");
+        Check(minute.Traces.Single(p => p.Kind == ChartTraceKind.Step && p.Key.StartTime == date).Value == 102
+            && minute.Traces.Single(p => p.Key.StartTime == date.AddMinutes(1)).Value == null,
+            "Latest evaluation wins independent of arrival order and explicit gaps survive.");
+        Check(minute.Traces.Any(p => p.Kind == ChartTraceKind.Band && p.Value == 1)
+            && minute.Traces.All(p => p.Strategy == "돌파"), "Band and fine-grained display do not project a completed daily bar backwards.");
+        var daily = StockChartDataAdapter.Create(StockChartDataAdapter.Instrument("A", "시험", "1", "일봉"),
+            [new StockChartData { date = "20261127" }], traces: input);
+        Check(daily.Traces.Any(p => p.Strategy == "일봉 전략" && p.Value == 109)
+            && daily.Traces.Count(p => p.Kind == ChartTraceKind.Condition) == 2
+            && daily.Traces.Single(p => p.Kind == ChartTraceKind.Step).Value == null,
+            "Daily projection keeps all discrete events, trading-day alignment and the most recent sampled state.");
+        history.Clear();
+        Check(!history.ForSymbol("A").Any(), "Session change removes the previous session's trace data.");
     }
 
     private static StockDashboardView CreateView(ScreenData model)

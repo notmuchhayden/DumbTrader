@@ -22,6 +22,7 @@
                 <ComboBoxItem Content="한 봉 · 거래량 0" />
                 <ComboBoxItem Content="빈 데이터" />
                 <ComboBoxItem Content="대용량 · 10만 봉" />
+                <ComboBoxItem Content="전략 비교 · 추세와 돌파" />
             </ComboBox>
             <Button x:Name="ReviseButton" Content="마지막 봉 수정" Click="Revise" />
             <Button x:Name="AppendButton" Content="새 봉 추가" Click="Append" />

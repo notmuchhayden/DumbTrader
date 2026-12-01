@@ -71,6 +71,11 @@ internal sealed class StrategyAuthoringService(CodexStrategyGenerator codex, Str
             Do not use file, network, database, order APIs, process execution, or external references.
             Ask for clarification in Korean in Summary with empty Code when a required trading rule is ambiguous or unsupported.
             Otherwise summarize the implemented rules in Korean. Use the example only for the return format.
+            Expose the prices and conditions used for the decision, including HOLD, through optional ScriptResult.Traces.
+            Each StrategyTraceValue has (string Series, StrategyTraceKind Kind, double? Value, string? Detail).
+            Use stable Korean series names, Line for a price moving average, Step for a price threshold,
+            Band with 0 or 1 for a condition on each evaluated bar, and Condition at the observed price for a discrete event.
+            Reuse the computed values. Use null for a missing value or warm-up.
             {{ContractFor(instrument.Market)}}
             Target: {{JsonSerializer.Serialize(instrument)}}
             Strategy description:

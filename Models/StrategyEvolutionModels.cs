@@ -88,8 +88,15 @@ public sealed record StrategyWindow(string Name, DateTime From, DateTime Through
 
 public sealed record StrategyEvaluation(IReadOnlyList<StrategyWindow> Windows, IReadOnlyList<string> Failures);
 
+public sealed record StrategyReplayPoint(double Fast, double Slow, int SignedQuantity, long PositionAfterOpen);
+public sealed record StrategyReplayWindow(string Name, int StartIndex, IReadOnlyList<StrategyReplayPoint> Points);
+
 public sealed record StrategySnapshot(StrategyInstrument Instrument, DateTime CreatedAtUtc, int IntervalMinutes,
-    StrategyBar[] Bars, StrategyEvolutionOptions Options, string ChampionCode, Guid? ChampionId);
+    StrategyBar[] Bars, StrategyEvolutionOptions Options, string ChampionCode, Guid? ChampionId)
+{
+    public FeeTerm[] FeeTerms { get; init; } = [];
+    public string? ChartTimeZone { get; init; }
+}
 
 public sealed record StrategyPaperReport(Guid SessionId, DateTime StartedAtUtc, DateTime LastQuoteUtc,
     StrategyMetrics Candidate, StrategyMetrics Champion, int SignalDifferences, long LatencyMilliseconds,

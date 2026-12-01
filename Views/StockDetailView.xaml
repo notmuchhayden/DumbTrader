@@ -288,6 +288,37 @@
                                 </Grid>
                             </Grid>
                           </TabItem>
+                          <TabItem Header="시뮬레이션 차트">
+                              <Grid>
+                                  <charts:StockChart x:Name="SimulationChart" Data="{Binding SimulationViewModel.SimulationChart}"
+                                                     ShowIndicators="False" InitialVisibleBars="120">
+                                      <charts:StockChart.Style>
+                                          <Style TargetType="charts:StockChart">
+                                              <Style.Triggers>
+                                                  <Trigger Property="Data" Value="{x:Null}">
+                                                      <Setter Property="Visibility" Value="Hidden" />
+                                                  </Trigger>
+                                              </Style.Triggers>
+                                          </Style>
+                                      </charts:StockChart.Style>
+                                  </charts:StockChart>
+                                  <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" Text="시뮬레이션을 시작하면 전략 차트가 표시됩니다.">
+                                      <TextBlock.Style>
+                                          <Style TargetType="TextBlock">
+                                              <Setter Property="Visibility" Value="Collapsed"/>
+                                              <Style.Triggers>
+                                                  <DataTrigger Binding="{Binding SimulationViewModel.SimulationChart}" Value="{x:Null}">
+                                                      <Setter Property="Visibility" Value="Visible"/>
+                                                  </DataTrigger>
+                                              </Style.Triggers>
+                                          </Style>
+                                      </TextBlock.Style>
+                                  </TextBlock>
+                              </Grid>
+                          </TabItem>
+                          <TabItem Header="거래별 원장">
+                              <views:PerformanceLedgerPanel CurrentRunOnly="True" Report="{Binding SimulationViewModel.Report}"/>
+                          </TabItem>
                           <TabItem Header="AI 판단">
                               <views:InstrumentResearchPanel x:Name="ResearchDetails" />
                           </TabItem>

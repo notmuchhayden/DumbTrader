@@ -52,6 +52,7 @@ internal sealed partial class ResearchStore
         SqliteConnection db, SqliteTransaction tx, StrategyRun current, StrategyRunCheckpoint next, IReadOnlyList<OperationAudit> events)
     {
         if (current.Definition.Mode != "paper") return (next, events);
+        (next, events) = CheckPortfolioEntry(db, tx, current, next, events);
         var previous = current.Checkpoint;
         var entryOrder = next.Order is { ExitOnly: false } proposed && proposed.Id != previous.Order?.Id ? proposed : null;
         var entryFill = previous.Order is { ExitOnly: false } pending && events.Any(item => item.Kind == "fill") ? pending : null;
@@ -67,8 +68,10 @@ internal sealed partial class ResearchStore
         var blocked = new OperationAudit(Guid.NewGuid(), $"account_limit/{order.Id:N}", "order",
             generated?.AtUtc ?? next.UpdatedAtUtc ?? order.SignalAtUtc,
             order.BarClosedAtUtc, order.Action, "account_limit", order.Remaining, OrderId: order.Id,
-            Detail: detail, ObservedAtUtc: generated?.ObservedAtUtc, DecisionId: order.Authorization?.DecisionId);
-        var safeEvents = events.Where(item => item.OrderId != order.Id).Append(blocked).ToArray();
+            Detail: detail, ObservedAtUtc: generated?.ObservedAtUtc, DecisionId: order.Authorization?.DecisionId)
+            { OriginId = order.OriginId };
+        var safeEvents = events.Where(item => item.OrderId != order.Id || item.Status is "ai_preapproved" or "ai_delayed")
+            .Select(item => item.OrderId == order.Id ? item with { Quantity = 0 } : item).Append(blocked).ToArray();
         return (next with { Order = null, Detail = detail, Position = entryFill is null ? next.Position : previous.Position }, safeEvents);
     }
 }

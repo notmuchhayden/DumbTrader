@@ -26,7 +26,7 @@ internal sealed partial class ResearchStore
         using (var wal = Command(db, null, "PRAGMA journal_mode = WAL")) wal.ExecuteScalar();
         using var tx = db.BeginTransaction(deferred: false);
         var version = Convert.ToInt32(Command(db, tx, "PRAGMA user_version").ExecuteScalar(), CultureInfo.InvariantCulture);
-        if (version > 10) throw new InvalidOperationException("지원하지 않는 AI 운용 DB 버전입니다.");
+        if (version > 12) throw new InvalidOperationException("지원하지 않는 AI 운용 DB 버전입니다.");
         if (version == 0)
         {
             using var schema = Command(db, tx, """
@@ -212,6 +212,25 @@ internal sealed partial class ResearchStore
                 PRAGMA user_version = 10;
                 """);
             schema.ExecuteNonQuery();
+        }
+        if (version < 11)
+        {
+            CreateExecutionLedgerSchema(db, tx);
+            CreatePairSchema(db, tx);
+            InitializePortfolioSql(db, tx);
+            CreateFilterSchema(db, tx);
+            using var migrated = Command(db, tx, "PRAGMA user_version = 11");
+            migrated.ExecuteNonQuery();
+        }
+        if (version < 12)
+        {
+            CreateDatedTermsSchema(db, tx);
+            using var migration = Command(db, tx, """
+                CREATE TABLE IF NOT EXISTS PerformanceFeedGaps(Market TEXT, Symbol TEXT, Started INTEGER,
+                    Ended INTEGER NOT NULL, Lost INTEGER NOT NULL, PRIMARY KEY(Market,Symbol,Started));
+                PRAGMA user_version = 12;
+                """);
+            migration.ExecuteNonQuery();
         }
         tx.Commit();
         return true;

@@ -31,7 +31,8 @@ public partial class MainWindow : Window
         };
         Chart.Data = null;
         Chart.InitialVisibleBars = visible;
-        Chart.Data = SampleData.Create(count, Scenario.SelectedIndex != 2, Scenario.SelectedIndex == 1);
+        var data = SampleData.Create(count, Scenario.SelectedIndex != 2, Scenario.SelectedIndex == 1);
+        Chart.Data = Scenario.SelectedIndex == 6 ? SampleData.WithStrategyTraces(data, data.Bars) : data;
         _last = count > 0 ? Chart.Data.Bars[^1] : null;
         ReviseButton.IsEnabled = _last.HasValue;
         AppendButton.IsEnabled = _last.HasValue;
@@ -42,13 +43,21 @@ public partial class MainWindow : Window
     {
         if (_last is not ChartBar bar || Chart.Data is not { } source) return;
         _last = SampleData.Revise(bar, ++_revisions);
-        Chart.UpsertBar(source, _last.Value);
+        if (Scenario.SelectedIndex == 6)
+        {
+            var bars = source.Bars.ToArray();
+            bars[^1] = _last.Value;
+            Chart.Data = SampleData.WithStrategyTraces(source, bars);
+        }
+        else Chart.UpsertBar(source, _last.Value);
     }
 
     private void Append(object sender, RoutedEventArgs e)
     {
         if (_last is not ChartBar bar || Chart.Data is not { } source) return;
         _last = SampleData.Append(bar);
-        Chart.UpsertBar(source, _last.Value);
+        if (Scenario.SelectedIndex == 6)
+            Chart.Data = SampleData.WithStrategyTraces(source, [.. source.Bars, _last.Value]);
+        else Chart.UpsertBar(source, _last.Value);
     }
 }

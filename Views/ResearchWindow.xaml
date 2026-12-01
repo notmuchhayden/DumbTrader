@@ -1,6 +1,7 @@
 <Window x:Class="DumbTrader.Views.ResearchWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:charts="clr-namespace:DumbTrader.Charts;assembly=DumbTrader.Charts"
         Title="AI 운용" Width="990" Height="710" MinWidth="660" MinHeight="510"
         WindowStartupLocation="CenterOwner" FontFamily="{StaticResource AppFont}"
         Background="{StaticResource Brush.Background}" Foreground="{StaticResource Brush.TextPrimary}">
@@ -79,6 +80,14 @@
                             <TextBox x:Name="DraftReport" IsReadOnly="True" TextWrapping="Wrap"
                                      VerticalScrollBarVisibility="Auto" AutomationProperties.Name="전략 명세와 검증 결과" />
                         </TabItem>
+                        <TabItem Header="검증 차트">
+                            <DockPanel>
+                                <ComboBox x:Name="ReplayWindows" DockPanel.Dock="Top" HorizontalAlignment="Left"
+                                          MinWidth="155" DisplayMemberPath="Name" Margin="5"
+                                          SelectionChanged="ReplayWindow_SelectionChanged" AutomationProperties.Name="검증 구간" />
+                                <charts:StockChart x:Name="ReplayChart" ShowIndicators="False"/>
+                            </DockPanel>
+                        </TabItem>
                     </TabControl>
                 </Grid>
             </TabItem>
@@ -111,6 +120,9 @@
                         <TabItem Header="원장과 성과">
                             <TextBox x:Name="OperationReport" IsReadOnly="True" TextWrapping="Wrap"
                                      VerticalScrollBarVisibility="Auto" AutomationProperties.Name="운용 성과와 모의 원장"/>
+                        </TabItem>
+                        <TabItem Header="운용 차트">
+                            <charts:StockChart x:Name="OperationChart" ShowIndicators="False"/>
                         </TabItem>
                         <TabItem Header="자동 진행 이력">
                             <DataGrid x:Name="AutomationPlans" AutoGenerateColumns="False" IsReadOnly="True">

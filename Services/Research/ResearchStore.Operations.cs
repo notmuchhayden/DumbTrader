@@ -93,7 +93,7 @@ internal sealed partial class ResearchStore
         using var cmd = Command(db, null, $"""
             SELECT {RunColumns} FROM StrategyRuns
             WHERE Mode='shadow' AND InstrumentId=$id AND ValidationId=$validation
-            ORDER BY Created DESC,rowid DESC LIMIT 50
+            ORDER BY Created DESC,rowid DESC
             """, ("$id", instrumentId), ("$validation", Key(validationId)));
         using var rows = cmd.ExecuteReader();
         var result = new List<StrategyRun>();
@@ -132,6 +132,7 @@ internal sealed partial class ResearchStore
         if (successor is not null)
             InsertRun(db, tx, successor, new(Detail: "이전 전략 포지션 정리 후 교체", UpdatedAtUtc: successor.StartedAtUtc,
                 Authorization: successor.InitialAuthorization));
+        RecordPairEquity(db, tx, current, next, events);
         tx.Commit();
         return true;
     }

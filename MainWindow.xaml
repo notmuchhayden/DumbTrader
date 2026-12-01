@@ -21,6 +21,7 @@
             <MenuItem Header="파일">
                 <MenuItem Header="설정" Click="OpenSettings_Click" />
                 <MenuItem Header="AI 운용" Click="OpenResearch_Click" />
+                <MenuItem Header="성과 검증" Click="OpenPerformance_Click" />
                 <Separator />
                 <MenuItem Header="종료"
                           Command="{Binding ExitCommand}"

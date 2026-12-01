@@ -7,7 +7,9 @@ namespace DumbTrader.StrategyWorker;
 public sealed record WorkerBar(DateTimeOffset OpensAtUtc, DateTimeOffset ClosesAtUtc, double Open,
     double High, double Low, double Close, long Volume);
 public sealed record WorkerInput(WorkerBar Bar, WorkerBar[] History, long Position);
-public sealed record ScriptResult(bool Success, string Message, int Count);
+public enum WorkerTraceKind { Line, Step, Condition, Band }
+public sealed record WorkerTrace(string Series, WorkerTraceKind Kind, double? Value, string? Detail = null);
+public sealed record ScriptResult(bool Success, string Message, int Count, WorkerTrace[]? Traces = null);
 internal sealed record WorkerRequest(string Operation, string? Source = null, WorkerInput? Input = null,
     string? ProbePath = null, int ProbePort = 0);
 internal sealed record WorkerReply(bool Ok, string[] Diagnostics, ScriptResult? Signal = null);
@@ -19,6 +21,14 @@ internal static class WorkerProtocol
     internal const int MaximumSource = 16_000;
     internal static readonly UTF8Encoding Utf8 = new(false, true);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { MaxDepth = 12 };
+
+    internal static bool ValidTraces(WorkerTrace[]? traces) =>
+        traces is null || (traces.Length <= 8 && traces.All(t => t is not null &&
+            !string.IsNullOrWhiteSpace(t.Series) && t.Series.Length <= 48 && !t.Series.Any(char.IsControl) &&
+            (t.Detail is null || (t.Detail.Length <= 128 && !t.Detail.Any(char.IsControl))) &&
+            Enum.IsDefined(t.Kind) && (t.Value is null || double.IsFinite(t.Value.Value)) &&
+            (t.Kind != WorkerTraceKind.Band || t.Value is null or 0 or 1)) &&
+            traces.Select(t => (t.Series, t.Kind)).Distinct().Count() == traces.Length);
 
     internal static void Write<T>(TextWriter writer, T message)
     {

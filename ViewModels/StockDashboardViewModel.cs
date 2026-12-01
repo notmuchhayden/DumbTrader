@@ -26,7 +26,8 @@ namespace DumbTrader.ViewModels
         private long _strategyGeneration;
         private bool _shuttingDown;
         private readonly OFutureChartEventHistory _signals = new();
-        private readonly Dictionary<string, IReadOnlyList<StockStrategyPriceLevel>> _levels = new();
+        private readonly StrategyTraceHistory _traces = new();
+        private readonly Dictionary<string, (string Strategy, IReadOnlyList<StockStrategyPriceLevel> Levels)> _levels = new();
         private readonly Dictionary<string, SortedDictionary<DateTime, StockMinuteBar>> _minutes = new();
         private readonly Dictionary<(string Symbol, string Date, string Time), StockMinuteBar> _pendingMinuteBars = new();
         private readonly Dictionary<string, DateTime> _minuteRequests = new();
@@ -118,6 +119,11 @@ namespace DumbTrader.ViewModels
                 if (_dispatcher.CheckAccess()) AddSignal(marker);
                 else _ = _dispatcher.InvokeAsync(() => AddSignal(marker));
             };
+            _evolution.StockChartTrace += (_, frame) =>
+            {
+                if (_dispatcher.CheckAccess()) AddTrace(frame);
+                else _ = _dispatcher.InvokeAsync(() => AddTrace(frame));
+            };
             var chartTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
             chartTimer.Tick += (_, _) =>
             {
@@ -126,7 +132,7 @@ namespace DumbTrader.ViewModels
                     if (_pendingStrategyLevels.TryRemove(symbol, out var result)
                         && IsCurrentStrategy(symbol, result.Generation, result.Strategy))
                     {
-                        _levels[symbol] = result.Levels;
+                        _levels[symbol] = (result.Strategy, result.Levels);
                         if (SelectedStockCard?.shcode == symbol) _chartDirty = true;
                     }
                 if (!_chartDirty) return;
@@ -287,12 +293,18 @@ namespace DumbTrader.ViewModels
                 return;
             var strategy = assignment.Strategy.MainStrategyPath;
             _pendingStrategyLevels[quote.shcode] = (generation, strategy, signal.StockPriceLevels);
-            if (signal.Message is not ("BUY" or "SELL") || !DateTime.TryParseExact(quote.chetime, "HHmmss",
+            if (!DateTime.TryParseExact(quote.chetime, "HHmmss",
                 CultureInfo.InvariantCulture, DateTimeStyles.None, out var time)) return;
+            var timestamp = date.Add(time.TimeOfDay);
+            var frames = result.ChartTraces(assignment, timestamp).ToArray();
+            var isSignal = signal.Message is "BUY" or "SELL";
+            if (!isSignal && frames.Length == 0) return;
             _ = _dispatcher.InvokeAsync(() =>
             {
-                if (date == StockMinuteBarStore.MarketNow.Date && IsCurrentStrategy(quote.shcode, generation, strategy))
-                    AddSignal(new(Guid.NewGuid(), date.Add(time.TimeOfDay), quote.price, signal.Count,
+                if (date != StockMinuteBarStore.MarketNow.Date || !IsCurrentStrategy(quote.shcode, generation, strategy)) return;
+                foreach (var frame in frames) AddTrace(frame);
+                if (isSignal)
+                    AddSignal(new(Guid.NewGuid(), timestamp, quote.price, signal.Count,
                         signal.Message, OFutureChartEventKind.Signal, quote.shcode, strategy, "실시간", Detail: "전략 신호"));
             });
         }
@@ -330,10 +342,14 @@ namespace DumbTrader.ViewModels
                     rows = AggregateChartBars(rows);
             }
 
-            var stock = Watchlist.FirstOrDefault(item => item.Stock.shcode == card.shcode)?.Stock;
+            var assignment = Watchlist.FirstOrDefault(item => item.Stock.shcode == card.shcode);
+            var stock = assignment?.Stock;
             var instrument = StockChartDataAdapter.Instrument(card.shcode, card.hname, stock?.gubun, ChartPeriod);
-            var levels = _evolution.HasActiveVersion("Stock", card.shcode) ? null : _levels.GetValueOrDefault(card.shcode);
-            DisplayChart = StockChartDataAdapter.Create(instrument, rows, _signals.ForSymbol(card.shcode), levels);
+            var guide = _levels.GetValueOrDefault(card.shcode);
+            var levels = !_evolution.HasActiveVersion("Stock", card.shcode)
+                && assignment?.Strategy.MainStrategyPath == guide.Strategy ? guide.Levels : null;
+            DisplayChart = StockChartDataAdapter.Create(instrument, rows, _signals.ForSymbol(card.shcode), levels,
+                _traces.ForSymbol(card.shcode), guide.Strategy);
         }
 
         private async Task LoadSelectedChartDataAsync()
@@ -367,6 +383,7 @@ namespace DumbTrader.ViewModels
             _levels.Clear();
             _latestSelectedRealData = null;
             _signals.StartSession(DateTime.UtcNow);
+            _traces.Clear();
             _ = LoadSelectedMinutesAsync(SelectedStockCard?.shcode);
         }
 
@@ -375,6 +392,13 @@ namespace DumbTrader.ViewModels
             EnsureSession(StockMinuteBarStore.MarketNow.Date);
             _signals.Add(marker, DateTime.UtcNow);
             if (SelectedStockCard?.shcode == marker.Symbol) _chartDirty = true;
+        }
+
+        private void AddTrace(StrategyTraceFrame frame)
+        {
+            EnsureSession(StockMinuteBarStore.MarketNow.Date);
+            _traces.Add(frame);
+            if (SelectedStockCard?.shcode == frame.Symbol) _chartDirty = true;
         }
 
         private void RecordMinute(string symbol, DateTime timestamp, long price, long volume)

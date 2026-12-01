@@ -25,7 +25,8 @@ internal sealed class StrategyOperationCommands(ResearchStore store, StrategyOpe
         var limit = args.Limit();
         if (limit > 200) throw MarketReadArguments.Invalid("limit must be between 1 and 200.");
         var report = store.RunReport(id, limit)!;
-        return new { run = View(report.Run), report.ShadowQualified, fillCount = report.Fills, report.Account, report.Events };
+        return new { run = View(report.Run), report.ShadowQualified, fillCount = report.Fills, report.Account,
+            Events = report.Events.Select(e => e with { Candle = null, Traces = null }) };
     }
 
     private static Guid Id(string value) => Guid.TryParse(value, out var id) && id != Guid.Empty

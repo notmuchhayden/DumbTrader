@@ -2,6 +2,8 @@ using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using DumbTrader.Services;
+using DumbTrader.Charts;
+using DumbTrader.ViewModels;
 
 namespace DumbTrader.Views;
 
@@ -13,6 +15,7 @@ public partial class ResearchWindow
     private bool _workingOnDraft;
     private string? _draftLoadedSource;
     private sealed record DraftRow(ResearchStrategyDraft Draft, string Label);
+    private sealed record ReplayChartRow(string Name, ChartData Chart);
     private DraftRow? SelectedDraft => DraftVersions.SelectedItem as DraftRow;
 
     private async void OpenStrategy_Click(object sender, RoutedEventArgs e)
@@ -76,17 +79,31 @@ public partial class ResearchWindow
 
     private async void Draft_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        ReplayWindows.ItemsSource = null;
+        ReplayChart.Data = null;
         if (SelectedDraft is { Draft: var draft })
             await ShowDraftAsync(draft);
     }
+
+    private void ReplayWindow_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+        ReplayChart.Data = (ReplayWindows.SelectedItem as ReplayChartRow)?.Chart;
 
     private async Task ShowDraftAsync(ResearchStrategyDraft draft)
     {
         try
         {
-            var detail = await Task.Run(() => (_strategyLab.ReadSource(draft), _strategyLab.SourceMatches(draft),
-                _store.DraftReview(draft.Id), _store.Validation(draft.Id)), _draftCancellation.Token);
+            var detail = await Task.Run(() =>
+            {
+                var validation = _store.Validation(draft.Id);
+                var charts = validation is not null && _store.Dataset(validation.DatasetId) is { } data &&
+                    data.Hash == validation.DatasetHash && validation.SourceHash == draft.SourceHash
+                    ? validation.Windows.Select(w => new ReplayChartRow(w.Name, ResearchChartDataAdapter.Validation(draft, data, w))).ToArray()
+                    : [];
+                return (_strategyLab.ReadSource(draft), _strategyLab.SourceMatches(draft), _store.DraftReview(draft.Id), validation, charts);
+            }, _draftCancellation.Token);
             if (_closed || SelectedDraft?.Draft.Id != draft.Id) return;
+            ReplayWindows.ItemsSource = detail.charts;
+            ReplayWindows.SelectedIndex = detail.charts.Length > 0 ? 0 : -1;
             DraftSource.Text = _draftLoadedSource = detail.Item1;
             var spec = draft.Spec;
             var text = new StringBuilder().AppendLine(draft.Summary)
@@ -120,7 +137,7 @@ public partial class ResearchWindow
         catch (OperationCanceledException) when (_closed) { }
         catch (Exception ex)
         {
-            if (_closed) return;
+            if (_closed || SelectedDraft?.Draft.Id != draft.Id) return;
             DraftSource.Clear();
             _draftLoadedSource = null;
             DraftReport.Text = ex.Message;

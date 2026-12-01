@@ -94,11 +94,25 @@ namespace DumbTrader.Services
             finally { _runningStocks.TryRemove(shcode, out _); }
         }
 
+        internal Dictionary<string, string> CaptureScripts(StrategyInfo? strategy)
+        {
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (strategy is null) return result;
+            foreach (var (file, kind) in new[] { (strategy.MainStrategyPath, "main"),
+                (strategy.BuyStrategyPath, "buy"), (strategy.SellStrategyPath, "sell") })
+            {
+                var path = GetScriptFullPath(file, kind);
+                if (File.Exists(path)) result[path] = File.ReadAllText(path);
+            }
+            return result;
+        }
+
         internal StrategyExecutionResult RunSimulationStep(StrategyStockInfo item, RealS3_K3_Data bar,
-            int seedMoney, Dictionary<string, object> context) => Execute(item, bar, true, seedMoney, context);
+            int seedMoney, Dictionary<string, object> context, Dictionary<string, string>? scripts = null)
+            => Execute(item, bar, true, seedMoney, context, scripts);
 
         private StrategyExecutionResult Execute(StrategyStockInfo item, RealS3_K3_Data realData,
-            bool isSimulation, int seedMoney, Dictionary<string, object> context)
+            bool isSimulation, int seedMoney, Dictionary<string, object> context, Dictionary<string, string>? scripts = null)
         {
             var shcode = realData.shcode;
             var scope = isSimulation ? "시뮬레이션" : "실시간";
@@ -113,7 +127,7 @@ namespace DumbTrader.Services
                 if (string.IsNullOrEmpty(mainFullPath))
                     return FailedExecution();
                 scriptName = Path.GetFileName(mainFullPath);
-                if (!File.Exists(mainFullPath))
+                if (!(scripts?.ContainsKey(mainFullPath) ?? File.Exists(mainFullPath)))
                 {
                     LogStrategyProblem(shcode, $"[{scope}] 주전략 파일 없음 · {scriptName}");
                     return FailedExecution();
@@ -135,7 +149,7 @@ namespace DumbTrader.Services
                     StockDataService = _stockDataService, Logging = _loggingService,
                     IsSimulation = isSimulation, SeedMoney = seedMoney
                 };
-                var mainCode = File.ReadAllText(mainFullPath);
+                var mainCode = scripts is null ? File.ReadAllText(mainFullPath) : scripts[mainFullPath];
                 var result = Task.Run(() => _scriptRunner.RunScriptAsync(mainCode, globals, TimeSpan.FromSeconds(5)))
                     .GetAwaiter().GetResult();
 
@@ -163,7 +177,7 @@ namespace DumbTrader.Services
                     stage = $"{action} 스크립트";
                     var orderScript = scriptResult.Message == "BUY" ? buyFullPath : sellFullPath;
                     scriptName = Path.GetFileName(orderScript);
-                    return RunOrderScript(scriptResult.Message, orderScript, globals, scriptResult);
+                    return RunOrderScript(scriptResult.Message, orderScript, globals, scriptResult, scripts);
                 }
 
                 return new StrategyExecutionResult(scriptResult.Success, scriptResult.Message, scriptResult, null);
@@ -194,15 +208,17 @@ namespace DumbTrader.Services
             string action,
             string scriptPath,
             StrategyGlobals globals,
-            ScriptResult mainResult)
+            ScriptResult mainResult, Dictionary<string, string>? scripts)
         {
-            if (string.IsNullOrWhiteSpace(scriptPath) || !File.Exists(scriptPath))
+            if (string.IsNullOrWhiteSpace(scriptPath) || !(scripts?.ContainsKey(scriptPath) ?? File.Exists(scriptPath)))
             {
                 LogStrategyProblem(globals.Stock.shcode, $"{LoggingService.TradeActionLabel(action)} 스크립트 파일 없음 · {Path.GetFileName(scriptPath)}");
                 return new StrategyExecutionResult(false, action, mainResult, null);
             }
 
-            var orderResult = RunScript(scriptPath, globals) as ScriptResult;
+            var orderResult = (scripts is null ? RunScript(scriptPath, globals) :
+                Task.Run(() => _scriptRunner.RunScriptAsync(scripts[scriptPath], globals, TimeSpan.FromSeconds(5)))
+                    .GetAwaiter().GetResult()) as ScriptResult;
             var scope = globals.IsSimulation ? "시뮬레이션" : "실시간";
             var outcome = orderResult is null ? "응답 없음" : orderResult.Success ? "성공" : "실패";
             _loggingService.Log($"[주식 매매 스크립트] {scope} · {globals.Stock.shcode} · {Path.GetFileName(scriptPath)} · {outcome} · {orderResult?.Message} · {orderResult?.Count ?? 0}주");

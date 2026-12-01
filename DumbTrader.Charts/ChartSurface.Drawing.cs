@@ -82,6 +82,7 @@ internal sealed partial class ChartSurface
     private void PaintChart()
     {
         _shownMarkers.Clear();
+        VisibleMarkerCount = 0;
         using var grid = _grid.RenderOpen();
         using var prices = _prices.RenderOpen();
         grid.DrawRectangle(Brushes.White, null, new Rect(RenderSize));
@@ -137,13 +138,21 @@ internal sealed partial class ChartSurface
         }
         var comparePanel = hasComparison ? CreatePanel(0, compareHeight, comparison, true, !compact && width < 520 ? 40 : 22) : null;
         var guideLegendHeight = 0d;
-        var guides = _data!.PriceGuides;
+        var guides = VisibleGuides;
         if (guides.Count > 0)
         {
             var legendWidth = guides.Sum(guide => Text(guide.Label, Guide, 11).Width + 15);
             guideLegendHeight = guides.Count > 1 && legendWidth > ActualWidth - 16 && priceHeight >= 96 ? 38 : 22;
         }
         var priceLegendHeight = indicators ? (!compact && width < 370 ? 40 : 22) : guideLegendHeight;
+        if (_traces.Length > 0)
+        {
+            var key = Series.Bars[last].Key;
+            var legendWidth = _traces.Sum(trace => Text(TraceLabel(trace, trace.Value(key)), Ink, 11).Width + 15);
+            legendWidth += indicators ? 380 : guides.Sum(guide => Text(guide.Label, Guide, 11).Width + 15);
+            var legendRows = Math.Clamp(Math.Ceiling(legendWidth / Math.Max(1, width - 14)), 1, compact ? 2 : 3);
+            priceLegendHeight = Math.Min(priceHeight * 0.42, 4 + 18 * legendRows);
+        }
         var pricePanel = CreatePanel(compareHeight, priceHeight, price, false, priceLegendHeight);
         var macdPanel = indicators ? CreatePanel(compareHeight + priceHeight, macdHeight, macd, true,
             !compact && width < 490 ? 40 : 22) : null;
@@ -205,11 +214,20 @@ internal sealed partial class ChartSurface
             }
             foreach (var marker in _markers[bar.Key])
                 Include(marker.Price, ref low, ref high);
+            foreach (var trace in _traces)
+            {
+                if (trace.Occurrences is { } hits)
+                {
+                    foreach (var hit in hits[bar.Key]) Include(hit.Value, ref low, ref high);
+                }
+                else if (trace.Kind != ChartTraceKind.Band)
+                    Include(trace.Value(bar.Key), ref low, ref high);
+            }
             Include(Series.ComparisonAt(i), ref compLow, ref compHigh);
             maxVolume = Math.Max(maxVolume, bar.Volume);
         }
         if (_owner.IncludePriceGuidesInRange)
-            foreach (var guide in _data!.PriceGuides)
+            foreach (var guide in VisibleGuides)
                 Include(guide.Price, ref low, ref high);
         var minPrice = Math.Pow(10, -PriceDecimals);
         return (Axis.Padded(low, high, minPrice), Axis.Padded(compLow, compHigh, 0.1),
@@ -284,6 +302,7 @@ internal sealed partial class ChartSurface
         var axis = layout.Price.Axis;
         var half = Math.Clamp(layout.Width / _view.Span * 0.32, 0.5, 15);
         dc.PushClip(new RectangleGeometry(bounds));
+        DrawBands(dc, layout, first, last);
         for (var i = first; i <= last; i++)
         {
             var bar = Series.Bars[i];
@@ -293,7 +312,7 @@ internal sealed partial class ChartSurface
             if (volumeHeight > 0)
                 dc.DrawRectangle(volumeColor, null, new Rect(x - half, bounds.Bottom - volumeHeight, half * 2, volumeHeight));
         }
-        foreach (var guide in _data!.PriceGuides)
+        foreach (var guide in VisibleGuides)
         {
             var y = axis.Pixel(guide.Price, bounds);
             if (y < bounds.Top || y > bounds.Bottom) continue;
@@ -321,6 +340,7 @@ internal sealed partial class ChartSurface
             DrawSeries(dc, layout, layout.Price, first, last, i => Series.At(i).Sma50, Sma50Line);
             DrawSeries(dc, layout, layout.Price, first, last, i => Series.At(i).Sma200, Sma200Line);
         }
+        DrawPriceTraces(dc, layout, first, last);
         DrawMarkers(dc, layout, first, last);
         dc.Pop();
     }
@@ -341,6 +361,7 @@ internal sealed partial class ChartSurface
                     DrawMarker(dc, center, kinds[j]);
                 }
                 _shownMarkers.Add((point, string.Join(Environment.NewLine, group.Select(marker => marker.Detail))));
+                VisibleMarkerCount++;
             }
         }
     }
@@ -390,7 +411,8 @@ internal sealed partial class ChartSurface
         dc.Pop();
     }
 
-    private void DrawSeries(DrawingContext dc, Layout layout, Panel panel, int first, int last, Func<int, double?> value, Pen pen)
+    private void DrawSeries(DrawingContext dc, Layout layout, Panel panel, int first, int last, Func<int, double?> value,
+        Pen pen, bool stepped = false)
     {
         var path = new StreamGeometry();
         Point? start = null;
@@ -415,7 +437,9 @@ internal sealed partial class ChartSurface
                 }
                 else
                 {
+                    if (stepped) ctx.LineTo(new Point(point.X, start.Value.Y), true, false);
                     ctx.LineTo(point, true, false);
+                    start = point;
                     connected = true;
                 }
             }
@@ -611,18 +635,24 @@ internal sealed partial class ChartSurface
                 ($"기준일(종목·벤치마크) {date}", Muted));
         }
         var unit = _data!.Instrument.PriceUnit;
+        var key = Series.Bars[index].Key;
+        var priceEntries = new List<(string Text, Brush Brush)>();
+        foreach (var trace in _traces)
+            priceEntries.Add((TraceLabel(trace, trace.Value(key)), trace.Style.Stroke.Brush));
         if (layout.Macd is not { } macd)
         {
-            if (_data.PriceGuides.Count > 0)
+            priceEntries.AddRange(VisibleGuides.Select(guide => (guide.Label, PriceGuidePen(guide.Kind).Brush)));
+            if (priceEntries.Count > 0)
             {
                 var bounds = new Rect(0, layout.Price.Legend.Top, ActualWidth, layout.Price.Legend.Height);
-                DrawLegend(dc, bounds, _data.PriceGuides.Select(guide => (guide.Label, PriceGuidePen(guide.Kind).Brush)).ToArray());
+                DrawLegend(dc, bounds, priceEntries.ToArray());
             }
             return;
         }
-        DrawLegend(dc, layout.Price.Legend, (unit.Length > 0 ? $"가격 ({unit})" : "가격", Ink),
+        priceEntries.AddRange([(unit.Length > 0 ? $"가격 ({unit})" : "가격", Ink),
             ($"EMA(20) {Value(values.Ema20, PriceText)}", Ema),
-            ($"SMA(50) {Value(values.Sma50, PriceText)}", Sma50), ($"SMA(200) {Value(values.Sma200, PriceText)}", Sma200));
+            ($"SMA(50) {Value(values.Sma50, PriceText)}", Sma50), ($"SMA(200) {Value(values.Sma200, PriceText)}", Sma200)]);
+        DrawLegend(dc, layout.Price.Legend, priceEntries.ToArray());
         DrawLegend(dc, macd.Legend, (unit.Length > 0 ? $"MACD ({unit})" : "MACD", Ink),
             ($"MACD(12, 26) {Value(values.Macd, MacdText)}", Macd), ($"시그널(9) {Value(values.Signal, MacdText)}", Signal),
             ($"히스토그램 {Value(values.Histogram, MacdText)}", Muted));

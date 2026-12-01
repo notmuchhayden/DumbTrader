@@ -82,14 +82,14 @@ public sealed class MarketReadState
         if (handler is null || !Connected || symbol.Length == 0 || time is null ||
             size <= 0 || cumulative < size || !double.IsFinite(price)) return;
         var key = FormattableString.Invariant($"{market}/{symbol}/{time.Value.UtcTicks}/{cumulative}/{size}/{price:R}");
-        handler(new(market, symbol, time.Value, received, price, size, key, exchangeDate, exchangeTime));
+        handler(new(market, symbol, time.Value, received, price, size, key, exchangeDate, exchangeTime, cumulative));
     }
 
     public void RecordSignal(string market, string symbol, string mode, string action, long quantity,
-        string sourceHash, DateTimeOffset observedAtUtc)
+        string sourceHash, DateTimeOffset observedAtUtc, Guid? originId = null)
     {
         if (action is not ("BUY" or "SELL") || string.IsNullOrEmpty(sourceHash)) return;
-        var signal = new ObservedSignal(Guid.NewGuid(), market, symbol, observedAtUtc, mode, action, quantity, sourceHash);
+        var signal = new ObservedSignal(originId ?? Guid.NewGuid(), market, symbol, observedAtUtc, mode, action, quantity, sourceHash);
         lock (_signalsGate)
         {
             _signals.Enqueue(signal);

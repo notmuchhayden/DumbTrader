@@ -1,0 +1,62 @@
+<UserControl x:Class="DumbTrader.Views.PerformanceLedgerPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:charts="clr-namespace:DumbTrader.Charts;assembly=DumbTrader.Charts"
+    Loaded="PanelLoaded" Background="{DynamicResource Perf.Panel}">
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="PerformanceTheme.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </UserControl.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="16,12">
+            <DockPanel x:Name="ArchiveControls" Margin="0,0,0,9">
+                <Button DockPanel.Dock="Right" Content="비용 일정" Padding="10,4" Click="FeesClick" Margin="8,0,0,0"/>
+                <Button DockPanel.Dock="Right" Content="새로고침" Padding="10,4" Click="ReloadClick" Margin="8,0,0,0"/>
+                <ComboBox x:Name="WindowPicker" DockPanel.Dock="Right" MinWidth="135" DisplayMemberPath="Origin"
+                          SelectionChanged="WindowChanged" Margin="8,0,0,0"/>
+                <ComboBox x:Name="RunPicker" DisplayMemberPath="Display" SelectionChanged="RunChanged"
+                          AutomationProperties.Name="저장된 실행 선택"/>
+            </DockPanel>
+            <TextBlock x:Name="Summary" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource Perf.Ink}" TextWrapping="Wrap"/>
+            <TextBlock x:Name="Policy" Margin="0,6,0,8" Foreground="{DynamicResource Perf.Muted}" TextWrapping="Wrap"/>
+            <DataGrid x:Name="Orders" Height="185" AutoGenerateColumns="False" IsReadOnly="True"
+                      SelectionMode="Single" SelectionChanged="OrderChanged" CanUserAddRows="False" HeadersVisibility="Column">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="신호 시각¹" Binding="{Binding SignalAt, StringFormat=yy.MM.dd HH:mm:ss}" Width="138"/>
+                    <DataGridTextColumn Header="방향" Binding="{Binding Direction}" Width="52"/>
+                    <DataGridTextColumn Header="결과" Binding="{Binding Label}" Width="140"/>
+                    <DataGridTextColumn Header="요청" Binding="{Binding Requested}" Width="56"/>
+                    <DataGridTextColumn Header="허용" Binding="{Binding Approved}" Width="56"/>
+                    <DataGridTextColumn Header="체결" Binding="{Binding Filled}" Width="56"/>
+                    <DataGridTextColumn Header="예상가" Binding="{Binding Expected, StringFormat={}{0:#\,##0.####}}" Width="80"/>
+                    <DataGridTextColumn Header="관측가" Binding="{Binding Observed, StringFormat={}{0:#\,##0.####}}" Width="80"/>
+                    <DataGridTextColumn Header="비용" Binding="{Binding Costs, StringFormat=N3}" Width="85"/>
+                    <DataGridTextColumn Header="청산 순손익" Binding="{Binding ClosedProfit, StringFormat=N2}" Width="100"/>
+                </DataGrid.Columns>
+            </DataGrid>
+            <TextBlock x:Name="Detail" Margin="0,12,0,9" Foreground="{DynamicResource Perf.Accent}" TextWrapping="Wrap"/>
+            <charts:StockChart x:Name="TradeChart" ShowIndicators="False" InitialVisibleBars="35" Height="270"/>
+            <Expander x:Name="Depth" Header="시간대별 호가 스프레드 · 수량별 진입·청산 비용" Expanded="DepthExpanded"
+                      Margin="0,10,0,0" Foreground="{DynamicResource Perf.Ink}">
+                <StackPanel>
+                    <TextBlock x:Name="DepthInfo" Margin="0,6" Foreground="{DynamicResource Perf.Muted}" TextWrapping="Wrap"/>
+                    <DataGrid x:Name="DepthGrid" AutoGenerateColumns="False" IsReadOnly="True" MaxHeight="160" HeadersVisibility="Column">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="한국 시각" Binding="{Binding Session}" Width="130"/>
+                            <DataGridTextColumn Header="호가 표본" Binding="{Binding Samples}" Width="85"/>
+                            <DataGridTextColumn Header="평균 스프레드(틱)" Binding="{Binding AverageSpread, StringFormat=N2}" Width="125"/>
+                            <DataGridTextColumn Header="1개" Binding="{Binding One}" Width="*"/>
+                            <DataGridTextColumn Header="5개" Binding="{Binding Five}" Width="*"/>
+                            <DataGridTextColumn Header="10개" Binding="{Binding Ten}" Width="*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </StackPanel>
+            </Expander>
+            <TextBox x:Name="Hashes" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0" Margin="0,8,0,0"
+                     Foreground="{DynamicResource Perf.Muted}" Background="Transparent" FontSize="11"/>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

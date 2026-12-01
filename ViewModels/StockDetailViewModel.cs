@@ -105,6 +105,7 @@ namespace DumbTrader.ViewModels
                     if (SelectedWatchlist?.Strategy != null)
                     {
                         SelectedWatchlist.Strategy.MainStrategyPath = value ?? string.Empty;
+                        _simulationViewModel.ResetSimulationResult();
                         _strategyService.SaveConfig();
                     }
                 }
@@ -130,6 +131,7 @@ namespace DumbTrader.ViewModels
                     if (SelectedWatchlist?.Strategy != null)
                     {
                         SelectedWatchlist.Strategy.BuyStrategyPath = value ?? string.Empty;
+                        _simulationViewModel.ResetSimulationResult();
                         _strategyService.SaveConfig();
                     }
                 }
@@ -155,6 +157,7 @@ namespace DumbTrader.ViewModels
                     if (SelectedWatchlist?.Strategy != null)
                     {
                         SelectedWatchlist.Strategy.SellStrategyPath = value ?? string.Empty;
+                        _simulationViewModel.ResetSimulationResult();
                         _strategyService.SaveConfig();
                     }
                 }
@@ -187,13 +190,13 @@ namespace DumbTrader.ViewModels
             set => _simulationViewModel.SimStockName = value;
         }
 
-        public long SimFinalCapital
+        public double SimFinalCapital
         {
             get => _simulationViewModel.SimFinalCapital;
             set => _simulationViewModel.SimFinalCapital = value;
         }
 
-        public long SimTotalProfit
+        public double SimTotalProfit
         {
             get => _simulationViewModel.SimTotalProfit;
             set => _simulationViewModel.SimTotalProfit = value;
@@ -261,10 +264,7 @@ namespace DumbTrader.ViewModels
             _loggingService = loggingService; // keep consistent name used elsewhere
             _dbContext = dbContext;
             _simulationViewModel = new StockSimulationViewModel(
-                new SimulationService(
-                    App.ServiceProvider!.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<DumbTraderDbContext>>(),
-                    _strategyService,
-                    _loggingService),
+                App.ServiceProvider!.GetRequiredService<SimulationService>(),
                 _loggingService);
             _simulationViewModel.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName);
 

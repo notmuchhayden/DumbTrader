@@ -10,14 +10,19 @@ namespace DumbTrader.Services
         private readonly StrategyService _strategyService;
         private readonly LoggingService _loggingService;
 
+        private readonly ExecutionLedgerArchive? _archive;
+        private readonly StrategyCandidateRepository? _settings;
+
         public SimulationService(
             IDbContextFactory<DumbTraderDbContext> dbFactory,
             StrategyService strategyService,
-            LoggingService loggingService)
+            LoggingService loggingService, ExecutionLedgerArchive? archive = null, StrategyCandidateRepository? settings = null)
         {
             _dbFactory = dbFactory;
             _strategyService = strategyService;
             _loggingService = loggingService;
+            _archive = archive;
+            _settings = settings;
         }
 
         public async Task<SimulationRunResult?> RunAsync(
@@ -50,7 +55,7 @@ namespace DumbTrader.Services
             using var dbContext = _dbFactory.CreateDbContext();
 
             string startDateKey = startDate.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
-            var chartItems = await dbContext.StockChartDatas
+            var chartItems = await dbContext.StockChartDatas.AsNoTracking()
                 .Where(x => x.shcode == shcode && string.Compare(x.date, startDateKey) >= 0)
                 .OrderBy(x => x.date)
                 .ToListAsync(cancellationToken);
@@ -64,78 +69,70 @@ namespace DumbTrader.Services
             int seedMoney,
             CancellationToken cancellationToken)
         {
-            long cash = seedMoney;
-            long quantity = 0;
-            long buyAmount = 0;
-            long lastPrice = 0;
-            int buyCount = 0;
-            int sellCount = 0;
-            int completedTrades = 0;
-            int winningTrades = 0;
+            if (seedMoney <= 0) throw new InvalidOperationException("시뮬레이션 자본금은 0보다 커야 합니다.");
+            var options = _settings?.LoadOptions() ?? new StrategyEvolutionOptions();
+            var instrument = MarketSnapshotBuilder.Stock(watchlist.Stock);
+            var costs = options.StockCosts;
+            var terms = _archive?.Terms(instrument) ?? [];
+            var ledger = new StrategyLedger(instrument, costs, seedMoney, options.MaxQuantity);
+            var scripts = _strategyService.CaptureScripts(watchlist.Strategy);
             var context = new Dictionary<string, object>();
-
+            var runId = Guid.NewGuid();
+            var events = new List<OFutureChartEvent>();
+            var traces = new List<StrategyTraceFrame>();
+            var orders = new List<ExecutionOrder>();
+            var bars = new List<ExecutionBar>();
+            var asOf = DateTimeOffset.UtcNow;
+            ExecutionOrder? pending = null;
             foreach (var item in chartItems)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-
-                lastPrice = item.close;
-                var simData = CreateSimulationData(item);
-                context["HasPosition"] = quantity > 0;
-                var execution = _strategyService.RunSimulationStep(watchlist, simData, seedMoney, context);
-
-                if (!execution.Success)
-                {
-                    _loggingService.Log($"시뮬레이션 전략 실행 실패: 종목코드={item.shcode}, 날짜={item.date}, 액션={execution.Action}");
+                if (!MarketTime.TryTime(item.date, item.SessionOpen ?? "090000", out var open)
+                    || !MarketTime.TryTime(item.date, item.SessionClose ?? "153000", out var close)
+                    || !MarketTime.TryUtc(open, MarketTime.Seoul, out var openUtc)
+                    || !MarketTime.TryUtc(close, MarketTime.Seoul, out var closeUtc) || closeUtc <= openUtc || closeUtc > asOf
+                    || item.ReceivedAtUtc is { } received && (MarketReadState.AsUtc(received) < closeUtc || MarketReadState.AsUtc(received) > asOf)
+                    || item.high < Math.Max(item.open, item.close) || item.low > Math.Min(item.open, item.close))
                     continue;
-                }
-
-                if (execution.Action == "BUY" && quantity == 0 && item.close > 0)
+                var bar = new ExecutionBar(openUtc, closeUtc, item.open, item.high, item.low, item.close, item.jdiff_vol);
+                bars.Add(bar);
+                if (!BarExecution.Tradable(instrument, bar.Open, bar.Low, bar.Volume)) continue;
+                var day = open.Date;
+                if (pending is not null)
                 {
-                    quantity = cash / item.close;
-                    if (quantity > 0)
-                    {
-                        buyAmount = quantity * item.close;
-                        cash -= buyAmount;
-                        buyCount++;
-                    }
+                    var fill = BarExecution.Fill(ledger, instrument, costs, pending, bar, terms);
+                    orders.Add(fill);
+                    if (fill.Filled > 0)
+                        events.Add(new(Guid.NewGuid(), day, bar.Open, fill.Filled, fill.Action,
+                            fill.Before == 0 ? OFutureChartEventKind.Entry : OFutureChartEventKind.Exit,
+                            instrument.Symbol, watchlist.Strategy.MainStrategyPath, "일봉 시가 추정", fill.SignalId)
+                            { RunId = runId, IntervalMinutes = 0, PositionBefore = fill.Before, PositionAfter = fill.After });
                 }
-                else if (execution.Action == "SELL" && quantity > 0)
-                {
-                    long sellAmount = quantity * item.close;
-                    long tradeProfit = sellAmount - buyAmount;
-                    cash += sellAmount;
-                    quantity = 0;
-                    buyAmount = 0;
-                    sellCount++;
-                    completedTrades++;
-
-                    if (tradeProfit > 0)
-                        winningTrades++;
-                }
+                pending = null;
+                ledger.Mark(bar.Close);
+                context["HasPosition"] = ledger.Position != 0;
+                context["PositionQuantity"] = ledger.Position;
+                var execution = _strategyService.RunSimulationStep(watchlist, CreateSimulationData(item), seedMoney, context, scripts);
+                traces.AddRange(execution.ChartTraces(watchlist, day).Select(frame => frame with { IntervalMinutes = 0 }));
+                if (execution.MainResult is not { Success: true, Message: "BUY" or "SELL" } main) continue;
+                var signal = BarExecution.Signal(bar, instrument, main.Message, main.Count);
+                events.Add(new(signal.SignalId, day, bar.Close, main.Count, main.Message, OFutureChartEventKind.Signal,
+                    instrument.Symbol, watchlist.Strategy.MainStrategyPath, "일봉 종가 판단")
+                    { RunId = runId, IntervalMinutes = 0 });
+                if (execution.Success) pending = signal;
+                else orders.Add(signal with { State = "strategy_rejected", Before = ledger.Position, After = ledger.Position });
             }
-
-            long initialCapital = seedMoney;
-            long finalCapital = cash + (quantity * lastPrice);
-            long totalProfit = finalCapital - initialCapital;
-            double profitRate = initialCapital == 0 ? 0 : (double)totalProfit / initialCapital;
-            double winRate = completedTrades == 0 ? 0 : (double)winningTrades / completedTrades;
-
-            bool hasOpenPosition = quantity > 0;
-
-            _loggingService.Log($"시뮬레이션 완료: 종목코드={watchlist.Stock.shcode}, 종목명={watchlist.Stock.hname}, 최종자본={finalCapital}, 손익={totalProfit}, 매수={buyCount}, 매도={sellCount}, 완료거래={completedTrades}, 미청산={hasOpenPosition}");
-
-            return new SimulationRunResult(
-                watchlist.Stock.shcode,
-                watchlist.Stock.hname,
-                initialCapital,
-                finalCapital,
-                totalProfit,
-                profitRate,
-                winRate,
-                buyCount,
-                sellCount,
-                completedTrades,
-                hasOpenPosition);
+            if (pending is not null) orders.Add(pending with { Before = ledger.Position, After = ledger.Position });
+            var m = ledger.Metrics;
+            var strategy = watchlist.Strategy?.MainStrategyPath ?? "";
+            var report = new ExecutionReport(runId, DateTimeOffset.UtcNow, "국내주식 상세", System.IO.Path.GetFileName(strategy),
+                BarExecution.Hash(scripts.Select(x => new { File = System.IO.Path.GetFileName(x.Key), Source = x.Value })),
+                BarExecution.Hash(bars), BarExecution.Version, instrument, costs, options.MaxQuantity, seedMoney,
+                seedMoney + m.NetProfit, "UTC · 서울 거래 세션", bars.ToArray(), orders.ToArray()) { FeeTerms = terms };
+            _archive?.Save(report);
+            return new SimulationRunResult(instrument.Symbol, watchlist.Stock.hname, seedMoney, report.Final,
+                m.NetProfit, m.Return, m.WinRate, m.Entries, m.Trades, m.Trades, m.HasPosition)
+                { ChartBars = chartItems, ChartEvents = events.ToArray(), ChartTraces = traces.ToArray(), Ledger = report };
         }
 
         private static RealS3_K3_Data CreateSimulationData(StockChartData item)

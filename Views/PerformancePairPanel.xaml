@@ -1,0 +1,87 @@
+<UserControl x:Class="DumbTrader.Views.PerformancePairPanel"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Loaded="Panel_Loaded" Foreground="{DynamicResource Perf.Ink}">
+ <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+  <StackPanel Margin="4,6,12,14">
+   <TextBlock Text="동일 신호의 두 모의 계좌" FontSize="23" FontWeight="Bold"/>
+   <TextBlock Text="A는 기준 전략을 따르고, B는 유효한 AI 판단이 허용한 진입만 실행합니다." Foreground="{DynamicResource Perf.Muted}" Margin="0,4,0,14"/>
+   <Border Background="{DynamicResource Perf.Panel}" BorderBrush="{DynamicResource Perf.Edge}" BorderThickness="1" CornerRadius="9" Padding="14">
+    <StackPanel>
+     <TextBlock Text="검증·그림자 운용을 통과한 판본" FontWeight="SemiBold"/>
+     <WrapPanel Margin="0,7,0,0">
+      <ComboBox x:Name="Pilots" DisplayMemberPath="Label" MinWidth="240" MaxWidth="410" Margin="0,0,8,4"/>
+      <TextBlock Text="종료일" VerticalAlignment="Center" Margin="4,0,6,0"/>
+      <DatePicker x:Name="EndDate" Width="138" Margin="0,0,8,4"/>
+      <Button Content="비교 실험 시작" Click="Create_Click" Margin="0,0,6,4"/>
+     </WrapPanel>
+     <TextBlock x:Name="PilotHint" Foreground="{DynamicResource Perf.Muted}" TextWrapping="Wrap" FontSize="12"/>
+    </StackPanel>
+   </Border>
+   <WrapPanel Margin="0,15,0,8">
+    <ComboBox x:Name="Experiments" DisplayMemberPath="Caption" Width="300" SelectionChanged="Pair_Changed" Margin="0,0,8,4"/>
+    <Button Content="새로 고침" Click="Refresh_Click" Margin="0,0,6,4"/>
+    <Button x:Name="StopButton" Content="실험 종료" Click="Stop_Click" Margin="0,0,0,4"/>
+   </WrapPanel>
+   <TextBlock x:Name="Status" Foreground="{DynamicResource Perf.Gold}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+   <StackPanel x:Name="Results" Visibility="Collapsed">
+    <TextBlock x:Name="Definition" TextWrapping="Wrap" Foreground="{DynamicResource Perf.Muted}" FontSize="12" Margin="0,0,0,9"/>
+    <UniformGrid Columns="2">
+     <Border Padding="12" Margin="0,0,4,0" BorderThickness="2,0,0,0" BorderBrush="{DynamicResource Perf.Accent}" Background="{DynamicResource Perf.Panel}">
+      <StackPanel><TextBlock Text="A  ·  기준 전략" Foreground="{DynamicResource Perf.Accent}" FontWeight="Bold"/>
+       <TextBlock x:Name="ANav" FontSize="23" FontWeight="Bold"/><TextBlock x:Name="AMetrics" Foreground="{DynamicResource Perf.Muted}" TextWrapping="Wrap"/></StackPanel>
+     </Border>
+     <Border Padding="12" Margin="4,0,0,0" BorderThickness="2,0,0,0" BorderBrush="{DynamicResource Perf.Violet}" Background="{DynamicResource Perf.Panel}">
+      <StackPanel><TextBlock Text="B  ·  AI 진입 심사" Foreground="{DynamicResource Perf.Violet}" FontWeight="Bold"/>
+       <TextBlock x:Name="BNav" FontSize="23" FontWeight="Bold"/><TextBlock x:Name="BMetrics" Foreground="{DynamicResource Perf.Muted}" TextWrapping="Wrap"/></StackPanel>
+     </Border>
+    </UniformGrid>
+    <TextBlock Text="일별 순자산 추이" FontWeight="Bold" Margin="0,14,0,4"/>
+    <Border Background="{DynamicResource Perf.Panel}" BorderBrush="{DynamicResource Perf.Edge}" BorderThickness="1" CornerRadius="6" Padding="8">
+     <Grid>
+      <Canvas x:Name="Curve" Height="100" ClipToBounds="True" SizeChanged="Curve_Changed">
+       <Polyline x:Name="CurveA" Stroke="{DynamicResource Perf.Accent}" StrokeThickness="3"/>
+       <Polyline x:Name="CurveB" Stroke="{DynamicResource Perf.Violet}" StrokeDashArray="4 2" StrokeThickness="2"/>
+      </Canvas>
+      <TextBlock x:Name="Axis" VerticalAlignment="Top" HorizontalAlignment="Right" FontSize="11" Foreground="{DynamicResource Perf.Muted}"/>
+     </Grid>
+    </Border>
+    <TextBlock x:Name="CurveDates" Foreground="{DynamicResource Perf.Muted}" FontSize="11"/>
+    <TextBlock x:Name="Attribution" TextWrapping="Wrap" Margin="0,10,0,4" FontWeight="SemiBold"/>
+    <TextBlock x:Name="Counts" TextWrapping="Wrap" Foreground="{DynamicResource Perf.Muted}" Margin="0,0,0,7"/>
+    <DataGrid x:Name="SignalGrid" IsReadOnly="True" AutoGenerateColumns="False" MaxHeight="240" MinHeight="62" HeadersVisibility="Column"
+       SelectionChanged="Signal_Changed" SelectedValuePath="OriginId"
+       CanUserAddRows="False" HorizontalScrollBarVisibility="Auto">
+     <DataGrid.Columns>
+      <DataGridTextColumn Header="신호 시각 (현지)" Binding="{Binding Time}"/><DataGridTextColumn Header="방향" Binding="{Binding Action}"/>
+      <DataGridTextColumn Header="비교 결과" Binding="{Binding Group}"/><DataGridTextColumn Header="A 상태" Binding="{Binding A}"/>
+      <DataGridTextColumn Header="B 상태" Binding="{Binding B}"/><DataGridTextColumn Header="A 순손익" Binding="{Binding ANet}"/>
+      <DataGridTextColumn Header="B 순손익" Binding="{Binding BNet}"/><DataGridTextColumn Header="판단 지연(초)" Binding="{Binding Delay}"/>
+      <DataGridTextColumn Header="지연 비용" Binding="{Binding Cost}"/><DataGridTextColumn Header="원신호 ID" Binding="{Binding OriginId}"/>
+      <DataGridTextColumn Header="AI 판단 ID" Binding="{Binding DecisionId}"/>
+     </DataGrid.Columns>
+    </DataGrid>
+    <Expander Header="선택한 원신호의 판단·주문·체결 내역" Margin="0,6,0,0">
+     <DataGrid x:Name="DetailGrid" IsReadOnly="True" AutoGenerateColumns="False" MaxHeight="170" HeadersVisibility="Column" CanUserAddRows="False">
+      <DataGrid.Columns><DataGridTextColumn Header="계정" Binding="{Binding Arm}"/><DataGridTextColumn Header="시각 (현지)" Binding="{Binding Time}"/>
+       <DataGridTextColumn Header="진행 상태" Binding="{Binding State}"/><DataGridTextColumn Header="방향" Binding="{Binding Action}"/>
+       <DataGridTextColumn Header="수량" Binding="{Binding Quantity}"/><DataGridTextColumn Header="가격" Binding="{Binding Price}"/>
+       <DataGridTextColumn Header="거래비용" Binding="{Binding Cost}"/><DataGridTextColumn Header="체결 순손익" Binding="{Binding Net}"/>
+       <DataGridTextColumn Header="남은 포지션" Binding="{Binding Holding}"/><DataGridTextColumn Header="판단 ID" Binding="{Binding Decision}"/></DataGrid.Columns>
+     </DataGrid>
+    </Expander>
+    <TextBlock Text="일별 AI 비용" FontWeight="Bold" Margin="0,12,0,3"/>
+    <TextBlock x:Name="AiTotal" Foreground="{DynamicResource Perf.Muted}" TextWrapping="Wrap" Margin="0,0,0,5"/>
+    <WrapPanel>
+     <DatePicker x:Name="CostDay" Width="138" Margin="0,0,8,4"/>
+     <TextBox x:Name="CostAmount" Width="96" ToolTip="선택한 일자의 계정 통화 비용. 빈 값은 미집계입니다." Margin="0,0,8,4"/>
+     <Button Content="일별 비용 저장" Click="Cost_Click" Margin="0,0,8,4"/>
+    </WrapPanel>
+    <DataGrid x:Name="DayGrid" IsReadOnly="True" AutoGenerateColumns="False" MaxHeight="130" HeadersVisibility="Column" CanUserAddRows="False">
+     <DataGrid.Columns><DataGridTextColumn Header="일자 (KST)" Binding="{Binding Day}"/><DataGridTextColumn Header="A 순자산" Binding="{Binding EquityA,StringFormat=N2}"/>
+      <DataGridTextColumn Header="B 순자산" Binding="{Binding EquityB,StringFormat=N2}"/><DataGridTextColumn Header="A 일손익" Binding="{Binding ChangeA,StringFormat=N2}"/>
+      <DataGridTextColumn Header="B 일손익" Binding="{Binding ChangeB,StringFormat=N2}"/><DataGridTextColumn Header="AI 비용" Binding="{Binding AiCost,StringFormat=N2,TargetNullValue=미집계}"/></DataGrid.Columns>
+    </DataGrid>
+   </StackPanel>
+  </StackPanel>
+ </ScrollViewer>
+</UserControl>

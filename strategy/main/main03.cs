@@ -133,6 +133,13 @@ var alreadySignaledToday = Context.TryGetValue("Main03LastSignalPeriod", out var
                            signalPeriod == periodKey;
 
 var levels = new List<StockStrategyPriceLevel> { new("Buy breakout >", entryHigh), new("Sell breakdown <", exitLow) };
+var traces = new List<StrategyTraceValue>
+{
+    new("이동평균(50)", StrategyTraceKind.Line, fastAverage),
+    new("이동평균(200)", StrategyTraceKind.Line, slowAverage),
+    new("돌파 기준가", StrategyTraceKind.Step, entryHigh),
+    new("이탈 기준가", StrategyTraceKind.Step, exitLow)
+};
 if (hasPosition)
 {
     var highestClose = Context.TryGetValue("Main03HighestClose", out var highestCloseValue) &&
@@ -144,6 +151,7 @@ if (hasPosition)
     var trailingStop = highestClose - (trailingAtrMultiple * atr);
     Context["Main03TrailingStop"] = trailingStop;
     if (atr > 0) levels.Add(new("Trailing stop <", trailingStop));
+    if (atr > 0) traces.Add(new("ATR 추적 손절가", StrategyTraceKind.Step, trailingStop));
 
     var brokeExitLow = currentPrice < exitLow;
     var brokeTrailingStop = atr > 0 && currentPrice < trailingStop;
@@ -161,10 +169,10 @@ if (hasPosition)
         Context["Main03LastSignal"] = "SELL";
         Context["Main03LastExitReason"] = exitReason;
         Logging.Log($"추세추종 매도 신호: {Stock.shcode}, 사유={exitReason}, 가격={currentPrice}, ATR={atr:F1}");
-        return new ScriptResult(true, "SELL", 1) { StockPriceLevels = levels };
+        return new ScriptResult(true, "SELL", 1) { StockPriceLevels = levels, Traces = traces };
     }
 
-    return new ScriptResult(true, "HOLD", 0) { StockPriceLevels = levels };
+    return new ScriptResult(true, "HOLD", 0) { StockPriceLevels = levels, Traces = traces };
 }
 
 Context.Remove("Main03HighestClose");
@@ -172,13 +180,14 @@ Context.Remove("Main03TrailingStop");
 
 var longTermUptrend = fastAverage > slowAverage && currentPrice > slowAverage;
 var brokeEntryHigh = currentPrice > entryHigh;
+traces.Add(new("장기 상승 추세", StrategyTraceKind.Band, longTermUptrend ? 1 : 0));
 
 if (!alreadySignaledToday && longTermUptrend && brokeEntryHigh)
 {
     Context["Main03LastSignalPeriod"] = periodKey;
     Context["Main03LastSignal"] = "BUY";
     Logging.Log($"추세추종 매수 신호: {Stock.shcode}, 가격={currentPrice}, 55일고가={entryHigh:F0}, 추세강도={trendStrengthPercent:F2}%");
-    return new ScriptResult(true, "BUY", 1) { StockPriceLevels = levels };
+    return new ScriptResult(true, "BUY", 1) { StockPriceLevels = levels, Traces = traces };
 }
 
-return new ScriptResult(true, "HOLD", 0) { StockPriceLevels = levels };
+return new ScriptResult(true, "HOLD", 0) { StockPriceLevels = levels, Traces = traces };

@@ -83,8 +83,9 @@ static async Task RunTestProgramAsync(string[] args)
         {
             VerifyChartEventHistory();
             VerifyChartRefreshPolicy();
+            await VerifyStockChartReplayAsync(root);
             await VerifyFutureChartReplayAsync();
-            Console.WriteLine("Futures chart replay and WPF rendering passed.");
+            Console.WriteLine("Stock and futures chart replay and WPF rendering passed.");
         }
         else if (args is ["--theme-only"])
         {
@@ -327,6 +328,10 @@ static async Task VerifyStrategyAuthoringAsync(string root)
         {
             shcode = stock.Symbol, date = "20261117", open = 1000, high = 1001, low = 1000, close = 1001, jdiff_vol = 10
         });
+        db.StockChartDatas.Add(new StockChartData
+        {
+            shcode = stock.Symbol, date = "20261118", open = 1003, high = 1003, low = 1002, close = 1002, jdiff_vol = 10
+        });
         await db.SaveChangesAsync();
     }
     var logging = new LoggingService();
@@ -353,6 +358,7 @@ static async Task RunAsync(string root)
     VerifyMinuteChartRange();
     await VerifyStockMinuteRetentionAsync();
     VerifyChartEventHistory();
+    await VerifyStockChartReplayAsync(root);
     await VerifyFutureChartReplayAsync();
     await VerifyDailyBarConfirmationAsync();
     await VerifyOneMinuteChartReplayAsync();
@@ -431,6 +437,24 @@ static async Task RunAsync(string root)
     var validationStart = snapshot.Bars[StrategyEvaluationService.TrainingEnd(snapshot.Bars.Length)].Time;
     Check(!generator.Prompt!.Contains(validationStart.ToString("s"), StringComparison.Ordinal), "holdout absent from prompt");
     Check(snapshot.Bars.Length > 150 && candidate.Evaluation!.Windows.Count == 4, "four chronological windows");
+    var replayWindows = repository.ReadEvaluationReplay(candidate.Id);
+    Check(replayWindows.Count == candidate.Evaluation!.Windows.Count &&
+        replayWindows.Sum(w => w.Points.Count) == snapshot.Bars.Length, "each evaluated canonical candidate bar is retained once");
+    foreach (var window in candidate.Evaluation.Windows)
+    {
+        var replay = replayWindows.Single(w => w.Name == window.Name);
+        var chart = EvolutionChartDataAdapter.Create(candidate, snapshot, window, replay);
+        Check(chart.Bars.Count == window.Bars && chart.Bars[0].Key.StartTime == window.From
+            && chart.Bars[^1].Key.StartTime == window.Through && chart.Traces.Count == window.Bars * 2,
+            "a selected window displays only eligible snapshot bars with observed averages");
+        var barByKey = chart.Bars.ToDictionary(bar => bar.Key);
+        Check(chart.Markers.Count(m => m.Kind == ChartMarkerKind.Entry) == window.Candidate.Entries
+            && chart.Markers.Count(m => m.Kind == ChartMarkerKind.Exit) == window.Candidate.Trades
+            && chart.Markers.All(m => m.Price == (m.Kind is ChartMarkerKind.Entry or ChartMarkerKind.Exit
+                ? barByKey[m.Key].Open : barByKey[m.Key].Close) && m.Strategy == candidate.Id.ToString()),
+            "window fill markers match its actual ledger, decision markers use the decision close");
+    }
+    Check(repository.ReadEvaluationReplay(Guid.NewGuid()).Count == 0, "candidates without old chart artifacts remain readable");
     var expected = evaluation.Evaluate(snapshot, compiler.Compile(repository.ReadCode(candidate)),
         compiler.Compile(snapshot.ChampionCode), CancellationToken.None);
     Check(JsonSerializer.Serialize(expected) == JsonSerializer.Serialize(candidate.Evaluation), "deterministic replay");
@@ -495,6 +519,11 @@ static async Task RunAsync(string root)
         Throws<InvalidOperationException>(() => paper.Start(stockNonRecommended.Id), "manually rejected stock cannot restart paper");
 
         var activatedMarkers = new List<OFutureChartEvent>();
+        var activeTraces = new List<StrategyTraceFrame>();
+        paper.ActiveSignal += (_, decision) =>
+        {
+            if (decision.ChartTrace is { } trace) activeTraces.Add(trace);
+        };
         paper.ActiveFutureChartEvent += (_, marker) => activatedMarkers.Add(marker);
         paper.Start(candidate.Id);
         Throws<InvalidOperationException>(() => paper.Approve(candidate.Id), "insufficient paper sample");
@@ -512,6 +541,7 @@ static async Task RunAsync(string root)
             $"next-bucket paper fills (report: {paperResult}, stop: {repository.Get(candidate.Id)?.Paper?.StopReason})");
         await VerifyPaperReportFileSharingAsync(repository, paperResult!);
         Check(activatedMarkers.Count == 0, "candidate-only paper sessions do not emit active chart markers");
+        Check(activeTraces.Count == 0, "candidate-only sessions do not publish active strategy traces");
         clock.Now = clock.Now.AddSeconds(-30);
         paper.Approve(candidate.Id);
         Check(paper.Activate(candidate.Id, false)?.Status == CandidateStatus.Active, "explicit signal activation");
@@ -525,6 +555,11 @@ static async Task RunAsync(string root)
             && activatedMarkers[0].Timestamp < activatedMarkers[1].Timestamp
             && activatedMarkers.All(marker => marker.Source == "페이퍼" && marker.Strategy == candidate.Id.ToString()),
             "active candidate publishes one decision and its confirmed paper position change");
+        Check(activeTraces.Count == 1 && activeTraces[0].Strategy == candidate.Id.ToString()
+            && activeTraces[0].Timestamp == activatedMarkers[0].Timestamp
+            && activeTraces[0].IntervalMinutes == activatedMarkers[0].IntervalMinutes
+            && activeTraces[0].Values.Count == 2 && activeTraces[0].Values.All(v => v.Value > 0),
+            "active evaluation publishes its actual fast and slow inputs on the decision bar");
         Throws<InvalidOperationException>(() => paper.Activate(candidate.Id, true), "open virtual position blocks switching");
     }
 
@@ -678,9 +713,18 @@ static void VerifyOpeningRangeStrategy()
         var waiting = Tick(minutes, 200_000, 201_000);
         Check(waiting.Message == "HOLD" && waiting.StockPriceLevels.Single().Price > 200_000,
             "the signal displays the locked opening-range breakout");
-        Check(Tick(minutes + 1, 201_000).Message == "BUY", "price crossing the opening threshold buys");
+        var entry = Tick(minutes + 1, 201_000);
+        Check(entry.Message == "BUY" && entry.Traces.Single(v => v.Kind == StrategyTraceKind.Condition).Value == 201_000
+            && waiting.Traces.Single(v => v.Kind == StrategyTraceKind.Condition).Value == null
+            && waiting.Traces.Single(v => v.Kind == StrategyTraceKind.Step).Value == waiting.StockPriceLevels.Single().Price
+            && waiting.Traces.Single(v => v.Kind == StrategyTraceKind.Band).Value == 1,
+            "The breakout marker appears only at the observed crossing and the HOLD level matches the live decision.");
         state["HasPosition"] = true;
-        Check(Tick(minutes + 2, 206_000).Message == (minutes == 5 ? "SELL" : "HOLD"),
+        var holding = Tick(minutes + 2, 206_000);
+        Check(holding.Traces.Single(v => v.Series == "추적 손절가").Value == holding.StockPriceLevels.First().Price
+            && holding.Traces.Single(v => v.Kind == StrategyTraceKind.Band).Value == 0,
+            "The in-position stop and entry-permission shading use the very same evaluation.");
+        Check(holding.Message == (minutes == 5 ? "SELL" : "HOLD"),
             "the two symbols use different take-profit thresholds");
         Check(Tick(minutes + 3, 196_000).Message == "SELL", "decline below the risk threshold exits");
         Check(Tick(375, 202_000).Message == "SELL", "the end of the holding window exits");
@@ -770,6 +814,54 @@ static void VerifyChartEventHistory()
         "late chart deliveries cannot repopulate a new receiving session");
 }
 
+static async Task VerifyStockChartReplayAsync(string root)
+{
+    const string symbol = "CHARTSTK";
+    var factory = new TestDbFactory();
+    var firstDay = new DateTime(2026, 11, 16);
+    await using (var db = factory.CreateDbContext())
+    {
+        db.EnsureCreatedAndExtended();
+        for (var i = 0; i < 5; i++)
+        {
+            var close = 100 + i * 10;
+            db.StockChartDatas.Add(new StockChartData { shcode = symbol,
+                date = firstDay.AddDays(i).ToString("yyyyMMdd", CultureInfo.InvariantCulture),
+                open = close - 2, high = close + 3, low = close - 3, close = close, jdiff_vol = 20 });
+        }
+        await db.SaveChangesAsync();
+    }
+    var main = Path.Combine(root, "stock-chart-main.cs");
+    var order = Path.Combine(root, "stock-chart-order.cs");
+    File.WriteAllText(main, """
+        var action = RealData.price switch { 120 => "HOLD", 130 => "SELL", _ => "BUY" };
+        return new ScriptResult(true, action, 1) {
+            Traces = new[] { new StrategyTraceValue("기준선", StrategyTraceKind.Line, RealData.open) }
+        };
+        """);
+    File.WriteAllText(order, """
+        return new ScriptResult(RealData.price != 140, "보조", 1) {
+            Traces = new[] { new StrategyTraceValue("확인", StrategyTraceKind.Condition, RealData.price) }
+        };
+        """);
+    var assignment = new StrategyStockInfo { Stock = new StockInfo { shcode = symbol },
+        Strategy = new StrategyInfo { MainStrategyPath = main, BuyStrategyPath = order, SellStrategyPath = order } };
+    var log = new LoggingService();
+    var result = await new SimulationService(factory, new StrategyService(factory, log, null!), log)
+        .RunAsync(assignment, 1000, firstDay) ?? throw new Exception("Missing stock simulation snapshot.");
+    Check(result.ChartBars.Count == 5 && result.ChartTraces.Count(f => f.Strategy == main) == 5 &&
+        result.ChartTraces.Count(f => f.Strategy == order) == 3 && result.ChartTraces.All(f => f.IntervalMinutes == 0),
+        "Stock daily replay records successful stages on HOLD and rejected follow-up orders.");
+    var signals = result.ChartEvents.Where(e => e.Kind == OFutureChartEventKind.Signal).ToDictionary(e => e.Id);
+    var fills = result.ChartEvents.Where(e => e.Kind != OFutureChartEventKind.Signal).ToArray();
+    Check(signals.Count == 4 && signals.Values.All(e => e.Quantity == 1) &&
+        fills is [{ Kind: OFutureChartEventKind.Entry, Price: 108, Quantity: 1 },
+                  { Kind: OFutureChartEventKind.Exit, Price: 138, Quantity: 1 }] &&
+        fills.All(e => e.SignalId.HasValue && signals[e.SignalId.Value].Timestamp < e.Timestamp) &&
+        result is { BuyCount: 1, SellCount: 1, HasOpenPosition: false } && Math.Abs(result.FinalCapital - 1029.34) < 1e-8,
+        "Requested size, next-open fills and both sides' costs match the stock simulation ledger.");
+}
+
 static async Task VerifyFutureChartReplayAsync()
 {
     var factory = new TestDbFactory();
@@ -819,13 +911,23 @@ static async Task VerifyFutureChartReplayAsync()
     Check(live.PriceGuide is { Position: 0, Levels: { LongEntry: 101, ShortEntry: 99 } },
         "warm history exposes entry levels without emitting a trade signal");
     Check((await live.EvaluateAsync(Quote(10, 110), default)).Count == 0, "first partial bucket is skipped");
-    var buy = await live.EvaluateAsync(Quote(20, 90), default);
+    var traces = new List<StrategyTraceFrame>();
+    var buy = await live.EvaluateAsync(Quote(20, 90), default, traces);
     Check(live.PriceGuide is { Position: 1, Levels.ExitBoundary: 105 },
         "paper entry moves the guide to the next bar's exit boundary");
-    Check((await live.EvaluateAsync(Quote(20, 90), default)).Count == 0, "repeated bucket emits no duplicate markers");
-    var sell = await live.EvaluateAsync(Quote(30, 90), default);
+    Check((await live.EvaluateAsync(Quote(20, 90), default, traces)).Count == 0, "repeated bucket emits no duplicate markers");
+    var sell = await live.EvaluateAsync(Quote(30, 90), default, traces);
     var paper = buy.Concat(sell).ToArray();
     var simulation = await new OFutureSimulationService(factory, services).RunAsync(assignment, 100_000, start.Date, 10, 1);
+    Check(traces.Count == 2 && traces[0].Timestamp == start.AddMinutes(10)
+        && traces[0].Values.Any(v => v.Series == "상단 돌파 기준" && v.Value == 101)
+        && traces[0].Values.Any(v => v.Kind == StrategyTraceKind.Condition && v.Value == 110)
+        && traces.All(trace => trace.Strategy == assignment.MainStrategyPath && trace.IntervalMinutes == 10
+            && simulation.ChartTraces.Single(v => v.Timestamp == trace.Timestamp).Values.SequenceEqual(trace.Values)),
+        "live and simulated traces use the same decision-time thresholds before the window advances");
+    Check(simulation.ChartTraces.Any(t => simulation.ChartEvents.All(e => e.Timestamp != t.Timestamp)
+        && t.Values.Any(v => v.Kind == StrategyTraceKind.Step)),
+        "HOLD bars retain their thresholds without trade markers");
     Check(paper.Length == 4 && simulation.ChartEvents.Count == 4, "signal and actual position change markers in both paths");
     Check(paper.Select(e => (e.Timestamp, e.Price, e.Kind, e.Action))
         .SequenceEqual(simulation.ChartEvents.Select(e => (e.Timestamp, e.Price, e.Kind, e.Action))),

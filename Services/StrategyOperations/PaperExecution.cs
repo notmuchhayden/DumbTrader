@@ -4,8 +4,9 @@ namespace DumbTrader.Services;
 
 internal static class PaperExecution
 {
+    internal const string PolicyVersion = "paper-observed-trade/1";
     internal static PaperPosition Mark(StrategyInstrument instrument, ResearchReplayPolicy policy, PaperPosition position,
-        double price, DateTimeOffset at)
+        double price, DateTimeOffset at, DateTimeOffset quoteAt)
     {
         var equity = Equity(instrument, policy, position, price);
         var peak = Math.Max(Math.Max(position.PeakEquity, policy.Capital), equity);
@@ -16,7 +17,7 @@ internal static class PaperExecution
         return position with
         {
             PeakEquity = peak, Drawdown = Math.Max(position.Drawdown, (peak - equity) / peak),
-            DayStartEquity = dayStart, RiskDay = day, MarkPrice = price
+            DayStartEquity = dayStart, RiskDay = day, MarkPrice = price, MarkAtUtc = quoteAt
         };
     }
 
@@ -29,11 +30,14 @@ internal static class PaperExecution
         var instrument = definition.Target.Instrument;
         var position = checkpoint.Position ?? new();
         var locked = Math.Abs(position.Quantity) * EntryPrincipal(instrument, position.AveragePrice);
-        var reserved = checkpoint.Order is { ExitOnly: false } order
-            ? (EntryPrincipal(instrument, order.ReferencePrice) +
-                StrategyLedger.CostPerUnit(instrument, definition.Policy.Costs, order.ReferencePrice, order.Action == "BUY" ? 1 : -1))
-                * order.Remaining
-            : 0;
+        var reserved = 0d;
+        if (checkpoint.Order is { ExitOnly: false } order)
+        {
+            var reservation = order.ReservationPrice ?? order.ReferencePrice;
+            reserved = (EntryPrincipal(instrument, reservation) +
+                StrategyLedger.CostPerUnit(instrument, definition.Policy.CostsAt(instrument, checkpoint.UpdatedAtUtc ?? order.SignalAtUtc),
+                    reservation, order.Action == "BUY" ? 1 : -1)) * order.Remaining;
+        }
         return (position.RealizedNet, Profit(instrument, position.AveragePrice, position.MarkPrice ?? position.AveragePrice,
             position.Quantity), locked, reserved);
     }
@@ -51,7 +55,7 @@ internal static class PaperExecution
         var quantity = Math.Min(Math.Max(trade.Size, 0), order.Remaining);
         if (quantity <= 0 || !double.IsFinite(trade.Price) || (market == "Stock" && trade.Price <= 0))
             return (position, 0, 0, 0);
-        var unit = StrategyLedger.CostPerUnit(instrument, policy.Costs, trade.Price, side);
+        var unit = StrategyLedger.CostPerUnit(instrument, policy.CostsAt(instrument, trade.TradeAtUtc), trade.Price, side);
         if (order.ExitOnly)
         {
             if (position.Quantity == 0 || Math.Sign(position.Quantity) == side) return (position, 0, 0, 0);
@@ -90,9 +94,7 @@ internal static class PaperExecution
 
     private static double Profit(StrategyInstrument instrument, double entry, double price, long quantity)
     {
-        if (quantity == 0) return 0;
-        return Math.Round((price - entry) / instrument.TickSize * quantity, MidpointRounding.AwayFromZero)
-            * instrument.TickValue;
+        return StrategyLedger.PositionProfit(instrument, entry, price, quantity);
     }
 
     internal static DateTimeOffset Deadline(RunTarget target, DateTimeOffset close) =>

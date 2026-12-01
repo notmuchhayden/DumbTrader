@@ -37,13 +37,17 @@ namespace DumbTrader.Models
         public string? Detail { get; } = detail;
         public long RequestGeneration { get; } = requestGeneration;
         public OFutureChartEvent? ChartEvent { get; init; }
+        public StrategyTraceFrame? ChartTrace { get; init; }
     }
 
     public sealed record OFutureSimulationPeriodOption(string Name, int IntervalMinutes);
 
     public sealed record OFuturePriceLevels(double LongEntry, double ShortEntry, double ExitBoundary);
 
-    public sealed record OFuturePriceGuide(OFuturePriceLevels Levels, long Position);
+    public sealed record OFuturePriceGuide(OFuturePriceLevels Levels, long Position)
+    {
+        public string? Strategy { get; init; }
+    }
 
     public enum OFutureChartEventKind { Signal, Entry, Exit }
 
@@ -82,9 +86,11 @@ namespace DumbTrader.Models
         DateTime LastBarDate)
     {
         public StrategyMetrics? Metrics { get; init; }
+        public ExecutionReport? Ledger { get; init; }
         public int IntervalMinutes { get; init; }
         public IReadOnlyList<OFutureChartBar> ChartBars { get; init; } = Array.Empty<OFutureChartBar>();
         public IReadOnlyList<OFutureChartEvent> ChartEvents { get; init; } = Array.Empty<OFutureChartEvent>();
+        public IReadOnlyList<StrategyTraceFrame> ChartTraces { get; init; } = Array.Empty<StrategyTraceFrame>();
         public OFuturePriceGuide? PriceGuide { get; init; }
     }
 }

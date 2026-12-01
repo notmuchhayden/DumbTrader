@@ -168,7 +168,8 @@ public sealed class PaperTradingService(StrategyCandidateRepository repository, 
                         published = new(champion.Id, market, symbol, quoteUtc, null, step.Stop);
                     }
                     else if (step.Signal is not null)
-                        published = new(champion.Id, market, symbol, quoteUtc, step.Signal, null);
+                        published = new(champion.Id, market, symbol, quoteUtc, step.Signal, null)
+                            { ChartTrace = active.ChartTrace };
                 }
             }
         }
@@ -294,6 +295,7 @@ public sealed class PaperTradingService(StrategyCandidateRepository repository, 
         private readonly StrategySignalRunner _candidate;
         private readonly StrategySignalRunner _champion;
         private readonly StrategyLedger _championLedger;
+        private readonly FeeTerm[] _feeTerms;
         private Guid _sessionId = Guid.NewGuid();
         private DateTime _started;
         private readonly int _interval;
@@ -317,6 +319,7 @@ public sealed class PaperTradingService(StrategyCandidateRepository repository, 
         public int Errors { get; set; }
         public bool Blocked { get; set; }
         public bool HasPending => _candidatePending is { Action: not StrategyAction.Hold };
+        public StrategyTraceFrame? ChartTrace { get; private set; }
         public bool SafeToSwitch => CandidateLedger.Position == 0 && !HasPending;
         public StrategyPaperReport Report => new(_sessionId, _started, _lastQuote, CandidateLedger.Metrics,
             _championLedger.Metrics, _differences, _lag, _samples, null);
@@ -327,6 +330,7 @@ public sealed class PaperTradingService(StrategyCandidateRepository repository, 
             Candidate = candidate;
             _started = now;
             Instrument = snapshot.Instrument;
+            _feeTerms = snapshot.FeeTerms;
             Options = snapshot.Options;
             _interval = snapshot.IntervalMinutes;
             _candidate = new(strategy);
@@ -402,8 +406,9 @@ public sealed class PaperTradingService(StrategyCandidateRepository repository, 
                 _championPending = _champion.Run(completed, _championLedger.Position);
                 var signal = _candidatePending with { QuantityHint = Math.Min(_candidatePending.QuantityHint, maxQuantity) };
                 var championSignal = _championPending with { QuantityHint = Math.Min(_championPending.QuantityHint, maxQuantity) };
-                CandidateLedger.Fill(signal, price);
-                _championLedger.Fill(championSignal, price);
+                var fees = FeeTerm.At(_feeTerms, Instrument, new DateTimeOffset(DateTime.SpecifyKind(quote, DateTimeKind.Utc)))?.Fees;
+                CandidateLedger.Fill(signal, price, fees);
+                _championLedger.Fill(championSignal, price, fees);
                 CandidateLedger.Mark(price);
                 _championLedger.Mark(price);
                 _samples++;
@@ -413,6 +418,12 @@ public sealed class PaperTradingService(StrategyCandidateRepository repository, 
                 repository.RecordPaperSample(Candidate.Id, _sessionId, new(quote, completed, signal,
                     championSignal, CandidateLedger.Position, _championLedger.Position, price,
                     CandidateLedger.Position - candidatePosition, _championLedger.Position - championPosition, _lag, null, Report));
+                if (Candidate.Status == CandidateStatus.Active)
+                    ChartTrace = new(Instrument.Symbol, Candidate.Id.ToString(), completed.Time,
+                    [
+                        new("Fast (SMA 5)", StrategyTraceKind.Line, _candidate.Fast),
+                        new("Slow (SMA 20)", StrategyTraceKind.Line, _candidate.Slow)
+                    ]) { IntervalMinutes = _interval };
                 if (Candidate.Status == CandidateStatus.Active
                     && signal.Action is StrategyAction.Buy or StrategyAction.Sell)
                 {
@@ -460,4 +471,7 @@ public sealed class PaperTradingService(StrategyCandidateRepository repository, 
 }
 
 public sealed record VersionedStrategySignal(Guid CandidateId, string Market, string Symbol, DateTime QuoteUtc,
-    StrategySignal? Signal, string? Error);
+    StrategySignal? Signal, string? Error)
+{
+    public StrategyTraceFrame? ChartTrace { get; init; }
+}

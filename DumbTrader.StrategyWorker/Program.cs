@@ -106,7 +106,8 @@ internal static class Program
             var allowed = node switch
             {
                 ObjectCreationExpressionSyntax or ImplicitObjectCreationExpressionSyntax =>
-                    model.GetSymbolInfo(node).Symbol?.ContainingType.ToDisplayString() == typeof(ScriptResult).FullName,
+                    model.GetSymbolInfo(node).Symbol?.ContainingType.ToDisplayString() is
+                        "DumbTrader.StrategyWorker.ScriptResult" or "DumbTrader.StrategyWorker.WorkerTrace",
                 InvocationExpressionSyntax =>
                     model.GetSymbolInfo(node).Symbol is IMethodSymbol method &&
                     method.ContainingType.ToDisplayString() == "System.Math",
@@ -134,7 +135,8 @@ internal static class Program
         IPropertySymbol property => !property.IsStatic && property.ContainingType.ToDisplayString() is
             "DumbTrader.StrategyWorker.WorkerBar" or "DumbTrader.StrategyWorker.WorkerInput" or "System.Array" or "System.DateTimeOffset",
         IMethodSymbol method => method.IsStatic && method.ContainingType.ToDisplayString() == "System.Math",
-        IFieldSymbol field => field.IsConst && field.ContainingType.ToDisplayString() == "System.Math",
+        IFieldSymbol field => field.IsConst && field.ContainingType.ToDisplayString() is
+            "System.Math" or "DumbTrader.StrategyWorker.WorkerTraceKind",
         _ => false
     };
 
@@ -146,6 +148,8 @@ internal static class Program
         try
         {
             var output = strategy(input);
+            if (!WorkerProtocol.ValidTraces(output?.Traces))
+                return new(false, ["차트 출력은 고유한 이름과 유한한 가격을 가진 8개 이하의 계열이어야 합니다. 구간 값은 0, 1 또는 null입니다."]);
             return output is { Success: true, Message: "BUY" or "SELL" or "HOLD", Count: >= 0 and <= 1000 }
                 && (output.Message == "HOLD" ? output.Count == 0 : output.Count > 0)
                 ? new(true, [], output) : new(false, ["전략의 방향·수량 반환 규약이 잘못되었습니다."]);

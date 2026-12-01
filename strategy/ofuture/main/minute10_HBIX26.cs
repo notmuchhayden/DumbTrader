@@ -14,12 +14,16 @@ if (!Context.TryGetValue("closes", out var stored) || stored is not Queue<double
 }
 
 var action = "HOLD";
+var traces = new List<StrategyTraceValue>();
 if (closes.Count == lookback)
 {
     var upper = closes.Max();
     var lower = closes.Min();
     var midpoint = (upper + lower) / 2;
     var buffer = breakoutTicks * Contract.TickSize;
+    traces.Add(new StrategyTraceValue("상단 돌파 기준", StrategyTraceKind.Step, upper + buffer));
+    traces.Add(new StrategyTraceValue("하단 돌파 기준", StrategyTraceKind.Step, lower - buffer));
+    traces.Add(new StrategyTraceValue("청산 중심선", StrategyTraceKind.Step, midpoint));
 
     if (PositionSide == "FLAT")
     {
@@ -27,6 +31,9 @@ if (closes.Count == lookback)
             action = "BUY";
         else if (RealData.Price <= lower - buffer)
             action = "SELL";
+        if (action != "HOLD")
+            traces.Add(new StrategyTraceValue("가격 돌파", StrategyTraceKind.Condition, RealData.Price,
+                action == "BUY" ? "직전 20봉 상단 돌파" : "직전 20봉 하단 돌파"));
     }
     else if (PositionSide == "LONG" && RealData.Price < midpoint)
         action = "SELL";
@@ -47,6 +54,7 @@ var nextLower = closes.Min();
 var nextBuffer = breakoutTicks * Contract.TickSize;
 return result with
 {
+    Traces = traces,
     FuturePriceLevels = new OFuturePriceLevels(
         nextUpper + nextBuffer, nextLower - nextBuffer, (nextUpper + nextLower) / 2)
 };

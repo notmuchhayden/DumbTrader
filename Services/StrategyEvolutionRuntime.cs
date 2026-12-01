@@ -6,6 +6,8 @@ namespace DumbTrader.Services;
 
 public sealed class StrategyEvolutionRuntime : IDisposable
 {
+    public event EventHandler<StrategyTraceFrame>? StockChartTrace;
+    public event EventHandler<VersionedStrategySignal>? ActiveFutureChartTrace;
     public event EventHandler<OFutureChartEvent> StockChartEvent
     {
         add => _paper.ActiveStockChartEvent += value;
@@ -89,12 +91,15 @@ public sealed class StrategyEvolutionRuntime : IDisposable
         _signals[(signal.Market, signal.Symbol.ToUpperInvariant())] = signal;
         if (signal.Market == "Stock")
         {
+            if (signal.ChartTrace is { } trace) StockChartTrace?.Invoke(this, trace);
             if (signal.Signal is { Action: StrategyAction.Buy or StrategyAction.Sell } stock)
                 _log.Log($"[주식 전략 신호] 활성 전략 · 페이퍼 · {signal.Symbol} · {signal.CandidateId} · {stock.Action} {stock.QuantityHint}주");
             else if (signal.Error is { } stockError)
                 _log.Log($"[주식 전략 오류] 활성 전략 · {signal.Symbol} · {signal.CandidateId} · {stockError}");
             return;
         }
+        if (signal.Market == "OFuture" && signal.ChartTrace is not null)
+            ActiveFutureChartTrace?.Invoke(this, signal);
         if (signal.Signal is { } result)
             _log.LogFutureStrategyResult(signal.Symbol, signal.CandidateId.ToString(), "활성 전략 · 페이퍼",
                 result.Action.ToString().ToUpperInvariant(), result.QuantityHint);

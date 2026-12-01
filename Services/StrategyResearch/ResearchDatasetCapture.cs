@@ -4,7 +4,7 @@ using DumbTrader.StrategyWorker;
 
 namespace DumbTrader.Services;
 
-internal sealed class ResearchDatasetCapture(MarketReadService market, StrategyCandidateRepository strategies)
+internal sealed class ResearchDatasetCapture(MarketReadService market, StrategyCandidateRepository strategies, ExecutionLedgerArchive? archive = null)
 {
     private static readonly MarketTool Tool = MarketTools.All.Single(item => item.Name == "get_bars");
 
@@ -49,7 +49,8 @@ internal sealed class ResearchDatasetCapture(MarketReadService market, StrategyC
         var options = strategies.LoadOptions();
         var policy = new ResearchReplayPolicy(options.CapitalFor(draft.Instrument),
             draft.Instrument.Market == "Stock" ? options.StockCosts : options.Costs,
-            options.MaxQuantity, options.MinTradesPerWindow, options.MaxDrawdown);
+            options.MaxQuantity, options.MinTradesPerWindow, options.MaxDrawdown)
+            { FeeTerms = archive?.Terms(draft.Instrument) ?? [] };
         var active = strategies.Active(draft.Instrument.Market, draft.Instrument.Symbol);
         string? champion = null;
         if (active is not null && strategies.ReadSnapshot(active.Id).IntervalMinutes == IntervalMinutes(draft.Interval))
@@ -62,7 +63,20 @@ internal sealed class ResearchDatasetCapture(MarketReadService market, StrategyC
     internal static string Hash(ResearchStrategyDraft draft, WorkerBar[] bars, ResearchReplayPolicy policy,
         string? championCode, Guid? championId) =>
         RoslynScriptRunner.ComputeHash(ResearchJson.Write(new { draft.Id, draft.SourceHash, draft.Instrument,
-            draft.InstrumentId, draft.Interval, draft.InformationCutoffUtc, bars, policy, championCode, championId }));
+            draft.InstrumentId, draft.Interval, draft.InformationCutoffUtc, bars, policy, championCode, championId,
+            executionPolicy = ResearchReplay.PolicyVersion }));
+
+    internal static bool Matches(ResearchStrategyDraft draft, ResearchDataset data)
+    {
+        if (Hash(draft, data.Bars, data.Policy, data.ChampionCode, data.ChampionId) == data.Hash) return true;
+        if (data.Policy.FeeTerms.Length != 0) return false;
+        // Snapshots saved before dated fees serialized the five original policy members only.
+        var p = data.Policy;
+        var policy = new { p.Capital, p.Costs, p.MaxQuantity, p.MinimumTrades, p.MaximumDrawdown };
+        return RoslynScriptRunner.ComputeHash(ResearchJson.Write(new { draft.Id, draft.SourceHash, draft.Instrument,
+            draft.InstrumentId, draft.Interval, draft.InformationCutoffUtc, bars = data.Bars, policy,
+            championCode = data.ChampionCode, championId = data.ChampionId })) == data.Hash;
+    }
 
     private static int IntervalMinutes(string interval) => interval switch { "1d" => 0, "1m" => 1, "10m" => 10, _ => -1 };
 

@@ -11,6 +11,8 @@ internal static class ResearchRegistration
     {
         var local = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DumbTrader");
         services.AddSingleton(_ => new ResearchStore(Path.Combine(local, "research", "research.db")));
+        services.AddSingleton(sp => new ExecutionLedgerArchive(sp.GetRequiredService<ResearchStore>()));
+        services.AddSingleton<SimulationService>();
         services.AddSingleton(_ => new ResearchOptionsStore(Path.Combine(local, "research", "settings.v1.dpapi")));
         services.AddSingleton(sp => new DailyResearchMemory(sp.GetRequiredService<ResearchStore>(), Path.Combine(local, "memory")));
         services.AddSingleton(_ => new HttpClient(new HttpClientHandler
@@ -24,6 +26,7 @@ internal static class ResearchRegistration
         services.AddSingleton<ResearchPlanner>();
         services.AddSingleton<ResearchAnalysis>();
         services.AddSingleton<ResearchRuntime>();
+        services.AddSingleton<PerformanceMarketRecorder>();
         services.AddSingleton<StrategyResearchCommands>();
         services.AddSingleton<StrategyOperationsService>();
         services.AddSingleton<StrategyOperationCommands>();

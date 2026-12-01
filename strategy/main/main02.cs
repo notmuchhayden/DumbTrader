@@ -163,22 +163,29 @@ var hasPosition = Context.TryGetValue("HasPosition", out var positionValue) &&
 var alreadySignaledToday = Context.TryGetValue("Main02LastSignalPeriod", out var signalPeriodValue) &&
                            signalPeriodValue is string signalPeriod &&
                            signalPeriod == periodKey;
+var buySetup = downStreak >= 2 && buyScore >= signalThreshold;
+var sellSetup = upStreak >= 2 && sellScore >= signalThreshold;
+var traces = new StrategyTraceValue[] {
+    new("이동평균(20)", StrategyTraceKind.Line, movingAverage),
+    new("매수 조건 충족", StrategyTraceKind.Band, buySetup ? 1 : 0, $"점수 {buyScore:F1} / 기준 {signalThreshold}"),
+    new("매도 조건 충족", StrategyTraceKind.Band, sellSetup ? 1 : 0, $"점수 {sellScore:F1} / 기준 {signalThreshold}")
+};
 
 // 하루에 한 번만 신규 주문 신호를 허용한다.
-if (!alreadySignaledToday && !hasPosition && downStreak >= 2 && buyScore >= signalThreshold)
+if (!alreadySignaledToday && !hasPosition && buySetup)
 {
     Context["Main02LastSignalPeriod"] = periodKey;
     Context["Main02LastSignal"] = "BUY";
     Logging.Log($"평균회귀 매수 신호: {Stock.shcode}, 점수={buyScore:F1}, 연속하락={downStreak}, RSI={rsi:F1}, Z={zScore:F2}");
-    return new ScriptResult(true, "BUY", 1) { StockPriceLevels = levels };
+    return new ScriptResult(true, "BUY", 1) { StockPriceLevels = levels, Traces = traces };
 }
 
-if (!alreadySignaledToday && hasPosition && upStreak >= 2 && sellScore >= signalThreshold)
+if (!alreadySignaledToday && hasPosition && sellSetup)
 {
     Context["Main02LastSignalPeriod"] = periodKey;
     Context["Main02LastSignal"] = "SELL";
     Logging.Log($"평균회귀 매도 신호: {Stock.shcode}, 점수={sellScore:F1}, 연속상승={upStreak}, RSI={rsi:F1}, Z={zScore:F2}");
-    return new ScriptResult(true, "SELL", 1) { StockPriceLevels = levels };
+    return new ScriptResult(true, "SELL", 1) { StockPriceLevels = levels, Traces = traces };
 }
 
-return new ScriptResult(true, "HOLD", 0) { StockPriceLevels = levels };
+return new ScriptResult(true, "HOLD", 0) { StockPriceLevels = levels, Traces = traces };

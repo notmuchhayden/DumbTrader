@@ -21,6 +21,7 @@ namespace DumbTrader.Models
     {
         public OFuturePriceLevels? FuturePriceLevels { get; init; }
         public IReadOnlyList<StockStrategyPriceLevel> StockPriceLevels { get; init; } = Array.Empty<StockStrategyPriceLevel>();
+        public IReadOnlyList<StrategyTraceValue> Traces { get; init; } = [];
     }
 
     public sealed record StockStrategyPriceLevel(string Label, double Price);
@@ -29,5 +30,17 @@ namespace DumbTrader.Models
         bool Success,
         string Action,
         ScriptResult? MainResult,
-        ScriptResult? OrderResult);
+        ScriptResult? OrderResult)
+    {
+        internal IEnumerable<StrategyTraceFrame> ChartTraces(StrategyStockInfo assignment, DateTime time)
+        {
+            if (MainResult is { Success: true, Traces.Count: > 0 } main)
+                yield return new(assignment.Stock.shcode, assignment.Strategy.MainStrategyPath, time, main.Traces.ToArray());
+            if (OrderResult is { Success: true, Traces.Count: > 0 } order && Action is "BUY" or "SELL")
+            {
+                var path = Action == "BUY" ? assignment.Strategy.BuyStrategyPath : assignment.Strategy.SellStrategyPath;
+                yield return new(assignment.Stock.shcode, path, time, order.Traces.ToArray());
+            }
+        }
+    }
 }

@@ -163,6 +163,8 @@ internal sealed class IsolatedStrategyWorkerFactory(string? installed = null) : 
             var reply = await AskAsync(new("step", Input: input), token).ConfigureAwait(false);
             if (!reply.Ok || reply.Signal is null)
                 throw new InvalidOperationException(string.Join(Environment.NewLine, reply.Diagnostics));
+            if (!WorkerProtocol.ValidTraces(reply.Signal.Traces))
+                throw new InvalidDataException("전략 워커가 유효하지 않은 차트 값을 반환했습니다.");
             return reply.Signal;
         }
 

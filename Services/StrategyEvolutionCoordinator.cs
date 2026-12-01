@@ -62,8 +62,11 @@ public sealed class StrategyEvolutionCoordinator(StrategyCandidateRepository rep
                     return repository.Update(candidate.Id, CandidateStatus.Compiled, CandidateStatus.Preview,
                         $"유효 봉 {snapshot.Bars.Length}개 · 탐색용 미리보기",
                         item => item with { Summary = $"탐색용 · 검증 봉 부족 ({snapshot.Bars.Length}/{StrategyEvaluationService.MinimumBars})\n{item.Summary}" });
+                var replays = new List<StrategyReplayWindow>();
                 var report = evaluation.Evaluate(snapshot, compiled, compiledChampion, token,
-                    (from, through) => repository.ClaimFinalWindow(candidate.Id, recent, interval, from, through));
+                    (from, through) => repository.ClaimFinalWindow(candidate.Id, recent, interval, from, through),
+                    replays.Add);
+                repository.SaveEvaluationReplay(candidate.Id, replays);
                 candidate = repository.Update(candidate.Id, CandidateStatus.Compiled, CandidateStatus.Evaluated, "비용 포함 평가 완료",
                     item => item with { Evaluation = report });
                 return report.Failures.Count == 0 ? candidate

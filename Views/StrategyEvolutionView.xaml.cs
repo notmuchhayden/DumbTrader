@@ -104,10 +104,18 @@ public partial class StrategyEvolutionView : UserControl
     {
         if (!IsInitialized) return;
         var ready = Instrument is not null && _work is null;
+        OpenReplay.IsEnabled = Instrument is not null;
         Generate.IsEnabled = ready && Model.SelectedItem is CodexStrategyModel && !string.IsNullOrWhiteSpace(Description.Text);
         var hasSource = _file is { } file && File.Exists(file.Path);
         Review.IsEnabled = ready && hasSource;
         OpenSource.IsEnabled = ready && hasSource;
+    }
+
+    private void OpenReplay_Click(object sender, RoutedEventArgs e)
+    {
+        if (Instrument is not { } instrument || App.ServiceProvider is null) return;
+        new EvolutionReplayWindow(App.ServiceProvider.GetRequiredService<StrategyCandidateRepository>(), instrument)
+            { Owner = Window.GetWindow(this) }.ShowDialog();
     }
 
     private async void Generate_Click(object sender, RoutedEventArgs e)

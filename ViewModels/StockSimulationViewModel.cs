@@ -1,4 +1,5 @@
 using System.Windows.Input;
+using DumbTrader.Charts;
 using DumbTrader.Core;
 using DumbTrader.Models;
 using DumbTrader.Services;
@@ -11,6 +12,15 @@ namespace DumbTrader.ViewModels
         private readonly LoggingService _loggingService;
 
         private StrategyStockInfo? _selectedWatchlist;
+        private CancellationTokenSource? _run;
+        private ExecutionReport? _report;
+        public ExecutionReport? Report { get => _report; private set => SetProperty(ref _report, value); }
+        private ChartData? _simulationChart;
+        public ChartData? SimulationChart
+        {
+            get => _simulationChart;
+            private set => SetProperty(ref _simulationChart, value);
+        }
 
         private int _simulationSeedMoney;
         public int SimulationSeedMoney
@@ -19,13 +29,7 @@ namespace DumbTrader.ViewModels
             set
             {
                 if (SetProperty(ref _simulationSeedMoney, value))
-                {
-                    if (SimInitialCapital == 0)
-                    {
-                        SimInitialCapital = value;
-                        SimFinalCapital = value;
-                    }
-                }
+                    ResetSimulationResult();
             }
         }
 
@@ -33,7 +37,7 @@ namespace DumbTrader.ViewModels
         public DateTime SimulationStartDate
         {
             get => _simulationStartDate;
-            set => SetProperty(ref _simulationStartDate, value);
+            set { if (SetProperty(ref _simulationStartDate, value)) ResetSimulationResult(); }
         }
 
         private long _simInitialCapital;
@@ -50,15 +54,15 @@ namespace DumbTrader.ViewModels
             set => SetProperty(ref _simStockName, value);
         }
 
-        private long _simFinalCapital;
-        public long SimFinalCapital
+        private double _simFinalCapital;
+        public double SimFinalCapital
         {
             get => _simFinalCapital;
             set => SetProperty(ref _simFinalCapital, value);
         }
 
-        private long _simTotalProfit;
-        public long SimTotalProfit
+        private double _simTotalProfit;
+        public double SimTotalProfit
         {
             get => _simTotalProfit;
             set => SetProperty(ref _simTotalProfit, value);
@@ -133,31 +137,39 @@ namespace DumbTrader.ViewModels
         public void SetSelectedWatchlist(StrategyStockInfo? watchlist)
         {
             _selectedWatchlist = watchlist;
-            if (watchlist == null)
-            {
-                ResetSimulationResult();
-            }
+            ResetSimulationResult();
         }
 
         private async Task ExecuteStartSimulationAsync(object? parameter)
         {
-            if (_selectedWatchlist == null)
+            if (_selectedWatchlist is not { } selected)
                 return;
 
+            ResetSimulationResult();
+            using var run = new CancellationTokenSource();
+            _run = run;
             try
             {
-                ResetSimulationResult();
-                SimStockName = _selectedWatchlist.Stock.hname;
+                SimStockName = selected.Stock.hname;
 
-                var result = await _simulationService.RunAsync(_selectedWatchlist, SimulationSeedMoney, SimulationStartDate);
-                if (result == null)
+                var result = await _simulationService.RunAsync(selected, SimulationSeedMoney, SimulationStartDate, run.Token);
+                if (result == null || run.IsCancellationRequested)
                     return;
 
                 ApplyResult(result);
+                Report = result.Ledger;
+                SimulationChart = StockChartDataAdapter.Create(StockChartDataAdapter.Instrument(
+                    result.StockCode, result.StockName, selected.Stock.gubun, "일봉"),
+                    result.ChartBars, result.ChartEvents, traces: result.ChartTraces);
             }
+            catch (OperationCanceledException) when (run.IsCancellationRequested) { }
             catch (Exception ex)
             {
                 _loggingService.Log($"시뮬레이션 실행 중 오류 발생: {ex.Message}");
+            }
+            finally
+            {
+                if (ReferenceEquals(_run, run)) _run = null;
             }
         }
 
@@ -180,8 +192,11 @@ namespace DumbTrader.ViewModels
             ResetSimulationResult();
         }
 
-        private void ResetSimulationResult()
+        internal void ResetSimulationResult()
         {
+            _run?.Cancel();
+            SimulationChart = null;
+            Report = null;
             SimStockName = string.Empty;
             SimInitialCapital = SimulationSeedMoney;
             SimFinalCapital = SimulationSeedMoney;

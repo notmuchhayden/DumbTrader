@@ -11,16 +11,22 @@ internal sealed class MarketFeedObserver : IDisposable
     private readonly StrategyService _strategies;
     private readonly StockRealDataService _stocks;
     private readonly OFutureRealDataService _futures;
+    private readonly PerformanceMarketRecorder _recorder;
+    private readonly TimeProvider _clock;
     private bool _disposed;
 
     public MarketFeedObserver(MarketReadState state, IXASessionService session, StrategyService strategies,
-        StockRealDataService stocks, OFutureRealDataService futures)
+        StockRealDataService stocks, OFutureRealDataService futures, PerformanceMarketRecorder recorder, TimeProvider clock)
     {
         _state = state;
         _session = session;
         _strategies = strategies;
         _stocks = stocks;
         _futures = futures;
+        _recorder = recorder;
+        _clock = clock;
+        _state.TradeObserved += recorder.RecordTrade;
+        _futures.OrderBookUpdated += OnBook;
         _state.Connected = _session.IsConnected;
         RefreshWatchlist(null, null);
         _strategies.StrategyStocks.CollectionChanged += RefreshWatchlist;
@@ -33,7 +39,17 @@ internal sealed class MarketFeedObserver : IDisposable
 
     private void OnLogin(string code, string message) => _state.Connected = code == "0000";
     private void OnDisconnected() => _state.Connected = false;
-    private void OnStock(object? sender, RealS3_K3_Data trade) => _state.ObserveStockTrade(trade);
+    private void OnStock(object? sender, RealS3_K3_Data trade)
+    {
+        if (_state.Connected && trade.bidho > 0 && trade.offerho >= trade.bidho)
+            _recorder.RecordBook(new("Stock", trade.shcode, _clock.GetUtcNow(), [trade.bidho], [trade.offerho], [], []));
+        _state.ObserveStockTrade(trade);
+    }
+    private void OnBook(object? sender, OFutureOrderBook book)
+    {
+        if (_state.Connected) _recorder.RecordBook(new("OFuture",book.Symbol,_clock.GetUtcNow(),
+            book.BidPrices,book.AskPrices,book.BidSizes,book.AskSizes));
+    }
     private void OnFuture(object? sender, OFutureRealData trade) => _state.ObserveFutureTrade(trade);
 
     private void RefreshWatchlist(object? sender, NotifyCollectionChangedEventArgs? args) =>
@@ -50,5 +66,7 @@ internal sealed class MarketFeedObserver : IDisposable
         _session.RemoveDisconnectEventHandler(OnDisconnected);
         _stocks.RealDataUpdated -= OnStock;
         _futures.RealDataUpdated -= OnFuture;
+        _futures.OrderBookUpdated -= OnBook;
+        _state.TradeObserved -= _recorder.RecordTrade;
     }
 }

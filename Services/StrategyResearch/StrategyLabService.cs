@@ -33,6 +33,11 @@ internal sealed class StrategyLabService(ResearchStore store, ResearchOptionsSto
         History is an array of up to 64 candles strictly before Bar, oldest first.
         Position is a signed quantity. Return new ScriptResult(true, "BUY", 1), SELL with positive quantity,
         or HOLD with zero. Use local variables, arithmetic, Math, if and loops.
+        Optional fourth ScriptResult argument is a collection expression of up to 8 WorkerTrace values.
+        Example: return new ScriptResult(true, "HOLD", 0, [new WorkerTrace("단기 평균", WorkerTraceKind.Line, average)]);
+        Use actual evaluated prices for Line or Step, an occurrence price (otherwise null) for Condition,
+        and 1/0 for an active/inactive Band. Null leaves a gap. Use stable series names (max 48 characters)
+        and optional short detail (max 128 characters). Include values on HOLD bars.
         Entry fills on the next available bar open. An opposite signal closes the existing position.
         A subsequent distinct signal is necessary to reverse. Stock never opens a short position.
         Do not use globals from legacy strategies, managed I/O, clock, randomness, context, directives or external code.
@@ -195,7 +200,7 @@ internal sealed class StrategyLabService(ResearchStore store, ResearchOptionsSto
             var data = datasetId is { } requested ? store.Dataset(requested)
                 ?? throw new InvalidOperationException("고정된 검증 자료를 찾을 수 없습니다.")
                 : store.SaveDataset(await datasets.CaptureAsync(draft, asOfUtc ?? clock.GetUtcNow(), token).ConfigureAwait(false));
-            if (data.DraftId != draft.Id || ResearchDatasetCapture.Hash(draft, data.Bars, data.Policy, data.ChampionCode, data.ChampionId) != data.Hash)
+            if (data.DraftId != draft.Id || !ResearchDatasetCapture.Matches(draft, data))
                 throw new InvalidOperationException("자료와 전략의 해시가 일치하지 않습니다.");
             if (store.Validation(draftId, data.Id) is { } completed) return completed;
             var plan = ResearchReplay.Plan(draft, data);
@@ -232,7 +237,7 @@ internal sealed class StrategyLabService(ResearchStore store, ResearchOptionsSto
                     ? (await ResearchReplay.RunAsync(draft, data, window, costs, ResearchReplay.Champion(expression, legacyCompiler),
                         stop.Token, recordEvents: false).ConfigureAwait(false)).Metrics : null;
                 var sensitivity = await ResearchReplay.RunAsync(draft, data, window, doubleCosts, worker.StepAsync,
-                    stop.Token, recordEvents: false).ConfigureAwait(false);
+                    stop.Token, recordEvents: false, datedCostMultiplier: 2).ConfigureAwait(false);
                 var change = data.Bars[window.End - 1].Close.CompareTo(data.Bars[window.Start].Open);
                 results.Add(new(window.Name, from, through, candidate, reference.Metrics, champion, 0,
                     sensitivity.Metrics.NetProfit, change > 0 ? "상승" : change < 0 ? "하락" : "횡보", draft.Instrument.Currency));

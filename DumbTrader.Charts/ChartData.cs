@@ -3,6 +3,7 @@ namespace DumbTrader.Charts;
 public enum PriceAdjustment { Unspecified, Unadjusted, Adjusted }
 public enum ChartMarkerKind { BuySignal, SellSignal, Entry, Exit }
 public enum ChartPriceGuideKind { Default, Short, Exit }
+public enum ChartTraceKind { Line, Step, Condition, Band }
 
 public readonly record struct BarKey(DateOnly TradingDay, DateTime StartTime) : IComparable<BarKey>
 {
@@ -20,8 +21,16 @@ public readonly record struct BenchmarkClose(DateOnly TradingDay, double Close);
 public sealed record ChartInstrument(string Symbol, string Name, string Market, string Period,
     string PriceUnit, int PriceDecimals = 0, bool ShowTime = false);
 public sealed record ChartMetadata(string Label, string Value, DateOnly AsOf);
-public sealed record ChartMarker(BarKey Key, double Price, ChartMarkerKind Kind, string Detail);
-public sealed record ChartPriceGuide(double Price, string Label, ChartPriceGuideKind Kind = ChartPriceGuideKind.Default);
+public sealed record ChartMarker(BarKey Key, double Price, ChartMarkerKind Kind, string Detail)
+{
+    public string? Strategy { get; init; }
+}
+public sealed record ChartPriceGuide(double Price, string Label, ChartPriceGuideKind Kind = ChartPriceGuideKind.Default)
+{
+    public string? Strategy { get; init; }
+}
+public sealed record ChartTracePoint(BarKey Key, string Strategy, string Series, ChartTraceKind Kind,
+    double? Value, string? Detail = null);
 
 public sealed class ChartBenchmark
 {
@@ -43,7 +52,7 @@ public sealed class ChartData
     public ChartData(ChartInstrument instrument, IEnumerable<ChartBar> bars,
         PriceAdjustment adjustment = PriceAdjustment.Unspecified, ChartBenchmark? benchmark = null,
         IEnumerable<ChartMetadata>? metadata = null, IEnumerable<ChartMarker>? markers = null,
-        IEnumerable<ChartPriceGuide>? priceGuides = null)
+        IEnumerable<ChartPriceGuide>? priceGuides = null, IEnumerable<ChartTracePoint>? traces = null)
     {
         Instrument = instrument;
         Adjustment = adjustment;
@@ -56,6 +65,11 @@ public sealed class ChartData
         Metadata = Array.AsReadOnly(metadata?.ToArray() ?? []);
         Markers = Array.AsReadOnly(markers?.Where(marker => double.IsFinite(marker.Price)).ToArray() ?? []);
         PriceGuides = Array.AsReadOnly(priceGuides?.Where(guide => double.IsFinite(guide.Price)).ToArray() ?? []);
+        Traces = Array.AsReadOnly(traces?.Where(point => !string.IsNullOrWhiteSpace(point.Strategy) &&
+            !string.IsNullOrWhiteSpace(point.Series) && Enum.IsDefined(point.Kind))
+            .Select(point => point.Value is double value && (!double.IsFinite(value) ||
+                (point.Kind == ChartTraceKind.Band && value is not (0 or 1))) ? point with { Value = null } : point)
+            .ToArray() ?? []);
     }
 
     public ChartInstrument Instrument { get; }
@@ -65,4 +79,5 @@ public sealed class ChartData
     public IReadOnlyList<ChartMetadata> Metadata { get; }
     public IReadOnlyList<ChartMarker> Markers { get; }
     public IReadOnlyList<ChartPriceGuide> PriceGuides { get; }
+    public IReadOnlyList<ChartTracePoint> Traces { get; }
 }

@@ -116,17 +116,20 @@ namespace DumbTrader.Services
                     if (signal.Message is "BUY" or "SELL")
                         _marketReadState?.RecordSignal("OFuture", realData.Symbol, "live", signal.Message, signal.Count,
                             RoslynScriptRunner.ComputeHash(code), DateTimeOffset.UtcNow);
+                    var hasTimestamp = DateTime.TryParseExact(realData.OverseasDate + realData.TradeTime,
+                        "yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.None, out var timestamp);
                     RaiseSignalUpdated(new OFutureStrategySignalEventArgs(
                         realData.Symbol, assignment.Contract.Name, signal.Message, signal.Count, realData.ReceivedAtUtc,
                         requestGeneration: requestGeneration)
                     {
-                        ChartEvent = signal.Message is "BUY" or "SELL" &&
-                            DateTime.TryParseExact(realData.OverseasDate + realData.TradeTime, "yyyyMMddHHmmss",
-                                System.Globalization.CultureInfo.InvariantCulture,
-                                System.Globalization.DateTimeStyles.None, out var timestamp)
+                        ChartTrace = hasTimestamp && signal.Traces is { Count: > 0 }
+                            ? new(realData.Symbol, assignment.MainStrategyPath, timestamp, signal.Traces.ToArray())
+                            : null,
+                        ChartEvent = signal.Message is "BUY" or "SELL" && hasTimestamp
                             ? new OFutureChartEvent(Guid.NewGuid(), timestamp, realData.Price, signal.Count,
                                 signal.Message, OFutureChartEventKind.Signal, realData.Symbol,
-                                Path.GetFileName(scriptPath), "실시간", Detail: "주문 미전송")
+                                assignment.MainStrategyPath, "실시간", Detail: "주문 미전송")
                             : null
                     });
                     _loggingService.LogFutureStrategyResult(realData.Symbol, Path.GetFileName(scriptPath),

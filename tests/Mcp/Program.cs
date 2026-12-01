@@ -8,17 +8,16 @@ using DumbTrader.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
-if (args is ["--stock-chart", var historyPath])
-{
-    await StockDashboardChartChecks.RunAsync(Path.GetFullPath(historyPath));
-    return;
-}
-
-if (args is ["--strategy-worker"])
+if (args is ["--stock-chart", _] or ["--strategy-worker"] or ["--performance-ui", _])
 {
     try
     {
-        await StrategyResearchChecks.VerifyWorkerAsync();
+        if (args is ["--performance-ui", var output])
+            await PerformanceWindowChecks.RenderAsync(Path.GetFullPath(output));
+        else if (args is ["--stock-chart", var historyPath])
+            await StockDashboardChartChecks.RunAsync(Path.GetFullPath(historyPath));
+        else
+            await StrategyResearchChecks.VerifyWorkerAsync();
     }
     catch (Exception error)
     {
@@ -117,12 +116,26 @@ var folder = Path.Combine(Path.GetTempPath(), "DumbTrader.Mcp.Tests." + Guid.New
 Directory.CreateDirectory(folder);
 try
 {
+    if (args is ["--execution-ledger"])
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        await StrategyResearchChecks.VerifyExecutionLedgerAsync(folder, timeout.Token);
+        return;
+    }
+    if (args is ["--performance-filters"])
+    {
+        PerformanceFilterChecks.Run(folder);
+        return;
+    }
+    PerformanceFilterChecks.Run(folder);
     using var researchTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
     await RunAsync(folder);
     await ResearchChecks.RunAsync(folder, researchTimeout.Token);
     await StrategyResearchChecks.VerifyLabAsync(folder, researchTimeout.Token);
     await StrategyResearchChecks.VerifyAutomationAsync(folder, researchTimeout.Token);
     await StrategyResearchChecks.VerifyReviewedStockOrdersAsync(folder, researchTimeout.Token);
+    using (var ledgerTimeout = new CancellationTokenSource(TimeSpan.FromMinutes(2)))
+        await StrategyResearchChecks.VerifyExecutionLedgerAsync(folder, ledgerTimeout.Token);
 }
 catch (Exception error)
 {

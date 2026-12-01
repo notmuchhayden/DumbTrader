@@ -1,0 +1,42 @@
+<Window x:Class="DumbTrader.Views.ExecutionFeeWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="체결 비용 일정" Width="800" Height="510" MinWidth="650" MinHeight="455"
+    WindowStartupLocation="CenterOwner" Background="{DynamicResource Perf.Panel}">
+    <Window.Resources><ResourceDictionary><ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="PerformanceTheme.xaml"/>
+    </ResourceDictionary.MergedDictionaries></ResourceDictionary></Window.Resources>
+    <Grid Margin="18">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <TextBlock Text="체결일의 비용 일정" FontSize="22" FontWeight="SemiBold" Margin="0,0,0,12"/>
+        <DataGrid x:Name="Schedule" Grid.Row="1" IsReadOnly="True" AutoGenerateColumns="False" SelectionMode="Single" SelectionChanged="Picked">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="시장" Binding="{Binding Market}" Width="*"/>
+                <DataGridTextColumn Header="적용 대상" Binding="{Binding Scope}" Width="*"/>
+                <DataGridTextColumn Header="적용일" Binding="{Binding Effective, StringFormat=yyyy-MM-dd}" Width="*"/>
+                <DataGridTextColumn Header="정액" Binding="{Binding Fees.Commission}" Width="*"/>
+                <DataGridTextColumn Header="수수료율" Binding="{Binding Fees.CommissionRate, StringFormat=P3}" Width="*"/>
+                <DataGridTextColumn Header="매도세율" Binding="{Binding Fees.SellTaxRate, StringFormat=P3}" Width="*"/>
+                <DataGridTextColumn Header="슬리피지(틱)" Binding="{Binding Fees.SlippageTicks}" Width="*"/>
+            </DataGrid.Columns>
+        </DataGrid>
+        <StackPanel Grid.Row="2">
+            <TextBlock Text="적용일은 한국 시각 기준입니다. 종목별 일정이 시장 일정보다 우선합니다. 비워 둔 종목 코드는 시장 전체에 적용됩니다." Margin="0,9" TextWrapping="Wrap"/>
+            <UniformGrid Columns="3">
+                <StackPanel Margin="0,0,8,0"><TextBlock Text="시장"/><ComboBox x:Name="Market"><ComboBoxItem Content="국내주식"/><ComboBoxItem Content="해외선물"/></ComboBox></StackPanel>
+                <StackPanel Margin="0,0,8,0"><TextBlock Text="종목 / 계약 코드"/><TextBox x:Name="Symbol"/></StackPanel>
+                <StackPanel><TextBlock Text="적용 시작일"/><DatePicker x:Name="Day"/></StackPanel>
+            </UniformGrid>
+            <UniformGrid Columns="4" Margin="0,7">
+                <StackPanel Margin="0,0,8,0"><TextBlock Text="1개당 정액 수수료"/><TextBox x:Name="FixedFee" Text="0"/></StackPanel>
+                <StackPanel Margin="0,0,8,0"><TextBlock Text="거래 수수료 (%)"/><TextBox x:Name="Rate" Text="0"/></StackPanel>
+                <StackPanel Margin="0,0,8,0"><TextBlock Text="매도세 (%)"/><TextBox x:Name="Tax" Text="0"/></StackPanel>
+                <StackPanel><TextBlock Text="슬리피지 (틱)"/><TextBox x:Name="Slippage" Text="0"/></StackPanel>
+            </UniformGrid>
+            <DockPanel>
+                <Button Content="일정 저장" DockPanel.Dock="Right" Click="Save" Margin="6,0,0,0"/>
+                <Button Content="선택 일정 삭제" DockPanel.Dock="Right" Click="Remove"/>
+                <TextBlock x:Name="Status" Foreground="{DynamicResource Perf.Accent}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+            </DockPanel>
+        </StackPanel>
+    </Grid>
+</Window>

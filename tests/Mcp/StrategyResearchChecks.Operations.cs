@@ -23,8 +23,13 @@ internal static partial class StrategyResearchChecks
             await Observe(engine, shadow.Definition.Id, day, index % 2 == 0 ? 90 : 100);
         }
         var shadowReport = store.RunReport(shadow.Definition.Id)!;
+        var chart = DumbTrader.ViewModels.ResearchChartDataAdapter.Operation(shadowReport);
+        Check(chart.Bars.Count == 10 && chart.Traces.Count == 10 && chart.Markers.Count == 5 &&
+            chart.Traces.All(point => chart.Bars.Any(b => b.Key == point.Key && b.Close == point.Value)),
+            "shadow chart persists every evaluated candle including HOLD, and plots only action markers");
         Check(shadowReport.ShadowQualified && shadowReport.Run.Checkpoint.Bars == 10 &&
             shadowReport.Run.Checkpoint.Signals == 5 && shadowReport.Fills == 0, "ten closed bars qualify from one observation per timestamp");
+        await VerifyPairedOperationsAsync(folder, lab, repository, validation, shadow, clock.Now, token);
         var paper = operations.Start(validation.Id, "ledger", "paper", draft.InstrumentId);
         var id = paper.Definition.Id;
         day = NextTradingDay(day);
@@ -35,6 +40,8 @@ internal static partial class StrategyResearchChecks
         Tick(engine, store, id, signalAt.AddSeconds(1), "same session", 100, 3);
         var next = NextTradingDay(day);
         var open = DailyResearchMemory.Start(next).AddHours(9);
+        var openingBook = new PerformanceBook("Stock", "000001", open, [99,98], [100,102], [2,3], [1,3]);
+        store.SaveMarketObservations([new("Stock", "000001", null, openingBook)]);
         Tick(engine, store, id, open.AddSeconds(-1), "pre-open", 100, 3);
         Tick(engine, store, id, open, "wrong symbol", 100, 3, "000005");
         Check(store.RunReport(id)!.Fills == 0, "paper blocks same-day, preopen and other-symbol quotes");
@@ -75,6 +82,18 @@ internal static partial class StrategyResearchChecks
         var closed = reloaded.RunReport(id)!;
         var position = closed.Run.Checkpoint.Position!;
         var expectedCosts = 6 * 1.25;
+        var entries = reloaded.ExecutionReports(reloaded.ExecutionChoices().Single(c => c.Id == id)).Single();
+        var first = entries.Orders[0];
+        Check(entries.Orders.Length == 4 && first is { Filled: 1, Remaining: 2, Volume: 1 } &&
+              first.SignalId == entries.Orders[1].SignalId && first.Eligible == open && first.BookAt == open &&
+              Math.Abs(first.Expected!.Value - 304d/3) < 1e-8 && first.Observed == 100 &&
+              entries.Orders[1] is { Filled: 2, Remaining: 0, Volume: 2 } &&
+              Math.Abs(entries.Orders.Sum(x => x.Costs ?? 0) - expectedCosts) < 1e-8 &&
+              Math.Abs(entries.Orders.Sum(x => x.ClosedProfit ?? 0) - position.RealizedNet) < 1e-8,
+              "observed ledger joins actual trade size, partials, contemporaneous book depth, costs and closed P&L after restart");
+        var depth = reloaded.DepthSessions(draft.Instrument).Single();
+        Check(depth.Samples == 1 && depth.AverageSpread == 1 && depth.One == $"{1:N2} (1)" && depth.Five == "잔량 부족",
+            "session summaries distinguish measured cost and insufficient displayed depth");
         Check(closed.Run.Checkpoint.State == "stopped" && position.Quantity == 0 && position.ClosedLots == 3 &&
             closed.Fills == 4 && Math.Abs(position.PaidCosts - expectedCosts) < .00001 &&
             Math.Abs(position.RealizedNet - (69 - expectedCosts)) < .00001 &&
@@ -87,6 +106,7 @@ internal static partial class StrategyResearchChecks
         Check(memory.Synchronize(clock.Now).Body.Contains(closed.Events.First(row => row.Kind == "fill").Id.ToString("D")),
             "simulated fills feed the KST daily memory");
 
+        await VerifyPortfolioRiskAsync(folder, paper.Definition);
         VerifyFutureOperations(reloaded, afterRestart, paper.Definition, clock);
         await VerifyAccountReservationsAsync(reloaded, afterRestart, paper.Definition, clock);
         await VerifyOperationPipeAsync(folder, market, store, operations, validation, draft, token);

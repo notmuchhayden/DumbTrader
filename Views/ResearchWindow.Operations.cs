@@ -3,6 +3,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using DumbTrader.Services;
+using DumbTrader.ViewModels;
 
 namespace DumbTrader.Views;
 
@@ -115,6 +116,7 @@ public partial class ResearchWindow
 
     private void ShowOperation(StrategyRunReport? report)
     {
+        OperationChart.Data = report is null ? null : ResearchChartDataAdapter.Operation(report);
         if (report is null) { OperationReport.Clear(); return; }
         var run = report.Run;
         var cp = run.Checkpoint;

@@ -18,6 +18,7 @@ public static class StockOpeningRangeStrategy
         public int Entries;
         public long EntryPrice;
         public long Peak;
+        public bool AboveBreakout;
     }
 
     public static ScriptResult Evaluate(StrategyGlobals globals, string symbol, int openingMinutes,
@@ -45,6 +46,7 @@ public static class StockOpeningRangeStrategy
             state.Date = time.Date;
             state.RangeHigh = 0;
             state.Entries = 0;
+            state.AboveBreakout = false;
         }
 
         if (time.TimeOfDay < Open.Add(TimeSpan.FromMinutes(openingMinutes)))
@@ -52,6 +54,7 @@ public static class StockOpeningRangeStrategy
 
         if (context.TryGetValue("HasPosition", out var value) && value is true)
         {
+            state.AboveBreakout = false;
             if (state.EntryPrice <= 0) return hold;
             state.Peak = Math.Max(state.Peak, price);
             var exit = Math.Max(state.EntryPrice * (1 - stopPercent), state.Peak * (1 - trailingPercent));
@@ -59,14 +62,19 @@ public static class StockOpeningRangeStrategy
             var sell = price <= exit || price >= target || time.TimeOfDay >= ExitTime;
             return new ScriptResult(true, sell ? "SELL" : "HOLD", sell ? 1 : 0)
             {
-                StockPriceLevels = [new("Exit stop <=", exit), new("Profit target >=", target)]
+                StockPriceLevels = [new("Exit stop <=", exit), new("Profit target >=", target)],
+                Traces = [new("추적 손절가", StrategyTraceKind.Step, exit),
+                    new("목표가", StrategyTraceKind.Step, target), new("진입 허용", StrategyTraceKind.Band, 0)]
             };
         }
 
         if (state.RangeHigh <= 0 || state.Entries >= 2 || time.TimeOfDay >= LastEntry
-            || time.TimeOfDay < Open.Add(TimeSpan.FromMinutes(openingMinutes))) return hold;
+            || time.TimeOfDay < Open.Add(TimeSpan.FromMinutes(openingMinutes)))
+            return hold with { Traces = [new("진입 허용", StrategyTraceKind.Band, 0)] };
         var entry = Math.Ceiling(state.RangeHigh * (1 + breakoutBuffer));
         var buy = price >= entry;
+        var crossed = buy && !state.AboveBreakout;
+        state.AboveBreakout = buy;
         if (buy)
         {
             state.Entries++;
@@ -74,7 +82,11 @@ public static class StockOpeningRangeStrategy
         }
         return new ScriptResult(true, buy ? "BUY" : "HOLD", buy ? 1 : 0)
         {
-            StockPriceLevels = [new("Buy breakout >=", entry)]
+            StockPriceLevels = [new("Buy breakout >=", entry)],
+            Traces = [new("돌파 기준가", StrategyTraceKind.Step, entry),
+                new("진입 허용", StrategyTraceKind.Band, 1),
+                new("시초가 범위 돌파", StrategyTraceKind.Condition, crossed ? price : null,
+                    crossed ? $"현재가 {price:N0}원 ≥ 돌파 기준가 {entry:N0}원" : null)]
         };
     }
 }

@@ -14,14 +14,25 @@ internal sealed record DraftCodeReview(string SourceHash, DateTimeOffset Reviewe
     public bool Passed => Diagnostics.Length == 0 && Error is null && Findings.All(item => item.Severity != "high");
 }
 
-internal sealed record ResearchReplayPolicy(double Capital, StrategyCosts Costs, int MaxQuantity, int MinimumTrades, double MaximumDrawdown);
+internal sealed record ResearchReplayPolicy(double Capital, StrategyCosts Costs, int MaxQuantity, int MinimumTrades, double MaximumDrawdown)
+{
+    public FeeTerm[] FeeTerms { get; init; } = [];
+    public StrategyCosts CostsAt(StrategyInstrument instrument, DateTimeOffset at) => FeeTerm.At(FeeTerms, instrument, at)?.Fees ?? Costs;
+}
 internal sealed record ResearchDataset(Guid Id, string Hash, Guid DraftId, DateTimeOffset AsOfUtc, WorkerBar[] Bars,
     ResearchReplayPolicy Policy, string? ChampionCode, Guid? ChampionId);
 internal sealed record ResearchWindowPlan(string Name, int Start, int End, bool Sealed);
 internal sealed record ResearchReplayEvent(DateTimeOffset SignalUtc, DateTimeOffset? FillUtc,
-    string Action, int Requested, long Before, long After, double? FillPrice, string State);
+    string Action, int Requested, long Before, long After, double? FillPrice, string State)
+{
+    public ExecutionOrder? Order { get; init; }
+}
+internal sealed record ResearchBarTraces(DateTimeOffset OpensAtUtc, WorkerTrace[] Values);
 internal sealed record ResearchReplayOutcome(int WarmupBars, int ExaminedBars, int Signals, int BlockedSignals,
-    int ExposedBars, double TurnoverNotional, int ConsecutiveLosses, StrategyMetrics Metrics, ResearchReplayEvent[] Events);
+    int ExposedBars, double TurnoverNotional, int ConsecutiveLosses, StrategyMetrics Metrics, ResearchReplayEvent[] Events)
+{
+    public ResearchBarTraces[] Traces { get; init; } = [];
+}
 internal sealed record ResearchWindowResult(string Name, DateTimeOffset FromUtc, DateTimeOffset ThroughUtc,
     ResearchReplayOutcome Candidate, StrategyMetrics Reference, StrategyMetrics? Champion, double CashNetProfit,
     double DoubleCostNetProfit, string Regime, string Currency);

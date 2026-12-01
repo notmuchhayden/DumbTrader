@@ -33,7 +33,7 @@ internal sealed class OFutureCompletedBarStrategy(
     public OFuturePriceGuide? PriceGuide { get; private set; }
 
     public async Task<IReadOnlyList<OFutureChartEvent>> EvaluateAsync(
-        OFutureRealData quote, CancellationToken cancellationToken)
+        OFutureRealData quote, CancellationToken cancellationToken, ICollection<StrategyTraceFrame>? traces = null)
     {
         var now = _clock.GetUtcNow().UtcDateTime;
         if (quote.ReceivedAtUtc < now.AddMinutes(-1)
@@ -98,8 +98,11 @@ internal sealed class OFutureCompletedBarStrategy(
                 db, _context, PaperCapital + _ledger.Realized, _ledger.Position, cancellationToken).ConfigureAwait(false);
             if (!result.Success) throw new InvalidOperationException($"완성 봉 전략 실행 실패 ({symbol}, {bar.Time:g})");
             if (result.MainResult?.FuturePriceLevels is { } levels)
-                PriceGuide = new(levels, _ledger.Position);
+                PriceGuide = new(levels, _ledger.Position) { Strategy = _assignment.MainStrategyPath };
             if (bar.Time < _firstEligible) continue;
+            if (result.MainResult?.Traces is { Count: > 0 } values)
+                traces?.Add(new(symbol, _assignment.MainStrategyPath, bar.Time, values.ToArray())
+                    { IntervalMinutes = interval });
             strategies.LogCompletedBarResult(_assignment, interval, bar.Time, result, _sourceHash, _clock.GetUtcNow());
             if (result.Action is not ("BUY" or "SELL")) continue;
 

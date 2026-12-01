@@ -38,6 +38,7 @@ public sealed class StockChart : UserControl
     };
     private readonly TextBlock _metadata = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
     private readonly Button _latest = new() { Content = "최신으로", Padding = new Thickness(12, 4, 12, 4) };
+    private readonly StrategyFilterButton _strategies = new();
     private readonly DockPanel _header = new();
     private readonly ChartSurface _surface;
 
@@ -58,6 +59,9 @@ public sealed class StockChart : UserControl
         text.Children.Add(_summary);
         text.Children.Add(_metadata);
         _header.Children.Add(_latest);
+        DockPanel.SetDock(_strategies, Dock.Right);
+        _header.Children.Add(_strategies);
+        _strategies.FilterChanged += _surface.RefreshFilter;
         _header.Children.Add(text);
         _header.SizeChanged += (_, e) => _summary.Height = Compact || e.NewSize.Width >= 820 ? 18 : 36;
         DockPanel.SetDock(_header, Dock.Top);
@@ -115,6 +119,8 @@ public sealed class StockChart : UserControl
 
     internal ChartSurface Surface => _surface;
     internal string SummaryText => _summary.Text;
+    internal StrategyFilterButton StrategySelector => _strategies;
+    internal string StrategyLabel(string strategy) => _strategies.Label(strategy);
 
     private void UpdateHeaderLayout()
     {
@@ -130,6 +136,7 @@ public sealed class StockChart : UserControl
 
     private void SetData(ChartData? data)
     {
+        _strategies.SetData(data);
         _surface.Replace(data);
         var instrument = data?.Instrument;
         _title.Text = instrument is null ? "시세 차트" : string.Join(" · ",
@@ -170,7 +177,7 @@ public sealed class StockChart : UserControl
         var summary = $"{date}   시가 {Price(bar.Open)}   고가 {Price(bar.High)}   저가 {Price(bar.Low)}   " +
             $"종가 {Price(bar.Close)}{unit}   {changeLabel} {change}   거래량 {bar.Volume.ToString("N0", ChartSurface.Korean)}";
         _summary.Text = Compact ? $"{date}   {Price(bar.Close)}{unit}" : summary;
-        var guides = string.Join(Environment.NewLine, Data.PriceGuides.Select(guide => guide.Label));
+        var guides = string.Join(Environment.NewLine, _surface.VisibleGuides.Select(guide => guide.Label));
         _summary.ToolTip = Compact ? summary : guides.Length > 0 ? guides : null;
     }
 }
@@ -208,7 +215,8 @@ internal sealed partial class ChartSurface : FrameworkElement
     internal ChartSeries Series { get; } = new();
     internal ChartViewport Viewport => _view;
     internal int PriceRenderCount { get; private set; }
-    internal int VisibleMarkerCount => _shownMarkers.Count;
+    internal int VisibleMarkerCount { get; private set; }
+    internal int VisibleConditionCount => _shownMarkers.Count - VisibleMarkerCount;
     protected override int VisualChildrenCount => _visuals.Count;
     protected override Visual GetVisualChild(int index) => _visuals[index];
 
@@ -242,7 +250,7 @@ internal sealed partial class ChartSurface : FrameworkElement
             data.Instrument.Market == previous.Instrument.Market &&
             data.Instrument.Period == previous.Instrument.Period;
         _data = data;
-        _markers = (data?.Markers ?? []).ToLookup(marker => marker.Key);
+        FilterOverlays();
         ChangeSeries(() => Series.Replace(data?.Bars ?? [], data?.Benchmark), same);
         ScheduleFrame();
     }
@@ -389,7 +397,7 @@ internal sealed partial class ChartSurface : FrameworkElement
                 return;
             }
         }
-        var detail = MarkerDetail(point);
+        var detail = MarkerDetail(point) ?? TraceDetail(point);
         if (!Equals(ToolTip, detail)) ToolTip = detail;
         PointAt(point);
     }
@@ -408,7 +416,7 @@ internal sealed partial class ChartSurface : FrameworkElement
         _dragging = false;
     }
 
-    private string? MarkerDetail(Point point)
+    internal string? MarkerDetail(Point point)
     {
         if (_layout is not { } layout || !layout.Price.Bounds.Contains(point)) return null;
         var best = 100d;
@@ -417,6 +425,11 @@ internal sealed partial class ChartSurface : FrameworkElement
         {
             var distance = (marker.Point - point).LengthSquared;
             if (distance > best) continue;
+            if (distance == best && detail is not null)
+            {
+                detail += Environment.NewLine + marker.Detail;
+                continue;
+            }
             best = distance;
             detail = marker.Detail;
         }

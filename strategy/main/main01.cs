@@ -40,16 +40,13 @@ var movedBelowAverage = RealData.price < currentAverage &&
     previousClose >= previousAverage;
 
 // 미보유 상태에서 상향 돌파 시 매수
-if (!hasPosition && movedAboveAverage)
+var action = !hasPosition && movedAboveAverage ? "BUY" : hasPosition && movedBelowAverage ? "SELL" : "HOLD";
+return new ScriptResult(true, action, action == "HOLD" ? 0 : 1)
 {
-    return new ScriptResult(true, "BUY", 1) { StockPriceLevels = levels };
-}
-
-// 보유 상태에서 하향 이탈 시 매도
-if (hasPosition && movedBelowAverage)
-{
-    return new ScriptResult(true, "SELL", 1) { StockPriceLevels = levels };
-}
-
-// 그 외는 관망
-return new ScriptResult(true, "HOLD", 0) { StockPriceLevels = levels };
+    StockPriceLevels = levels,
+    Traces = new StrategyTraceValue[] {
+        new("이동평균(20)", StrategyTraceKind.Line, currentAverage),
+        new("상향 돌파", StrategyTraceKind.Condition, movedAboveAverage ? RealData.price : null),
+        new("하향 이탈", StrategyTraceKind.Condition, movedBelowAverage ? RealData.price : null)
+    }
+};

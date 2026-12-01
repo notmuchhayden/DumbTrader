@@ -15,6 +15,7 @@ internal static class ChartVerification
         VerifyIndicators();
         VerifyComparison();
         VerifyViewportAndUpdates();
+        VerifyStrategyTraces(output);
         VerifyDemoWindow();
 
         var data = SampleData.Create(420);
@@ -30,7 +31,7 @@ internal static class ChartVerification
         var constant = new ChartData(data.Instrument, data.Bars.Select(bar => bar with
             { Open = 100_000, High = 100_000, Low = 100_000, Close = 100_000, Volume = 0 }));
         Capture(Arrange(constant, 750, 380, 1.5), output, "equal-labels-150", 1.5);
-        return "PASS: calculations, comparison gaps, viewport, revisions, rollover, and 100/150/200% WPF renders.";
+        return "PASS: calculations, comparison gaps, viewport, revisions, rollover, strategy traces and filtering, and 100/150/200% WPF renders.";
     }
 
     private static void VerifyDemoWindow()
@@ -49,6 +50,86 @@ internal static class ChartVerification
         Require(surface.Series.Bars.Count == 70 && chart.Data!.Instrument.Symbol == "DEMO02", "Demo instrument switch.");
         window.Scenario.SelectedIndex = 4;
         Require(surface.Series.Bars.Count == 0 && !window.AppendButton.IsEnabled, "Demo empty scenario.");
+    }
+
+    private static void VerifyStrategyTraces(string output)
+    {
+        var sample = SampleData.Create(70, compare: false);
+        var key = sample.Bars[^1].Key;
+        var price = sample.Bars[^1].Close;
+        var markers = new[] { new ChartMarker(key, price, ChartMarkerKind.BuySignal, "A 신호") { Strategy = "A" } };
+        var guides = new[] { new ChartPriceGuide(price, "B 기준가") { Strategy = "B" } };
+        var data = new ChartData(sample.Instrument, sample.Bars, markers: markers, priceGuides: guides, traces: [
+            new(sample.Bars[^2].Key, "A", "평균선", ChartTraceKind.Line, price - 10),
+            new(key, "A", "평균선", ChartTraceKind.Line, price),
+            new(key, "A", "추세", ChartTraceKind.Band, 1),
+            new(key, "A", "돌파", ChartTraceKind.Condition, price, "첫 관측"),
+            new(key, "A", "돌파", ChartTraceKind.Condition, price + 2, "두 번째 관측"),
+            new(key, "B", "손절선", ChartTraceKind.Step, price - 20),
+            new(sample.Bars[^2].Key, "B", "손절선", ChartTraceKind.Step, double.NaN),
+            new(key, "C", "추세선", ChartTraceKind.Line, price - 8)
+        ]);
+        var chart = Arrange(data, 950, 530, 1);
+        chart.ShowIndicators = false;
+        var surface = chart.Surface;
+        surface.RenderFrame();
+        var selector = chart.StrategySelector;
+        MenuItem Choice(string label) => selector.ContextMenu!.Items.OfType<MenuItem>()
+            .Single(item => Equals(item.Header, label));
+        void Select(string label)
+        {
+            Choice(label).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            surface.RenderFrame();
+        }
+        string? DetailsAt(int index)
+        {
+            var area = surface.PlotArea;
+            return surface.TraceDetail(new Point(area.Left + surface.Viewport.Fraction(index + 0.5) * area.Width,
+                area.Top + area.Height * 0.5));
+        }
+        var detail = DetailsAt(69);
+        Require(Choice("A").IsChecked && Choice("B").IsChecked && Choice("C").IsChecked &&
+            surface.VisibleMarkerCount == 1 && surface.VisibleConditionCount == 2 && surface.VisibleGuides.Count == 1 &&
+            detail is not null && detail.Contains("첫 관측") && detail.Contains("두 번째 관측") && detail.Contains("충족"),
+            "All strategies should preserve separate observations even when built-in indicators are hidden.");
+        var plot = surface.PlotArea;
+        var signalX = plot.Left + surface.Viewport.Fraction(69.5) * plot.Width;
+        Require(Enumerable.Range((int)plot.Top, (int)plot.Height).Select(y => surface.MarkerDetail(new Point(signalX, y)))
+            .Any(value => value is not null && value.Contains("첫 관측") && value.Contains("A 신호")),
+            "A condition and a signal rendered at one price share a tooltip, retaining both details.");
+        Select("B");
+        detail = DetailsAt(69);
+        Require(surface.VisibleMarkerCount == 1 && surface.VisibleConditionCount == 2 && surface.VisibleGuides.Count == 0 &&
+            Choice("A").IsChecked && !Choice("B").IsChecked && Choice("C").IsChecked &&
+            detail is not null && detail.Contains("A ·") && !detail.Contains("B ·") && detail.Contains("C ·"),
+            "Select A and C together while hiding B and its price guide.");
+        var updated = new ChartData(data.Instrument, data.Bars, markers: markers, priceGuides: guides,
+            traces: [.. data.Traces, new(key, "D", "신규선", ChartTraceKind.Line, price)]);
+        chart.Data = updated;
+        surface.RenderFrame();
+        Require(Choice("A").IsChecked && !Choice("B").IsChecked && Choice("C").IsChecked && !Choice("D").IsChecked &&
+            DetailsAt(69)?.Contains("D ·") == false, "Preserve the explicit subset and keep new names unchecked.");
+        Select("모두 숨김");
+        Require(surface.VisibleMarkerCount == 0 && surface.VisibleGuides.Count == 0 && DetailsAt(69) is null,
+            "Hide strategy overlays while retaining candles.");
+        Select("B");
+        Require(surface.VisibleMarkerCount == 0 && surface.VisibleGuides.Count == 1 &&
+            DetailsAt(69)?.Contains("B · 손절선") == true && DetailsAt(68) is null, "Single strategy and missing values.");
+        chart.Data = data;
+        Select("전체 표시");
+        chart.Data = updated;
+        surface.RenderFrame();
+        Require(Choice("D").IsChecked && DetailsAt(69)?.Contains("D ·") == true,
+            "All-strategies mode should automatically show new arrivals.");
+        chart.Compact = true;
+        chart.Measure(new Size(220, 130));
+        chart.Arrange(new Rect(0, 0, 220, 130));
+        chart.UpdateLayout();
+        surface.RenderFrame();
+        Require(!surface.PlotArea.IsEmpty && surface.VisibleMarkerCount == 1 && surface.VisibleConditionCount == 2 &&
+            selector.ActualWidth > 0 && selector.ActualWidth < 110, "Compact strategy selector leaves a usable 220x130 chart.");
+        var demo = SampleData.Create(420);
+        Capture(Arrange(SampleData.WithStrategyTraces(demo, demo.Bars), 1130, 640, 1), output, "strategy-traces", 1);
     }
 
     private static void VerifyIndicators()

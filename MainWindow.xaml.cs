@@ -178,6 +178,12 @@ public partial class MainWindow : Window
 
     private ResearchWindow? _researchWindow;
 
+    private void OpenPerformance_Click(object sender, RoutedEventArgs e)
+    {
+        if (OwnedWindows.OfType<PerformanceWindow>().FirstOrDefault() is { } open) { open.Activate(); return; }
+        new PerformanceWindow { Owner = this }.Show();
+    }
+
     private void OpenResearch_Click(object sender, RoutedEventArgs e)
     {
         if (_researchWindow is not null) { _researchWindow.Activate(); return; }

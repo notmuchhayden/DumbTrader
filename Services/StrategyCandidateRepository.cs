@@ -170,6 +170,14 @@ public sealed class StrategyCandidateRepository
     public string DirectoryFor(Guid id) => Path.Combine(Root, "versions", id.ToString("N"));
     public void WriteArtifact(Guid id, string name, string content) => AtomicWrite(Path.Combine(DirectoryFor(id), name), content);
     public string ReadArtifact(Guid id, string name) => File.ReadAllText(Path.Combine(DirectoryFor(id), name));
+    internal void SaveEvaluationReplay(Guid id, IReadOnlyList<StrategyReplayWindow> windows) =>
+        WriteArtifact(id, "evaluation-chart.json", JsonSerializer.Serialize(windows));
+
+    internal IReadOnlyList<StrategyReplayWindow> ReadEvaluationReplay(Guid id)
+    {
+        var path = Path.Combine(DirectoryFor(id), "evaluation-chart.json");
+        return File.Exists(path) ? Read<StrategyReplayWindow[]>(File.ReadAllText(path)) : [];
+    }
     public void RecordPaperSample(Guid id, Guid session, StrategyPaperSample sample)
     {
         var path = Path.Combine(DirectoryFor(id), $"paper-{session:N}.jsonl");

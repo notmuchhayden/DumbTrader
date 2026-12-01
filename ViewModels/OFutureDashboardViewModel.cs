@@ -34,7 +34,9 @@ namespace DumbTrader.ViewModels
         private bool _hasActivated;
         private long _selectionVersion;
         private readonly OFutureChartEventHistory _chartEvents = new();
+        private readonly StrategyTraceHistory _chartTraces = new();
         private readonly System.Collections.Concurrent.ConcurrentQueue<OFutureChartEvent> _pendingPaperMarkers = new();
+        private readonly ConcurrentQueue<VersionedStrategySignal> _pendingPaperTraces = new();
         private readonly System.Collections.Concurrent.ConcurrentQueue<OFutureStrategySignalEventArgs> _pendingManualMarkers = new();
         private readonly ConcurrentDictionary<string, OFutureStrategySignalEventArgs> _pendingManualStatus =
             new(StringComparer.OrdinalIgnoreCase);
@@ -212,6 +214,7 @@ namespace DumbTrader.ViewModels
             _liveBarStore.BatchStored -= OnLiveBatchStored;
             _strategyService.StrategySignalUpdated -= OnStrategySignalUpdated;
             _evolution.ActiveFutureChartEvent -= OnPaperChartEvent;
+            _evolution.ActiveFutureChartTrace -= OnPaperChartTrace;
             _strategyService.StrategyConfigurationUpdated -= OnStrategyConfigurationUpdated;
             _oFutureRealDataService.OrderBookUpdated -= OnOFutureOrderBookUpdated;
             await DrainChartWritesAsync().ConfigureAwait(false);
@@ -247,6 +250,9 @@ namespace DumbTrader.ViewModels
                             _oFutureRealDataService.GetLatestOrderBook(card.Symbol));
                     while (_pendingPaperMarkers.TryDequeue(out var marker))
                         AddChartEvent(marker, marker.PublishedAtUtc);
+                    while (_pendingPaperTraces.TryDequeue(out var evaluation))
+                        if (evaluation.ChartTrace is { } trace)
+                            AddChartTrace(trace, evaluation.QuoteUtc);
                     RefreshLivePlots();
                     _ = EvaluateCompletedBarsAsync();
                     if (_isActive) OnPropertyChanged(nameof(DashboardStatusText));
@@ -264,6 +270,7 @@ namespace DumbTrader.ViewModels
             _oFutureRealDataService.RealDataUpdated += OnOFutureRealDataUpdated;
             _strategyService.StrategySignalUpdated += OnStrategySignalUpdated;
             _evolution.ActiveFutureChartEvent += OnPaperChartEvent;
+            _evolution.ActiveFutureChartTrace += OnPaperChartTrace;
             _strategyService.StrategyConfigurationUpdated += OnStrategyConfigurationUpdated;
             _oFutureRealDataService.OrderBookUpdated += OnOFutureOrderBookUpdated;
 
@@ -334,6 +341,8 @@ namespace DumbTrader.ViewModels
                 _receivingStartedUtc = DateTime.UtcNow;
                 _receivingSessionId = Guid.NewGuid();
                 _chartEvents.StartSession(_receivingStartedUtc);
+                _chartTraces.Clear();
+                _pendingPaperTraces.Clear();
                 _pendingManualStatus.Clear();
                 _completedBarStrategies.Clear();
                 _dailyBarRequestDates.Clear();
@@ -556,7 +565,7 @@ namespace DumbTrader.ViewModels
         {
             _pendingManualStatus.AddOrUpdate(e.Symbol, e, (_, current) =>
                 current.ReceivedAtUtc > e.ReceivedAtUtc ? current : e);
-            if (e.ChartEvent is null) return;
+            if (e.ChartEvent is null && e.ChartTrace is null) return;
             _pendingManualMarkers.Enqueue(e);
             while (_pendingManualMarkers.Count > 2000) _pendingManualMarkers.TryDequeue(out _);
         }
@@ -576,8 +585,11 @@ namespace DumbTrader.ViewModels
 
             while (_pendingManualMarkers.TryDequeue(out var signal))
             {
-                if (IsCurrent(signal) && signal.ChartEvent is { } marker &&
-                    _strategyService.FindAssignment(signal.Symbol)?.MainStrategyPath == marker.Strategy)
+                if (!IsCurrent(signal)) continue;
+                var strategy = _strategyService.FindAssignment(signal.Symbol)?.MainStrategyPath;
+                if (signal.ChartTrace is { } trace && trace.Strategy == strategy)
+                    AddChartTrace(trace, signal.ReceivedAtUtc);
+                if (signal.ChartEvent is { } marker && marker.Strategy == strategy)
                     AddChartEvent(marker with { RunId = _receivingSessionId, PublishedAtUtc = signal.ReceivedAtUtc },
                         signal.ReceivedAtUtc);
             }
@@ -588,6 +600,20 @@ namespace DumbTrader.ViewModels
             if (!_isActive || !_isReceivingOFutureData || _isShuttingDown) return;
             _pendingPaperMarkers.Enqueue(marker);
             while (_pendingPaperMarkers.Count > 2000) _pendingPaperMarkers.TryDequeue(out _);
+        }
+
+        private void OnPaperChartTrace(object? sender, VersionedStrategySignal signal)
+        {
+            if (!_isActive || !_isReceivingOFutureData || _isShuttingDown) return;
+            _pendingPaperTraces.Enqueue(signal);
+            while (_pendingPaperTraces.Count > 2000) _pendingPaperTraces.TryDequeue(out _);
+        }
+
+        private void AddChartTrace(StrategyTraceFrame trace, DateTime receivedAt)
+        {
+            if (!_isReceivingOFutureData || receivedAt < _receivingStartedUtc) return;
+            _chartTraces.Add(trace);
+            if (IsSelected(trace.Symbol)) _chartMarkersDirty = true;
         }
 
         private void AddChartEvent(OFutureChartEvent marker, DateTime receivedAt)
@@ -657,13 +683,15 @@ namespace DumbTrader.ViewModels
                 }
 
                 var previousGuide = evaluator.PriceGuide;
-                var markers = await evaluator.EvaluateAsync(quote, cancellationToken);
+                var traces = new List<StrategyTraceFrame>();
+                var markers = await evaluator.EvaluateAsync(quote, cancellationToken, traces);
                 if (cancellationToken.IsCancellationRequested || session != _receivingStartedUtc
                     || !_dashboardSubscriptions.ContainsKey(symbol)
                     || !_completedBarStrategies.TryGetValue(symbol, out var current)
                     || !ReferenceEquals(evaluator, current) || _evolution.HasActiveVersion("OFuture", symbol))
                     return;
                 foreach (var marker in markers) AddChartEvent(marker, quote.ReceivedAtUtc);
+                foreach (var trace in traces) AddChartTrace(trace, quote.ReceivedAtUtc);
                 if (IsSelected(symbol) && previousGuide != evaluator.PriceGuide) _chartMarkersDirty = true;
                 if (IsSelected(symbol) && markers.LastOrDefault() is { } latest)
                     StrategySignalText = $"{latest.Action} · {latest.Quantity} · 완성 봉 페이퍼 · 주문 미전송";
@@ -1017,11 +1045,15 @@ namespace DumbTrader.ViewModels
         {
             if (SelectedOFutureContract is not { } contract) return null;
             var bars = GetMinuteBarsForPlot(rows, OneMinuteRange, _minutePlotTradeDate, DateTime.Today);
-            return OFutureChartDataAdapter.Minute(contract, interval, bars, SelectedChartEvents(), SelectedPriceGuide());
+            return OFutureChartDataAdapter.Minute(contract, interval, bars, SelectedChartEvents(), SelectedPriceGuide(),
+                traces: SelectedChartTraces());
         }
 
         private IEnumerable<OFutureChartEvent> SelectedChartEvents() =>
             _chartEvents.ForSymbol(_isActive ? SelectedOFutureCard?.Symbol : null);
+
+        private IEnumerable<StrategyTraceFrame> SelectedChartTraces() =>
+            _chartTraces.ForSymbol(_isActive ? SelectedOFutureCard?.Symbol : null);
 
         private OFuturePriceGuide? SelectedPriceGuide() =>
             SelectedOFutureCard?.Symbol is { } symbol &&
@@ -1229,7 +1261,7 @@ namespace DumbTrader.ViewModels
                 ? OFutureChartDataAdapter.Daily(contract,
                     _selectedOFutureChartData.Where(row => IsValidDailyBar(row) &&
                         string.Equals(row.Symbol, contract.Symbol, StringComparison.OrdinalIgnoreCase)),
-                    SelectedChartEvents(), SelectedPriceGuide())
+                    SelectedChartEvents(), SelectedPriceGuide(), traces: SelectedChartTraces())
                 : null;
         }
 

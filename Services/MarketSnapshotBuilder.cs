@@ -5,7 +5,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace DumbTrader.Services;
 
-public sealed class MarketSnapshotBuilder(IDbContextFactory<DumbTraderDbContext> factory)
+public sealed class MarketSnapshotBuilder(IDbContextFactory<DumbTraderDbContext> factory, ExecutionLedgerArchive? archive = null)
 {
     public static StrategyInstrument Instrument(OFutureContract contract) =>
         new(contract.Symbol, contract.CurrencyCode, contract.TickSize, contract.TickValue, contract.OpeningMargin)
@@ -67,7 +67,17 @@ public sealed class MarketSnapshotBuilder(IDbContextFactory<DumbTraderDbContext>
         var minimum = previewAllowed ? 1 : StrategyEvaluationService.MinimumBars;
         if (bars.Length < minimum)
             throw new InvalidOperationException($"완료된 유효 봉이 {minimum}개 이상 필요합니다. (현재 {bars.Length}개)");
-        return new(instrument, DateTime.UtcNow, interval, bars, options, championCode, championId);
+        var terms = archive?.Terms(instrument) ?? [];
+        var zone = instrument.Market == "Stock" ? MarketTime.Seoul : null;
+        if (terms.Length > 0 && instrument.Market == "OFuture")
+        {
+            var exchange = await db.OFutureContracts.Where(c => c.Symbol == symbol).Select(c => c.ExchangeCode)
+                .SingleOrDefaultAsync(token).ConfigureAwait(false);
+            zone = MarketTime.FutureZone(exchange ?? "");
+            if (zone is null) throw new InvalidOperationException("날짜별 비용을 적용하려면 계약의 거래소 시간대가 필요합니다.");
+        }
+        return new(instrument, DateTime.UtcNow, interval, bars, options, championCode, championId)
+            { FeeTerms = terms, ChartTimeZone = zone?.Id };
     }
 
     public static string BuildPrompt(StrategySnapshot snapshot, StrategyMetrics championTraining)

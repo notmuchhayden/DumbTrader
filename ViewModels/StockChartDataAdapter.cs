@@ -11,7 +11,8 @@ internal static class StockChartDataAdapter
             period, "원", ShowTime: period == "1분봉");
 
     public static ChartData Create(ChartInstrument instrument, IEnumerable<StockChartData> rows,
-        IEnumerable<OFutureChartEvent>? events = null, IEnumerable<StockStrategyPriceLevel>? levels = null)
+        IEnumerable<OFutureChartEvent>? events = null, IEnumerable<StockStrategyPriceLevel>? levels = null,
+        IEnumerable<StrategyTraceFrame>? traces = null, string? guideStrategy = null)
     {
         var bars = new List<ChartBar>();
         var format = instrument.ShowTime ? "yyyyMMddHHmm" : "yyyyMMdd";
@@ -27,7 +28,9 @@ internal static class StockChartDataAdapter
             markers: events is null ? null : ChartEventAdapter.Map(events, bars.Select(bar => bar.Key),
                 time => Key(time, instrument.Period), "주"),
             priceGuides: levels?.Where(level => level.Price > 0 && double.IsFinite(level.Price))
-                .Select(level => new ChartPriceGuide(level.Price, $"{level.Label} {level.Price:G10}")));
+                .Select(level => new ChartPriceGuide(level.Price, $"{level.Label} {level.Price:G10}") { Strategy = guideStrategy }),
+            traces: traces is null ? null : ChartEventAdapter.MapTraces(instrument.Symbol, traces,
+                bars.Select(bar => bar.Key), time => Key(time, instrument.Period), instrument.ShowTime ? 1 : 0));
     }
 
     public static DateTime BucketStart(DateTime time, string period) => period switch

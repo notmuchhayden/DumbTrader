@@ -1,0 +1,216 @@
+<UserControl x:Class="DumbTrader.Views.PerformanceRiskPanel" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Loaded="OnLoaded" Foreground="{DynamicResource Perf.Ink}">
+  <UserControl.Resources>
+    <Style x:Key="RiskLabel" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource Perf.Muted}" />
+      <Setter Property="Margin" Value="0,0,0,3" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+    <Style x:Key="RiskHeading" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource Perf.Ink}" />
+      <Setter Property="Margin" Value="0,12,0,8" />
+      <Setter Property="FontSize" Value="15" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+  </UserControl.Resources>
+  <Grid Margin="8">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+    </Grid.RowDefinitions>
+    <DockPanel Margin="0,0,0,10">
+      <Button Content="새로 고침" Click="RefreshClick" DockPanel.Dock="Right" Padding="12,5" Margin="8,0,0,0" />
+      <TextBlock Text="모의 계정" Margin="0,0,10,0" VerticalAlignment="Center" Foreground="{DynamicResource Perf.Muted}" />
+      <ComboBox x:Name="Accounts" DisplayMemberPath="Label" MinWidth="140" MaxWidth="400" HorizontalAlignment="Left" SelectionChanged="AccountChanged" />
+    </DockPanel>
+    <UniformGrid Grid.Row="1" Columns="4">
+      <Border Background="{DynamicResource Perf.Panel}" BorderBrush="{DynamicResource Perf.Edge}" BorderThickness="1" CornerRadius="7" Padding="13,8" Margin="0,0,8,8">
+        <StackPanel>
+          <TextBlock Text="그룹 순자산" Style="{StaticResource RiskLabel}" />
+          <TextBlock x:Name="Equity" FontSize="19" FontWeight="SemiBold" Foreground="{DynamicResource Perf.Accent}" Text="—" />
+        </StackPanel>
+      </Border>
+      <Border Background="{DynamicResource Perf.Panel}" BorderBrush="{DynamicResource Perf.Edge}" BorderThickness="1" CornerRadius="7" Padding="13,8" Margin="0,0,8,8">
+        <StackPanel>
+          <TextBlock Text="총 명목 노출" Style="{StaticResource RiskLabel}" />
+          <TextBlock x:Name="Gross" FontSize="19" FontWeight="SemiBold" Foreground="{DynamicResource Perf.Violet}" Text="—" />
+        </StackPanel>
+      </Border>
+      <Border Background="{DynamicResource Perf.Panel}" BorderBrush="{DynamicResource Perf.Edge}" BorderThickness="1" CornerRadius="7" Padding="13,8" Margin="0,0,8,8">
+        <StackPanel>
+          <TextBlock Text="미체결 진입 노출" Style="{StaticResource RiskLabel}" />
+          <TextBlock x:Name="Pending" FontSize="19" FontWeight="SemiBold" Foreground="{DynamicResource Perf.Gold}" Text="—" />
+        </StackPanel>
+      </Border>
+      <Border Background="{DynamicResource Perf.Panel}" BorderBrush="{DynamicResource Perf.Edge}" BorderThickness="1" CornerRadius="7" Padding="13,8" Margin="0,0,8,8">
+        <StackPanel>
+          <TextBlock Text="갭 예상 손실" Style="{StaticResource RiskLabel}" />
+          <TextBlock x:Name="Stress" FontSize="19" FontWeight="SemiBold" Foreground="{DynamicResource Perf.Rose}" Text="—" />
+        </StackPanel>
+      </Border>
+    </UniformGrid>
+    <TextBlock Grid.Row="2" x:Name="Status" TextWrapping="Wrap" Foreground="{DynamicResource Perf.Muted}" Margin="0,0,0,9" />
+    <TabControl Grid.Row="3">
+      <TabItem Header="노출 현황">
+        <Grid Margin="8">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+          </Grid.RowDefinitions>
+          <TextBlock x:Name="Basis" Style="{StaticResource RiskLabel}" TextWrapping="Wrap" />
+          <DataGrid x:Name="Exposures" AutoGenerateColumns="False" CanUserAddRows="False" IsReadOnly="True" Grid.Row="1" MinColumnWidth="55">
+            <DataGrid.Columns>
+              <DataGridTextColumn Header="분류" Binding="{Binding Dimension}" Width="65" />
+              <DataGridTextColumn Header="그룹" Binding="{Binding Name}" Width="1.4*" />
+              <DataGridTextColumn Header="총노출" Binding="{Binding Gross, StringFormat=N0}" Width="*" />
+              <DataGridTextColumn Header="순노출" Binding="{Binding Net, StringFormat=N0}" Width="*" />
+              <DataGridTextColumn Header="증거금" Binding="{Binding Margin, StringFormat=N0}" Width="*" />
+              <DataGridTextColumn Header="손절 손실" Binding="{Binding KnownStopLoss, TargetNullValue=—, StringFormat='{}{0:#,##0.##}'}" Width="*" />
+              <DataGridTextColumn Header="갭 손실" Binding="{Binding KnownStress, TargetNullValue=—, StringFormat='{}{0:#,##0.##}'}" Width="*" />
+              <DataGridTextColumn Header="진입 예약" Binding="{Binding Pending, StringFormat=N0}" Width="*" />
+            </DataGrid.Columns>
+          </DataGrid>
+        </Grid>
+      </TabItem>
+      <TabItem Header="한도 정책">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="10,0,4,4">
+            <TextBlock Style="{StaticResource RiskHeading}" Text="계정 그룹과 신규 진입 한도" />
+            <TextBlock Style="{StaticResource RiskLabel}" TextWrapping="Wrap" Text="같은 소유자의 계정에 같은 그룹을 지정하면 정책과 한도를 공유합니다. A/B 실험 계정은 독립적으로 계산합니다." />
+            <UniformGrid Columns="3">
+              <StackPanel Margin="0,0,12,10">
+                <TextBlock Style="{StaticResource RiskLabel}" Text="그룹 이름" />
+                <TextBox x:Name="GroupName" Text="" MinWidth="85" />
+              </StackPanel>
+              <StackPanel Margin="0,0,12,10">
+                <TextBlock Style="{StaticResource RiskLabel}" Text="기준 통화" />
+                <TextBox x:Name="BaseCurrency" Text="KRW" MinWidth="85" />
+              </StackPanel>
+              <StackPanel Margin="0,0,12,10">
+                <TextBlock Style="{StaticResource RiskLabel}" Text="갭 손실 배수" />
+                <TextBox x:Name="Gap" Text="2" MinWidth="85" />
+              </StackPanel>
+              <StackPanel Margin="0,0,12,10">
+                <TextBlock Style="{StaticResource RiskLabel}" Text="총노출 한도" />
+                <TextBox x:Name="GrossCap" Text="" MinWidth="85" />
+              </StackPanel>
+              <StackPanel Margin="0,0,12,10">
+                <TextBlock Style="{StaticResource RiskLabel}" Text="절대 순노출 한도" />
+                <TextBox x:Name="NetCap" Text="" MinWidth="85" />
+              </StackPanel>
+              <StackPanel Margin="0,0,12,10">
+                <TextBlock Style="{StaticResource RiskLabel}" Text="갭 손실 한도" />
+                <TextBox x:Name="StressCap" Text="" MinWidth="85" />
+              </StackPanel>
+              <StackPanel Margin="0,0,12,10">
+                <TextBlock Style="{StaticResource RiskLabel}" Text="시세 유효 시간 (분)" />
+                <TextBox x:Name="QuoteAge" Text="15" MinWidth="85" />
+              </StackPanel>
+              <StackPanel Margin="0,0,12,10">
+                <TextBlock Style="{StaticResource RiskLabel}" Text="환율 유효 시간 (분)" />
+                <TextBox x:Name="FxAge" Text="1440" MinWidth="85" />
+              </StackPanel>
+            </UniformGrid>
+            <Button Content="그룹 정책 저장" Click="SavePolicy" Padding="12,5" Margin="0,2,12,10" HorizontalAlignment="Left" />
+            <TextBlock Style="{StaticResource RiskHeading}" Text="종목별 손절 기준과 분류" />
+            <UniformGrid Columns="2">
+              <StackPanel Margin="0,0,12,10">
+                <TextBlock Style="{StaticResource RiskLabel}" Text="종목 ID" />
+                <ComboBox x:Name="Instrument" IsEditable="True" SelectionChanged="InstrumentChanged" />
+              </StackPanel>
+              <StackPanel Margin="0,0,12,10">
+                <TextBlock Style="{StaticResource RiskLabel}" Text="손절 거리 (호가 가격 단위)" />
+                <TextBox x:Name="Stop" Text="" MinWidth="85" />
+              </StackPanel>
+              <StackPanel Margin="0,0,12,10">
+                <TextBlock Style="{StaticResource RiskLabel}" Text="업종 또는 위험 그룹" />
+                <TextBox x:Name="Sector" Text="" MinWidth="85" />
+              </StackPanel>
+              <StackPanel Margin="0,0,12,10">
+                <TextBlock Style="{StaticResource RiskLabel}" Text="기초자산" />
+                <TextBox x:Name="Underlying" Text="" MinWidth="85" />
+              </StackPanel>
+            </UniformGrid>
+            <Button Content="종목 기준 저장" Click="SaveRule" Padding="12,5" Margin="0,2,12,10" HorizontalAlignment="Left" />
+            <TextBlock Style="{StaticResource RiskHeading}" Text="분류별 추가 한도" />
+            <UniformGrid Columns="3">
+              <StackPanel Margin="0,0,12,10">
+                <TextBlock Style="{StaticResource RiskLabel}" Text="분류" />
+                <ComboBox x:Name="Dimension" SelectionChanged="DimensionChanged" />
+              </StackPanel>
+              <StackPanel Margin="0,0,12,10">
+                <TextBlock Style="{StaticResource RiskLabel}" Text="그룹 값" />
+                <ComboBox x:Name="Bucket" IsEditable="True" SelectionChanged="BucketChanged" />
+              </StackPanel>
+              <StackPanel Margin="0,0,12,10">
+                <TextBlock Style="{StaticResource RiskLabel}" Text="총노출 한도" />
+                <TextBox x:Name="GroupGross" Text="" MinWidth="85" />
+              </StackPanel>
+              <StackPanel Margin="0,0,12,10">
+                <TextBlock Style="{StaticResource RiskLabel}" Text="절대 순노출 한도" />
+                <TextBox x:Name="GroupNet" Text="" MinWidth="85" />
+              </StackPanel>
+              <StackPanel Margin="0,0,12,10">
+                <TextBlock Style="{StaticResource RiskLabel}" Text="갭 손실 한도" />
+                <TextBox x:Name="GroupStress" Text="" MinWidth="85" />
+              </StackPanel>
+            </UniformGrid>
+            <Button Content="분류 한도 저장" Click="SaveCap" Padding="12,5" Margin="0,2,12,10" HorizontalAlignment="Left" />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="환율">
+        <Grid Margin="10">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+          </Grid.RowDefinitions>
+          <UniformGrid Columns="3">
+            <StackPanel Margin="0,0,12,10">
+              <TextBlock Style="{StaticResource RiskLabel}" Text="외화 코드" />
+              <TextBox x:Name="ForeignCurrency" Text="USD" MinWidth="85" />
+            </StackPanel>
+            <StackPanel Margin="0,0,12,10">
+              <TextBlock Style="{StaticResource RiskLabel}" Text="외화 1단위당 기준 통화" />
+              <TextBox x:Name="ExchangeRate" Text="" MinWidth="85" />
+            </StackPanel>
+            <StackPanel Margin="0,0,12,10">
+              <TextBlock Style="{StaticResource RiskLabel}" Text="관측 시각 (UTC 또는 ±hh:mm)" />
+              <TextBox x:Name="FxTime" Text="" MinWidth="85" />
+            </StackPanel>
+          </UniformGrid>
+          <Button Grid.Row="1" HorizontalAlignment="Left" Content="환율 스냅샷 기록" Click="SaveFx" Padding="12,5" Margin="0,0,0,10" />
+          <DataGrid x:Name="Rates" AutoGenerateColumns="False" CanUserAddRows="False" IsReadOnly="True" Grid.Row="2">
+            <DataGrid.Columns>
+              <DataGridTextColumn Header="외화" Binding="{Binding Currency}" Width="*" />
+              <DataGridTextColumn Header="기준 통화" Binding="{Binding BaseCurrency}" Width="*" />
+              <DataGridTextColumn Header="환율" Binding="{Binding Rate, StringFormat=N4}" Width="*" />
+              <DataGridTextColumn Header="관측 시각 (UTC)" Binding="{Binding ObservedAtUtc, StringFormat=yyyy-MM-dd HH:mm:ss}" Width="1.8*" />
+            </DataGrid.Columns>
+          </DataGrid>
+        </Grid>
+      </TabItem>
+      <TabItem Header="판정 기록">
+        <Grid Margin="8">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+          </Grid.RowDefinitions>
+          <DataGrid x:Name="Decisions" AutoGenerateColumns="False" CanUserAddRows="False" IsReadOnly="True" SelectionChanged="DecisionChanged">
+            <DataGrid.Columns>
+              <DataGridTextColumn Header="판정 시각" Binding="{Binding AtUtc, StringFormat=MM-dd HH:mm:ss}" Width="*" />
+              <DataGridTextColumn Header="종목" Binding="{Binding InstrumentId}" Width="1.4*" />
+              <DataGridTextColumn Header="판정" Binding="{Binding Status}" Width="60" />
+              <DataGridTextColumn Header="요청" Binding="{Binding Requested}" Width="60" />
+              <DataGridTextColumn Header="허용" Binding="{Binding Allowed}" Width="60" />
+              <DataGridTextColumn Header="사유" Binding="{Binding Reason}" Width="1.8*" />
+            </DataGrid.Columns>
+          </DataGrid>
+          <TextBox Grid.Row="1" x:Name="DecisionDetails" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0" Margin="0,6,0,0" MaxHeight="100" VerticalScrollBarVisibility="Auto" />
+        </Grid>
+      </TabItem>
+    </TabControl>
+  </Grid>
+</UserControl>

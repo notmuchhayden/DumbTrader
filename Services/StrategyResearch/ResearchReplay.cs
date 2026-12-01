@@ -7,7 +7,7 @@ namespace DumbTrader.Services;
 internal static class ResearchReplay
 {
     internal const string FinalWindowName = "최종 보류 구간";
-    internal const string PolicyVersion = "chronological-next-open-v1";
+    internal const string PolicyVersion = BarExecution.Version;
     internal const int MinimumHoldoutBars = 90;
 
     internal static ResearchWindowPlan[] Plan(ResearchStrategyDraft draft, ResearchDataset data)
@@ -31,7 +31,7 @@ internal static class ResearchReplay
 
     internal static async Task<ResearchReplayOutcome> RunAsync(ResearchStrategyDraft draft, ResearchDataset dataset,
         ResearchWindowPlan window, StrategyCosts costs, Func<WorkerInput, CancellationToken, Task<WorkerSignal>> evaluator,
-        CancellationToken token, bool recordEvents = true)
+        CancellationToken token, bool recordEvents = true, int datedCostMultiplier = 1)
     {
         var bars = dataset.Bars;
         var spec = draft.Spec;
@@ -39,9 +39,12 @@ internal static class ResearchReplay
         var ledger = new StrategyLedger(draft.Instrument, costs, policy.Capital, policy.MaxQuantity);
         var history = new Queue<WorkerBar>();
         var warmStart = Math.Max(0, window.Start - WorkerProtocol.MaximumHistory);
-        for (var index = warmStart; index < window.Start; index++) history.Enqueue(bars[index]);
+        for (var index = warmStart; index < window.Start; index++)
+            if (BarExecution.Tradable(draft.Instrument, bars[index].Open, bars[index].Low, bars[index].Volume))
+                history.Enqueue(bars[index]);
         var warmup = history.Count;
         var events = new List<ResearchReplayEvent>();
+        var traces = new List<ResearchBarTraces>();
         var signals = 0;
         var blocked = 0;
         var exposed = 0;
@@ -49,16 +52,16 @@ internal static class ResearchReplay
         var maximumLosses = 0;
         var turnover = 0d;
         int i;
-        WorkerSignal? pending = null;
+        ExecutionOrder? pending = null;
         for (i = window.Start; i < window.End; i++)
         {
             token.ThrowIfCancellationRequested();
             var bar = bars[i];
+            if (!BarExecution.Tradable(draft.Instrument, bar.Open, bar.Low, bar.Volume)) continue;
             if (pending is not null)
             {
                 var before = ledger.Save();
-                if (draft.Instrument.Market != "Stock" || bar.Open > 0)
-                    ledger.Fill(new(pending.Message == "BUY" ? StrategyAction.Buy : StrategyAction.Sell, pending.Count, "", 0), bar.Open);
+                var filled = BarExecution.Fill(ledger, draft.Instrument, costs, pending, BarExecution.From(bar), policy.FeeTerms, datedCostMultiplier);
                 var after = ledger.Save();
                 if (before.Position == after.Position) blocked++;
                 else
@@ -72,9 +75,7 @@ internal static class ResearchReplay
                     }
                 }
                 if (recordEvents)
-                    events.Add(new(bars[i - 1].ClosesAtUtc, before.Position == after.Position ? null : bar.OpensAtUtc,
-                        pending.Message, pending.Count, before.Position, after.Position,
-                        before.Position == after.Position ? null : bar.Open, before.Position == after.Position ? "position_or_margin" : "filled"));
+                    events.Add(Event(filled));
             }
             ledger.Mark(bar.Close);
             if (ledger.Position != 0) exposed++;
@@ -82,10 +83,12 @@ internal static class ResearchReplay
             if (history.Count >= spec.WarmupBars)
             {
                 var signal = await evaluator(new(bar, history.ToArray(), ledger.Position), token).ConfigureAwait(false);
-                if (signal.Message is "BUY" or "SELL")
+                if (recordEvents && signal.Traces is { Length: > 0 } values)
+                    traces.Add(new(bar.OpensAtUtc, values));
+                if (signal.Success && signal.Message is "BUY" or "SELL")
                 {
                     signals++;
-                    pending = signal;
+                    pending = BarExecution.Signal(BarExecution.From(bar), draft.Instrument, signal.Message, signal.Count);
                 }
             }
             if (history.Count == WorkerProtocol.MaximumHistory) history.Dequeue();
@@ -94,11 +97,15 @@ internal static class ResearchReplay
         if (pending is not null)
         {
             blocked++;
-            if (recordEvents) events.Add(new(bars[i - 1].ClosesAtUtc, null, pending.Message, pending.Count,
-                ledger.Position, ledger.Position, null, "no_next_bar"));
+            if (recordEvents) events.Add(Event(pending with { Before = ledger.Position, After = ledger.Position }));
         }
-        return new(warmup, window.End - window.Start, signals, blocked, exposed, turnover, maximumLosses, ledger.Metrics, events.ToArray());
+        return new(warmup, window.End - window.Start, signals, blocked, exposed, turnover, maximumLosses, ledger.Metrics, events.ToArray())
+            { Traces = traces.ToArray() };
     }
+
+    private static ResearchReplayEvent Event(ExecutionOrder order) =>
+        new(order.SignalAt, order.FillAt, order.Action, (int)order.Requested, order.Before ?? 0, order.After ?? 0,
+            order.Filled > 0 ? order.Expected : null, order.State) { Order = order };
 
     internal static Func<WorkerInput, CancellationToken, Task<WorkerSignal>> MovingAverage() => (input, _) =>
     {

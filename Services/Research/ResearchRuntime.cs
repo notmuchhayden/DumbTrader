@@ -125,7 +125,12 @@ internal sealed class ResearchRuntime(ResearchOptionsStore settings, ResearchSto
         var now = clock.GetUtcNow();
         memory.Synchronize(now);
         if (options.Analyze)
+        {
             await planner.ScheduleBriefingAsync(options, now, token).ConfigureAwait(false);
+            // Durable original signals recover after a crash between ledger commit and the in-memory notification.
+            foreach (var signal in store.RecentPairSignals(now))
+                await planner.ScheduleSignalAsync(signal, options, token).ConfigureAwait(false);
+        }
     }
 
     private async Task ReadSignalsAsync(CancellationToken token)

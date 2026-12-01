@@ -57,6 +57,34 @@ internal static class SampleData
         return bar with { Close = close, High = Math.Max(bar.High, close), Low = Math.Min(bar.Low, close), Volume = bar.Volume + 130_000 };
     }
 
+    public static ChartData WithStrategyTraces(ChartData source, IReadOnlyList<ChartBar> bars)
+    {
+        const string trend = "단기 추세", breakout = "고가 돌파";
+        var traces = new List<ChartTracePoint>();
+        var markers = new List<ChartMarker>();
+        bool? wasAbove = null;
+        for (var i = 0; i < bars.Count; i++)
+        {
+            var bar = bars[i];
+            var average = i >= 4 ? bars.Skip(i - 4).Take(5).Average(b => b.Close) : (double?)null;
+            var above = average is null ? (bool?)null : bar.Close > average;
+            traces.Add(new(bar.Key, trend, "종가 SMA(5)", ChartTraceKind.Line, average));
+            traces.Add(new(bar.Key, trend, "이평선 상회", ChartTraceKind.Band, above is null ? null : above.Value ? 1 : 0));
+            if (above == true && wasAbove == false)
+                markers.Add(new ChartMarker(bar.Key, bar.Close, ChartMarkerKind.BuySignal, "단기 추세 · 종가가 SMA(5) 상향 돌파")
+                    { Strategy = trend });
+            wasAbove = above;
+
+            if (i < 10) continue;
+            var threshold = bars.Skip(i - 10).Take(10).Max(b => b.High);
+            traces.Add(new(bar.Key, breakout, "직전 10봉 고가", ChartTraceKind.Step, threshold));
+            if (bar.High > threshold)
+                traces.Add(new(bar.Key, breakout, "신고가", ChartTraceKind.Condition, bar.High, "직전 10봉의 고가를 초과"));
+        }
+        return new ChartData(source.Instrument, bars, source.Adjustment, source.Benchmark, source.Metadata,
+            markers, traces: traces);
+    }
+
     public static ChartBar Append(ChartBar bar)
     {
         var day = bar.Key.TradingDay;

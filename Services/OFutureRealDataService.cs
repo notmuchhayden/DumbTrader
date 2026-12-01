@@ -11,11 +11,11 @@ namespace DumbTrader.Services
         private readonly IXARealService _orderBookFeed = new XARealService();
         private readonly ConcurrentDictionary<string, OFutureRealData> _latestTrades = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, OFutureOrderBook> _latestOrderBooks = new(StringComparer.OrdinalIgnoreCase);
-        private readonly ConcurrentDictionary<string, byte> _subscriptions = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, HashSet<string>> _bookSubscriptions = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, HashSet<string>> _tradeSubscriptions = new(StringComparer.OrdinalIgnoreCase);
         private readonly object _tradeGate = new();
 
-        public IReadOnlyCollection<string> Subscriptions => _subscriptions.Keys.ToArray();
+        public IReadOnlyCollection<string> Subscriptions { get { lock (_tradeGate) return _bookSubscriptions.Keys.ToArray(); } }
         public event EventHandler<OFutureRealData>? RealDataUpdated;
         public event EventHandler<OFutureOrderBook>? OrderBookUpdated;
 
@@ -53,12 +53,19 @@ namespace DumbTrader.Services
             return true;
         }
 
-        public bool SubscribeOrderBook(string symbol)
+        public bool SubscribeOrderBook(string symbol, string owner = "dashboard", bool refresh = false)
         {
             if (string.IsNullOrWhiteSpace(symbol)) return false;
-            if (!_subscriptions.TryAdd(symbol, 0)) return true;
-            _orderBookFeed.SetFieldData("InBlock", "symbol", symbol);
-            _orderBookFeed.AdviseRealData();
+            lock (_tradeGate)
+            {
+                if (!_bookSubscriptions.TryGetValue(symbol, out var owners) || refresh)
+                {
+                    _orderBookFeed.SetFieldData("InBlock", "symbol", symbol);
+                    _orderBookFeed.AdviseRealData();
+                }
+                if (owners is null) _bookSubscriptions.Add(symbol, owners = []);
+                owners.Add(owner);
+            }
             return true;
         }
 
@@ -84,12 +91,16 @@ namespace DumbTrader.Services
             return true;
         }
 
-        public bool UnsubscribeOrderBook(string symbol)
+        public bool UnsubscribeOrderBook(string symbol, string owner = "dashboard")
         {
             if (string.IsNullOrWhiteSpace(symbol)) return false;
-            if (_subscriptions.TryRemove(symbol, out _))
+            lock (_tradeGate)
+            {
+                if (!_bookSubscriptions.TryGetValue(symbol, out var owners) || !owners.Remove(owner) || owners.Count > 0) return true;
                 _orderBookFeed.UnadviseRealDataWithKey(symbol);
-            _latestOrderBooks.TryRemove(symbol, out _);
+                _bookSubscriptions.Remove(symbol);
+                _latestOrderBooks.TryRemove(symbol, out _);
+            }
             return true;
         }
 
@@ -100,10 +111,10 @@ namespace DumbTrader.Services
                 _tradeFeed.UnadviseRealData();
                 _tradeSubscriptions.Clear();
                 _latestTrades.Clear();
+                _orderBookFeed.UnadviseRealData();
+                _bookSubscriptions.Clear();
+                _latestOrderBooks.Clear();
             }
-            _orderBookFeed.UnadviseRealData();
-            _subscriptions.Clear();
-            _latestOrderBooks.Clear();
         }
 
         public OFutureRealData? GetLatestTrade(string symbol)

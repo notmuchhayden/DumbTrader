@@ -16,12 +16,17 @@ namespace DumbTrader.Services
         private readonly IDbContextFactory<DumbTraderDbContext> _dbFactory;
         private readonly OFutureStrategyService _strategyService;
 
+        private readonly ExecutionLedgerArchive? _archive;
+        private readonly StrategyCandidateRepository? _settings;
+
         public OFutureSimulationService(
             IDbContextFactory<DumbTraderDbContext> dbFactory,
-            OFutureStrategyService strategyService)
+            OFutureStrategyService strategyService, ExecutionLedgerArchive? archive = null, StrategyCandidateRepository? settings = null)
         {
             _dbFactory = dbFactory;
             _strategyService = strategyService;
+            _archive = archive;
+            _settings = settings;
         }
 
         public async Task<OFutureSimulationRunResult> RunAsync(
@@ -53,7 +58,7 @@ namespace DumbTrader.Services
                 || !double.IsFinite(contract.TickValue) || contract.TickValue <= 0
                 || !double.IsFinite(contract.OpeningMargin) || contract.OpeningMargin <= 0)
                 throw new InvalidOperationException("계약의 틱 크기·틱 가치·개시증거금이 없어 손익을 계산할 수 없습니다.");
-            costs ??= new();
+            costs ??= _settings?.LoadOptions().Costs ?? new StrategyEvolutionOptions().Costs;
             StrategyEvolutionOptions.ValidateCosts(costs);
 
             var scriptCode = await _strategyService.LoadMainScriptAsync(assignment, cancellationToken).ConfigureAwait(false);
@@ -69,14 +74,25 @@ namespace DumbTrader.Services
                 throw new InvalidOperationException("선택한 시작일 이후의 저장 데이터가 없습니다.");
 
             var context = new Dictionary<string, object>();
-            var ledger = new StrategyLedger(MarketSnapshotBuilder.Instrument(contract), costs, seedMoney, maxContracts);
+            var instrument = MarketSnapshotBuilder.Instrument(contract);
+            var terms = _archive?.Terms(instrument) ?? [];
+            var ledger = new StrategyLedger(instrument, costs, seedMoney, maxContracts);
             var chartBars = new List<OFutureChartBar>();
             var chartEvents = new List<OFutureChartEvent>();
+            var chartTraces = new List<StrategyTraceFrame>();
             OFuturePriceGuide? priceGuide = null;
             var runId = Guid.NewGuid();
             OFutureChartEvent? pending = null;
             var strategy = assignment.MainStrategyPath;
-            var authored = StrategySourceFiles.Installed.FindFutureMain(strategy) is not null;
+            var replayBars = new List<ExecutionBar>();
+            var orders = new List<ExecutionOrder>();
+            var zone = MarketTime.FutureZone(contract.ExchangeCode);
+            if (terms.Length > 0 && zone is null)
+                throw new InvalidOperationException("날짜별 비용을 적용하려면 계약의 거래소 시간대가 필요합니다.");
+            // Some older master rows lack a venue. Preserve chart wall time but never join it to a UTC quote.
+            DateTimeOffset ChartTime(DateTime value) => zone is not null && MarketTime.TryUtc(value, zone, out var utc)
+                ? utc : new DateTimeOffset(value, TimeSpan.Zero);
+            ExecutionOrder? order = null;
             var barsProcessed = 0;
             DateTime? lastTradingDate = null;
             string Side() => ledger.Position > 0 ? "LONG" : ledger.Position < 0 ? "SHORT" : "FLAT";
@@ -85,16 +101,20 @@ namespace DumbTrader.Services
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var barDate = ParseDate(bar.Date);
+                var stamp = bar.Timestamp;
+                var replayBar = new ExecutionBar(ChartTime(stamp), ChartTime(intervalMinutes == 0
+                    ? stamp.AddDays(1) : stamp.AddMinutes(intervalMinutes)), bar.Open, bar.High, bar.Low, bar.Close, bar.Volume);
+                if (barDate >= startDate.Date) replayBars.Add(replayBar);
+                if (!BarExecution.Tradable(instrument, bar.Open, bar.Low, bar.Volume)) continue;
                 var simData = CreateRealData(contract.Symbol, bar, intervalMinutes);
 
                 // 종가에서 나온 신호는 다음 봉 시가에 체결해 같은 봉 종가를 미리 아는 편향을 줄인다.
                 if (pending is not null && barDate >= startDate.Date)
                 {
-                    var action = pending.Action == "BUY" ? StrategyAction.Buy : StrategyAction.Sell;
                     var before = ledger.Position;
                     var previousCosts = ledger.Metrics.TotalCosts;
-                    var quantity = authored ? (int)Math.Clamp(pending.Quantity, 0, maxContracts) : maxContracts;
-                    ledger.Fill(new StrategySignal(action, quantity, "수동 전략", 0), bar.Open);
+                    var fill = BarExecution.Fill(ledger, instrument, costs, order!, replayBar, terms);
+                    orders.Add(fill);
                     if (before != ledger.Position)
                     {
                         chartEvents.Add(new OFutureChartEvent(Guid.NewGuid(), bar.Timestamp, bar.Open,
@@ -111,7 +131,7 @@ namespace DumbTrader.Services
                     {
                         chartEvents[^1] = pending with
                         {
-                            Detail = quantity == 0 ? "미체결 · 신호 수량이 0 이하"
+                            Detail = pending.Quantity <= 0 ? "미체결 · 신호 수량이 0 이하"
                                 : before == 0 ? "미체결 · 증거금 또는 비용 조건" : "미체결 · 동일 방향 포지션"
                         };
                     }
@@ -127,16 +147,20 @@ namespace DumbTrader.Services
                 if (barDate >= startDate.Date)
                 {
                     if (execution.MainResult?.FuturePriceLevels is { } levels)
-                        priceGuide = new(levels, ledger.Position);
+                        priceGuide = new(levels, ledger.Position) { Strategy = strategy };
                     else if (priceGuide is not null)
                         priceGuide = priceGuide with { Position = ledger.Position };
                     barsProcessed++;
                     ledger.Mark(bar.Close);
                     lastTradingDate = bar.Timestamp;
                     chartBars.Add(new OFutureChartBar(bar.Timestamp, bar.Open, bar.High, bar.Low, bar.Close, bar.Volume));
+                    if (execution.MainResult?.Traces is { Count: > 0 } values)
+                        chartTraces.Add(new(contract.Symbol, strategy, bar.Timestamp, values.ToArray())
+                            { IntervalMinutes = intervalMinutes });
                     if (execution.Action is "BUY" or "SELL")
                     {
-                        pending = new OFutureChartEvent(Guid.NewGuid(), bar.Timestamp, bar.Close,
+                        order = BarExecution.Signal(replayBar, instrument, execution.Action, execution.MainResult?.Count ?? 0);
+                        pending = new OFutureChartEvent(order.SignalId, bar.Timestamp, bar.Close,
                             execution.MainResult?.Count ?? 0, execution.Action, OFutureChartEventKind.Signal,
                             contract.Symbol, strategy, "모의")
                         {
@@ -148,9 +172,18 @@ namespace DumbTrader.Services
             }
 
             if (pending is not null)
+            {
                 chartEvents[^1] = pending with { Detail = "미체결 · 다음 봉 없음" };
+                orders.Add(order! with { Before = ledger.Position, After = ledger.Position });
+            }
 
             var metrics = ledger.Metrics;
+            var report = new ExecutionReport(runId, DateTimeOffset.UtcNow, "해외선물 상세", strategy,
+                RoslynScriptRunner.ComputeHash(scriptCode), BarExecution.Hash(new { intervalMinutes, bars }),
+                BarExecution.Version, instrument, costs, maxContracts, seedMoney, seedMoney + metrics.NetProfit,
+                (zone is null ? "거래소 현지 시각 · 시간대 미상" : "UTC · " + zone.Id)
+                    + (intervalMinutes == 0 ? " · 일봉 날짜 경계 추정" : ""), replayBars.ToArray(), orders.ToArray()) { FeeTerms = terms };
+            _archive?.Save(report);
             return new OFutureSimulationRunResult(
                 contract.Symbol,
                 contract.Name,
@@ -171,10 +204,12 @@ namespace DumbTrader.Services
                 firstTradingBar.Timestamp,
                 lastTradingDate ?? firstTradingBar.Timestamp)
             {
+                Ledger = report,
                 Metrics = metrics,
                 IntervalMinutes = intervalMinutes,
                 ChartBars = chartBars.AsReadOnly(),
                 ChartEvents = chartEvents.AsReadOnly(),
+                ChartTraces = chartTraces.AsReadOnly(),
                 PriceGuide = priceGuide
             };
         }

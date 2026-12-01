@@ -44,7 +44,10 @@ namespace DumbTrader
             var services = new ServiceCollection();
             
 
+            var performanceOnly = e.Args.Contains("--performance", StringComparer.OrdinalIgnoreCase);
             var databasePath = Path.GetFullPath("dumbtrader.db");
+            if (performanceOnly && !File.Exists(databasePath))
+                databasePath = Path.Combine(AppContext.BaseDirectory, "dumbtrader.db");
             var database = new SqliteConnectionStringBuilder { DataSource = databasePath };
             services.AddDbContextFactory<Services.DumbTraderDbContext>(options => options.UseSqlite(database.ToString()));
             services.AddSingleton(TimeProvider.System);
@@ -211,6 +214,14 @@ namespace DumbTrader
 
             _serviceProvider = services.BuildServiceProvider();
             ServiceProvider = _serviceProvider;
+
+            if (performanceOnly)
+            {
+                ShutdownMode = ShutdownMode.OnMainWindowClose;
+                MainWindow = new Views.PerformanceWindow();
+                MainWindow.Show();
+                return;
+            }
 
             // 데이터베이스와 테이블 자동 생성
             _serviceProvider.GetRequiredService<Services.DumbTraderDbContext>().EnsureCreatedAndExtended();

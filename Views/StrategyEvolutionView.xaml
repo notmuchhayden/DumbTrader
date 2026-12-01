@@ -28,6 +28,7 @@
                 <Button x:Name="Generate" Content="전략 생성" Click="Generate_Click" Padding="8,3" Margin="0,0,6,4" IsEnabled="False" />
                 <Button x:Name="Review" Content="평가" Click="Review_Click" Padding="8,3" Margin="0,0,6,4" IsEnabled="False" />
                 <Button x:Name="OpenSource" Content="소스코드 보기" Click="OpenSource_Click" Padding="8,3" Margin="0,0,0,4" IsEnabled="False" />
+                <Button x:Name="OpenReplay" Content="후보 백테스트 차트" Click="OpenReplay_Click" Padding="8,3" Margin="6,0,0,4" IsEnabled="False" />
             </WrapPanel>
             <TextBlock x:Name="Status" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
             <TextBlock x:Name="FileName" TextWrapping="Wrap" />

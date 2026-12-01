@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using System.Collections.Concurrent;
 using System.Windows;
 using System.Windows.Threading;
 using DumbTrader.Models;
@@ -7,11 +8,14 @@ namespace DumbTrader.Services;
 
 internal sealed class StrategyOperationRuntime(ResearchStore store, StrategyOperationEngine engine, MarketReadService market,
     MarketReadState state, StockDataService stockData, StockRealDataService stockFeed, OFutureRealDataService futureFeed,
-    TimeProvider clock, LoggingService log) : IDisposable
+    TimeProvider clock, LoggingService log, PerformanceMarketRecorder recorder) : IDisposable
 {
     private const string Owner = "strategy-operation";
     private readonly CancellationTokenSource _stop = new();
-    private readonly Channel<OperationTrade> _queue = Channel.CreateBounded<OperationTrade>(new BoundedChannelOptions(512)
+    private sealed record PendingBar(Guid[] Ids, TaskCompletionSource Ready);
+    private sealed record TradeDelivery(OperationTrade Trade, Guid[] Ids, Task[] Ready);
+    private readonly ConcurrentDictionary<RunTarget, PendingBar> _pairBars = new();
+    private readonly Channel<TradeDelivery> _queue = Channel.CreateBounded<TradeDelivery>(new BoundedChannelOptions(512)
     {
         SingleReader = true, FullMode = BoundedChannelFullMode.Wait
     });
@@ -42,7 +46,12 @@ internal sealed class StrategyOperationRuntime(ResearchStore store, StrategyOper
 
     private void OnTrade(OperationTrade trade)
     {
-        if (Volatile.Read(ref _orders).ContainsKey((trade.Market, trade.Symbol)) && !_queue.Writer.TryWrite(trade))
+        var evaluating = _pairBars.Where(kv => kv.Key.Instrument.Market == trade.Market && kv.Key.Instrument.Symbol == trade.Symbol)
+            .Select(kv => kv.Value).ToArray();
+        Volatile.Read(ref _orders).TryGetValue((trade.Market, trade.Symbol), out var existing);
+        if (evaluating.Length == 0 && existing is null) return;
+        var ids = evaluating.Length == 0 ? existing! : evaluating.SelectMany(p => p.Ids).Concat(existing ?? []).Distinct().ToArray();
+        if (!_queue.Writer.TryWrite(new(trade, ids, evaluating.Select(p => p.Ready.Task).ToArray())))
         {
             Interlocked.Increment(ref _dropped);
             Interlocked.Increment(ref _totalDropped);
@@ -67,9 +76,14 @@ internal sealed class StrategyOperationRuntime(ResearchStore store, StrategyOper
 
     private async Task RefreshAsync(CancellationToken token)
     {
+        store.RefreshPairs(clock.GetUtcNow());
         var runs = store.Runs(activeOnly: true);
-        var instruments = runs.Select(run => run.Definition.Target.Instrument)
+        var studyTargets = store.FilterStudies(pendingOnly: true)
+            .Where(s => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(clock.GetUtcNow(), TimeZoneInfo.FindSystemTimeZoneById(s.Zone)).Date) <= s.End)
+            .Select(s => s.Instrument).ToArray();
+        var instruments = runs.Select(run => run.Definition.Target.Instrument).Concat(studyTargets)
             .DistinctBy(item => (item.Market, item.Symbol)).ToArray();
+        recorder.Watch(studyTargets, instruments);
         await _dispatcher!.InvokeAsync(() => SyncSubscriptions(instruments), DispatcherPriority.Background, token).Task.ConfigureAwait(false);
         engine.RemoveInactive(runs.Select(run => run.Definition.Id).ToHashSet());
         var now = clock.GetUtcNow();
@@ -85,13 +99,31 @@ internal sealed class StrategyOperationRuntime(ResearchStore store, StrategyOper
                         var bars = await market.ReadOperationBarsAsync(group.Key, clock.GetUtcNow(), cancel).ConfigureAwait(false);
                         if (group.Key.Instrument.Market == "Stock" && bars.LastOrDefault() is { } latest)
                             _stockCloses[group.Key.Instrument.Symbol] = latest.Bar.ClosesAtUtc;
-                        foreach (var run in group)
+                        var paired = group.Where(item => item.Definition.Pair is not null).ToArray();
+                        var newPairBar = bars.LastOrDefault()?.Bar is { } bar &&
+                            paired.Any(r => r.Checkpoint.LastBar is null || r.Checkpoint.LastBar.OpensAtUtc < bar.OpensAtUtc);
+                        var pending = newPairBar ? new PendingBar(paired.Select(r => r.Definition.Id).ToArray(),
+                            new(TaskCreationOptions.RunContinuationsAsynchronously)) : null;
+                        if (pending is not null) _pairBars[group.Key] = pending;
+                        try
                         {
-                            if (!state.Connected) break;
-                            try { await engine.EvaluateAsync(run, bars, cancel).ConfigureAwait(false); }
-                            catch (Exception ex) when (ex is not OperationCanceledException || !cancel.IsCancellationRequested)
+                            foreach (var item in group.OrderBy(item => item.Definition.Pair?.Arm == "B"))
                             {
-                                RecordError(run, "STRATEGY_EVALUATION", ex);
+                                if (!state.Connected) break;
+                                var run = item.Definition.Pair is null ? item : store.Run(item.Definition.Id)!;
+                                try { await engine.EvaluateAsync(run, bars, cancel).ConfigureAwait(false); }
+                                catch (Exception ex) when (ex is not OperationCanceledException || !cancel.IsCancellationRequested)
+                                {
+                                    RecordError(run, "STRATEGY_EVALUATION", ex);
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            if (pending is not null)
+                            {
+                                try { UpdateOrders(); }
+                                finally { _pairBars.TryRemove(group.Key, out _); pending.Ready.TrySetResult(); }
                             }
                         }
                     }
@@ -135,7 +167,11 @@ internal sealed class StrategyOperationRuntime(ResearchStore store, StrategyOper
             var instrument = _subscribed[key];
             if (instrument.Market == "Stock")
                 stockFeed.UnsubscribeStockRealData(instrument.Symbol, Board(instrument), Owner);
-            else futureFeed.UnsubscribeTrade(instrument.Symbol, Owner);
+            else
+            {
+                futureFeed.UnsubscribeTrade(instrument.Symbol, Owner);
+                futureFeed.UnsubscribeOrderBook(instrument.Symbol, Owner);
+            }
             _subscribed.Remove(key);
         }
         foreach (var (key, instrument) in lookup)
@@ -144,7 +180,11 @@ internal sealed class StrategyOperationRuntime(ResearchStore store, StrategyOper
             {
                 if (instrument.Market == "Stock")
                     stockFeed.SubscribeStockRealData(instrument.Symbol, Board(instrument), Owner, refresh);
-                else futureFeed.SubscribeTrade(instrument.Symbol, Owner, refresh);
+                else
+                {
+                    futureFeed.SubscribeTrade(instrument.Symbol, Owner, refresh);
+                    futureFeed.SubscribeOrderBook(instrument.Symbol, Owner, refresh);
+                }
                 _subscribed[key] = instrument;
             }
             if (instrument.Market == "Stock") RequestStockClose(instrument.Symbol, clock.GetUtcNow());
@@ -167,7 +207,8 @@ internal sealed class StrategyOperationRuntime(ResearchStore store, StrategyOper
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset> _stockCloses = new();
 
     private void UpdateOrders() => Volatile.Write(ref _orders, store.Runs(activeOnly: true)
-        .Where(run => run.Checkpoint.Order is not null).GroupBy(run => (run.Definition.Target.Instrument.Market, run.Definition.Target.Instrument.Symbol))
+        .Where(run => run.Checkpoint.Order is not null || run.Checkpoint.AwaitingDecision is not null)
+        .GroupBy(run => (run.Definition.Target.Instrument.Market, run.Definition.Target.Instrument.Symbol))
         .ToDictionary(group => group.Key, group => group.Select(run => run.Definition.Id).ToArray()));
 
     private async Task FillAsync()
@@ -175,12 +216,14 @@ internal sealed class StrategyOperationRuntime(ResearchStore store, StrategyOper
         var token = _stop.Token;
         try
         {
-            await foreach (var trade in _queue.Reader.ReadAllAsync(token).ConfigureAwait(false))
+            await foreach (var delivery in _queue.Reader.ReadAllAsync(token).ConfigureAwait(false))
             {
-                if (!state.Connected || !Volatile.Read(ref _orders).TryGetValue((trade.Market, trade.Symbol), out var ids)) continue;
+                if (delivery.Ready.Length > 0) await Task.WhenAll(delivery.Ready).WaitAsync(token).ConfigureAwait(false);
+                if (!state.Connected) continue;
+                var trade = delivery.Trade;
                 try
                 {
-                    foreach (var id in ids)
+                    foreach (var id in delivery.Ids)
                     {
                         for (var attempt = 0; attempt < 3; attempt++)
                         {

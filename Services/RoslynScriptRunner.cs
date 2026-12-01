@@ -40,8 +40,6 @@ namespace DumbTrader.Services
         public async Task<object?> RunScriptAsync(string code, object? globals = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            if (timeout.HasValue)
-                cts.CancelAfter(timeout.Value);
 
             var globalsType = globals?.GetType() ?? typeof(object);
             var key = (globalsType, ComputeHash(code));
@@ -52,6 +50,9 @@ namespace DumbTrader.Services
                 // Retain the executable delegate so completed compilations can be collected.
                 var runner = _scriptCache.GetOrAdd(key, _ => new Lazy<ScriptRunner<object>>(
                     () => CSharpScript.Create<object>(code, _options, globalsType).CreateDelegate())).Value;
+                // A cold Roslyn compilation can exceed the execution budget under load.
+                // The caller's cancellation still applies while acquiring the delegate.
+                if (timeout.HasValue) cts.CancelAfter(timeout.Value);
                 return await runner(globals, cts.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)

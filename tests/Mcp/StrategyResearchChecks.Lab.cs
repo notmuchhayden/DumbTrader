@@ -4,6 +4,7 @@ using DumbTrader.Mcp;
 using DumbTrader.Models;
 using DumbTrader.Services;
 using DumbTrader.StrategyWorker;
+using DumbTrader.ViewModels;
 using WorkerSignal = DumbTrader.StrategyWorker.ScriptResult;
 
 internal static partial class StrategyResearchChecks
@@ -74,6 +75,12 @@ internal static partial class StrategyResearchChecks
         var repeated = await service.BacktestAsync(draft.Id, data.Id, token);
         Check(repeated.Id == report.Id && repeated.DatasetHash == data.Hash, "replays reuse the fixed validation");
         var final = report.Windows[^1];
+        var chart = ResearchChartDataAdapter.Validation(draft, data, repeated.Windows[^1]);
+        Check(chart.Traces.Count == final.Candidate.ExaminedBars && chart.Traces.All(point =>
+            point.Value == chart.Bars.Single(b => b.Key == point.Key).Close) &&
+            chart.Markers.Any(m => m.Kind == DumbTrader.Charts.ChartMarkerKind.Entry) &&
+            chart.Markers.All(m => chart.Traces.Any(t => t.Strategy == m.Strategy)),
+            "stored candidate chart joins actual evaluated values and trade markers to the recorded bars");
         var altered = policy with { MaxQuantity = 2 };
         var alteredData = store.SaveDataset(new(Guid.NewGuid(),
             ResearchDatasetCapture.Hash(draft, bars, altered, null, null), draft.Id, data.AsOfUtc, bars, altered, null, null));
@@ -109,8 +116,9 @@ internal static partial class StrategyResearchChecks
         public Task<WorkerSignal> StepAsync(WorkerInput input, CancellationToken token)
         {
             Check(input.History.All(bar => bar.ClosesAtUtc <= input.Bar.OpensAtUtc), "candidate cannot see a later bar");
-            return Task.FromResult(input.Position == 0 && input.Bar.Close < 95 ? new WorkerSignal(true, "BUY", 3) :
-                input.Position > 0 && input.Bar.Close > 120 ? new WorkerSignal(true, "SELL", 1) : new WorkerSignal(true, "HOLD", 0));
+            var signal = input.Position == 0 && input.Bar.Close < 95 ? new WorkerSignal(true, "BUY", 3) :
+                input.Position > 0 && input.Bar.Close > 120 ? new WorkerSignal(true, "SELL", 1) : new WorkerSignal(true, "HOLD", 0);
+            return Task.FromResult(signal with { Traces = [new("평가 가격", WorkerTraceKind.Line, input.Bar.Close)] });
         }
         public void Dispose() { }
     }
