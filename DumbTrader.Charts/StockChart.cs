@@ -30,6 +30,14 @@ public sealed class StockChart : UserControl
         nameof(Compact), typeof(bool), typeof(StockChart),
         new FrameworkPropertyMetadata(false, (sender, _) => ((StockChart)sender).UpdateHeaderLayout()));
 
+    public static readonly DependencyProperty IsDarkThemeProperty = DependencyProperty.Register(
+        nameof(IsDarkTheme), typeof(bool), typeof(StockChart),
+        new FrameworkPropertyMetadata(false, (sender, _) => ((StockChart)sender).UpdateAppearance()));
+
+    public static readonly DependencyProperty HeaderButtonStyleProperty = DependencyProperty.Register(
+        nameof(HeaderButtonStyle), typeof(Style), typeof(StockChart),
+        new FrameworkPropertyMetadata(null, (sender, args) => ((StockChart)sender).SetHeaderButtonStyle((Style?)args.NewValue)));
+
     private readonly TextBlock _title = new() { FontSize = 18, FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _summary = new()
     {
@@ -40,6 +48,7 @@ public sealed class StockChart : UserControl
     private readonly Button _latest = new() { Content = "최신으로", Padding = new Thickness(12, 4, 12, 4) };
     private readonly StrategyFilterButton _strategies = new();
     private readonly DockPanel _header = new();
+    private readonly DockPanel _body = new() { ClipToBounds = true };
     private readonly ChartSurface _surface;
 
     static StockChart() => FontFamilyProperty.OverrideMetadata(typeof(StockChart),
@@ -48,9 +57,6 @@ public sealed class StockChart : UserControl
     public StockChart()
     {
         _surface = new ChartSurface(this);
-        _title.Foreground = ChartSurface.Ink;
-        _summary.Foreground = ChartSurface.Ink;
-        _metadata.Foreground = ChartSurface.Muted;
         _latest.Click += (_, _) => GoToLatest();
         _latest.VerticalAlignment = VerticalAlignment.Top;
         DockPanel.SetDock(_latest, Dock.Right);
@@ -65,11 +71,11 @@ public sealed class StockChart : UserControl
         _header.Children.Add(text);
         _header.SizeChanged += (_, e) => _summary.Height = Compact || e.NewSize.Width >= 820 ? 18 : 36;
         DockPanel.SetDock(_header, Dock.Top);
-        var body = new DockPanel { Background = Brushes.White, ClipToBounds = true };
-        body.Children.Add(_header);
-        body.Children.Add(_surface);
-        Content = body;
+        _body.Children.Add(_header);
+        _body.Children.Add(_surface);
+        Content = _body;
         AutomationProperties.SetName(_surface, "시세 차트");
+        UpdateAppearance();
         UpdateHeaderLayout();
         SetData(null);
     }
@@ -102,6 +108,39 @@ public sealed class StockChart : UserControl
     {
         get => (bool)GetValue(CompactProperty);
         set => SetValue(CompactProperty, value);
+    }
+
+    public bool IsDarkTheme
+    {
+        get => (bool)GetValue(IsDarkThemeProperty);
+        set => SetValue(IsDarkThemeProperty, value);
+    }
+
+    public Style? HeaderButtonStyle
+    {
+        get => (Style?)GetValue(HeaderButtonStyleProperty);
+        set => SetValue(HeaderButtonStyleProperty, value);
+    }
+
+    private void SetHeaderButtonStyle(Style? style)
+    {
+        if (style is null)
+        {
+            _latest.ClearValue(StyleProperty);
+            _strategies.ClearValue(StyleProperty);
+            return;
+        }
+        _latest.Style = style;
+        _strategies.Style = style;
+    }
+
+    private void UpdateAppearance()
+    {
+        _surface.UpdateAppearance(IsDarkTheme);
+        _body.Background = _surface.SurfaceBrush;
+        _title.Foreground = _surface.Ink;
+        _summary.Foreground = _surface.Ink;
+        _metadata.Foreground = _surface.Muted;
     }
 
     /// <summary>Queue a bar for the current data snapshot on the control's dispatcher.</summary>

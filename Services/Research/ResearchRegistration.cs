@@ -25,6 +25,8 @@ internal static class ResearchRegistration
         services.AddSingleton<ResearchReadService>();
         services.AddSingleton<ResearchPlanner>();
         services.AddSingleton<ResearchAnalysis>();
+        services.AddSingleton<BrokerQueryCatalog>();
+        services.AddSingleton<BrokerQueryMcpService>();
         services.AddSingleton<ResearchRuntime>();
         services.AddSingleton<PerformanceMarketRecorder>();
         services.AddSingleton<StrategyResearchCommands>();

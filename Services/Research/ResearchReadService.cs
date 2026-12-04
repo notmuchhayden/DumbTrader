@@ -24,6 +24,7 @@ internal sealed class ResearchReadService(ResearchStore store)
         var key = id.ToString("N");
         if (store.FindEvidence(key) is { } observation) return new { schemaVersion = 1, observation };
         if (store.FindSnapshotEvidence(key) is { } snapshot) return new { schemaVersion = 1, snapshot };
+        if (store.FindBrokerQueryEvidence(key) is { } brokerQuery) return new { schemaVersion = 1, brokerQuery };
         throw Missing();
     }
 

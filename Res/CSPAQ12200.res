@@ -1,7 +1,7 @@
 BEGIN_FUNCTION_MAP
-	.Func,현물계좌예수금 주문가능금액 총평가 조회,CSPAQ12200,SERVICE=CSPAQ12200,headtype=B,CREATOR=이상은,CREDATE=2015/04/13 08:41:27;
-	BEGIN_DATA_MAP
-	CSPAQ12200InBlock1,In(*EMPTY*),input;
+    .Func,현물계좌예수금 주문가능금액 총평가 조회,CSPAQ12200,SERVICE=CSPAQ12200,headtype=B,CREATOR=이석,CREDATE=2026-03-25 13:28:53;
+    BEGIN_DATA_MAP    
+    	CSPAQ12200InBlock1,In(*EMPTY*),input;
 	begin
 		레코드갯수, RecCnt, RecCnt, long, 5
 		관리지점번호, MgmtBrnNo, MgmtBrnNo, char, 3;
@@ -9,7 +9,7 @@ BEGIN_FUNCTION_MAP
 		비밀번호, Pwd, Pwd, char, 8;
 		잔고생성구분, BalCreTp, BalCreTp, char, 1;
 	end
-	CSPAQ12200OutBlock1,In(*EMPTY*),output;
+    	CSPAQ12200OutBlock1,In(*EMPTY*),output;
 	begin
 		레코드갯수, RecCnt, RecCnt, long, 5
 		관리지점번호, MgmtBrnNo, MgmtBrnNo, char, 3;
@@ -77,6 +77,7 @@ BEGIN_FUNCTION_MAP
 		추가신용담보대용, AddCrdtPldgSubst, AddCrdtPldgSubst, long, 16;
 		매도대금담보대출금액, CslLoanAmtdt1, CslLoanAmtdt1, long, 16;
 		처분제한금액, DpslRestrcAmt, DpslRestrcAmt, long, 16;
+		미수불가주문가능금액, RcvblUablOrdAbleAmt, RcvblUablOrdAbleAmt, long, 16;
 	end
-	END_DATA_MAP
+    END_DATA_MAP
 END_FUNCTION_MAP

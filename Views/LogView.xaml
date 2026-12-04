@@ -5,7 +5,7 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              mc:Ignorable="d">
     <Grid>
-        <Border Background="{StaticResource Brush.CardAlt}" BorderBrush="{StaticResource Brush.Border}" BorderThickness="1" Padding="8,2">
+        <Border Background="{DynamicResource Brush.CardAlt}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Padding="8,2">
             <Grid>
                 <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
                 <Button Grid.Row="0" Content="전체 복사" Command="{Binding CopyLogsCommand}"
@@ -14,7 +14,7 @@
                          IsReadOnly="True" IsReadOnlyCaretVisible="True" AcceptsReturn="True"
                          TextWrapping="NoWrap" VerticalScrollBarVisibility="Auto"
                          HorizontalScrollBarVisibility="Auto" BorderThickness="0"
-                         Background="Transparent" Foreground="{StaticResource Brush.TextPrimary}"
+                         Background="Transparent" Foreground="{DynamicResource Brush.TextPrimary}"
                          FontFamily="Consolas" FontSize="12" />
             </Grid>
         </Border>

@@ -3,13 +3,13 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  Title="설정 · 로컬 MCP" Width="680" Height="560" MinWidth="560" MinHeight="430"
  WindowStartupLocation="CenterOwner" FontFamily="{StaticResource AppFont}"
- Foreground="{StaticResource Brush.TextPrimary}" Background="{StaticResource Brush.Background}">
+ Foreground="{DynamicResource Brush.TextPrimary}" Background="{DynamicResource Brush.Background}">
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel Margin="18">
             <TextBlock Text="로컬 MCP" FontSize="21" FontWeight="SemiBold" />
             <CheckBox x:Name="BridgeEnabled" Content="로컬 MCP 브리지 사용" Margin="0,12,0,5"
                       Click="BridgeEnabled_Click" />
-            <TextBlock x:Name="DatabasePath" Foreground="{StaticResource Brush.TextSecondary}"
+            <TextBlock x:Name="DatabasePath" Foreground="{DynamicResource Brush.TextSecondary}"
                        TextWrapping="Wrap" Margin="0,0,0,14"/>
             <Border Style="{StaticResource PanelSurface}">
                 <StackPanel>
@@ -24,6 +24,7 @@
                         <CheckBox x:Name="MarketScope" Content="시세" IsChecked="True" Margin="0,0,14,0" />
                         <CheckBox x:Name="SignalScope" Content="신호" Margin="0,0,14,0" />
                         <CheckBox x:Name="ResearchScope" Content="연구 기록" />
+                        <CheckBox x:Name="BrokerQueryScope" Content="증권사 시장 조회" Margin="14,0,0,0" />
                         <CheckBox x:Name="DraftScope" Content="초안 제출" Margin="14,0,0,0" />
                         <CheckBox x:Name="BacktestScope" Content="과거 재생 작업" Margin="14,0,0,0" />
                         <CheckBox x:Name="PaperScope" Content="그림자·모의 운용" Margin="14,0,0,0" />

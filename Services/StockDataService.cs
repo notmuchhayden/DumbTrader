@@ -5,16 +5,12 @@ using System.Globalization;
 namespace DumbTrader.Services
 {
     /// <summary>
-    /// 증권(주식) 데이터 요청을 담당하는 서비스. IXAQueryService를 래핑하여 더 직관적인 API 제공
+    /// 주식 조회 응답을 차트와 시세 모델로 변환하고 갱신을 알린다.
     /// </summary>
     public class StockDataService : IStockDataService
     {
-        private readonly Dictionary<string, IXAQueryService> _xaQueryServices;
-        private readonly Dictionary<string, string> _queryResources = new(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<string, XA_DATASETLib._IXAQueryEvents_ReceiveDataEventHandler> _queryHandlers = new(StringComparer.OrdinalIgnoreCase);
-        private readonly DumbTraderDbContext _dbContext;
-        private readonly XingTrQuerySchedulerService _queryScheduler;
-        private (string Symbol, DateTime MarketTime)? _minuteRequest;
+        private readonly IDbContextFactory<DumbTraderDbContext> _contexts;
+        private readonly XingQueryExecutor _queries;
         public event EventHandler<IReadOnlyList<StockMinuteBar>>? StockMinuteBarsUpdated;
 
         // 이벤트 핸들러 목록
@@ -23,42 +19,28 @@ namespace DumbTrader.Services
         public event EventHandler? StockListUpdated; // (t8430)
         public event EventHandler<StockChartDataInfo>? StockChartDataInfoUpdated; // (t8410)
 
-        public StockDataService(DumbTraderDbContext dbContext, XingTrQuerySchedulerService queryScheduler)
+        public StockDataService(IDbContextFactory<DumbTraderDbContext> contexts, XingQueryExecutor queries)
         {
-            _dbContext = dbContext;
-            _queryScheduler = queryScheduler;
-
-            _xaQueryServices = new Dictionary<string, IXAQueryService>();
-            AddQuery("t1101", "Res\\t1101.res", t1101ReceiveData);
-            AddQuery("t8407", "Res\\t8407.res", t8407ReceiveData);
-            AddQuery("t8410", "Res\\t8410.res", t8410ReceiveData);
-            AddQuery("t1302", "Res\\t1302.res", ReceiveStockMinuteBars);
-            AddQuery("t8430", "Res\\t8430.res", t8430ReceiveData);
+            _contexts = contexts;
+            _queries = queries;
         }
 
         public bool RequestLatestStockMinuteBars(string symbol, DateTime marketDate)
         {
-            var query = GetQueryService("t1302");
-            return query is not null && EnqueueQuery("t1302", query, () =>
+            if (string.IsNullOrWhiteSpace(symbol) || StockMinuteBarStore.MarketNow.Date != marketDate.Date) return false;
+            DateTime marketTime = default;
+            return _queries.TryReadResource("t1302", query =>
             {
-                var marketTime = StockMinuteBarStore.MarketNow;
-                if (marketTime.Date != marketDate.Date) return -1;
-                _minuteRequest = (symbol, marketTime);
-                const string block = "t1302InBlock";
-                query.ClearBlockdata(block);
-                query.SetFieldData(block, "shcode", 0, symbol);
-                query.SetFieldData(block, "gubun", 0, "1");
-                query.SetFieldData(block, "time", 0, "");
-                query.SetFieldData(block, "cnt", 0, "060");
-                query.SetFieldData(block, "exchgubun", 0, "K");
-                return query.Request(false);
-            });
+                marketTime = StockMinuteBarStore.MarketNow;
+                if (marketTime.Date != marketDate.Date)
+                    throw new XingQueryException("expired", "거래일이 변경되었습니다.");
+                XingTrInput.Set(query, "t1302InBlock", ("shcode", symbol), ("gubun", "1"),
+                    ("time", ""), ("cnt", "060"), ("exchgubun", "K"));
+            }, result => ReceiveStockMinuteBars(result, symbol, marketTime), priority: XingRequestPriority.Background);
         }
 
-        private void ReceiveStockMinuteBars(string trCode)
+        private void ReceiveStockMinuteBars(XingTrResponse query, string symbol, DateTime marketTime)
         {
-            if (_minuteRequest is not { } request || GetQueryService(trCode) is not { } query) return;
-            _minuteRequest = null;
             const string block = "t1302OutBlock1";
             var bars = new List<StockMinuteBar>();
             for (var row = 0; row < query.GetBlockCount(block); row++)
@@ -66,111 +48,42 @@ namespace DumbTrader.Services
                 string Field(string field) => query.GetFieldData(block, field, row).Trim();
                 if (!DateTime.TryParseExact(Field("chetime"), "HHmmss", CultureInfo.InvariantCulture,
                     DateTimeStyles.None, out var time)) continue;
-                var minute = request.MarketTime.Date.AddHours(time.Hour).AddMinutes(time.Minute);
-                if (minute.AddMinutes(1) > request.MarketTime) continue;
+                var minute = marketTime.Date.AddHours(time.Hour).AddMinutes(time.Minute);
+                if (minute.AddMinutes(1) > marketTime) continue;
                 if (!long.TryParse(Field("open"), out var open) || !long.TryParse(Field("high"), out var high)
                     || !long.TryParse(Field("low"), out var low) || !long.TryParse(Field("close"), out var close)
                     || !long.TryParse(Field("cvolume"), out var volume)
                     || open <= 0 || close <= 0 || low <= 0 || high < Math.Max(open, close)
                     || low > Math.Min(open, close) || volume < 0) continue;
-                bars.Add(new(request.Symbol, minute.ToString("yyyyMMdd", CultureInfo.InvariantCulture),
+                bars.Add(new(symbol, minute.ToString("yyyyMMdd", CultureInfo.InvariantCulture),
                     minute.ToString("HHmm", CultureInfo.InvariantCulture), open, high, low, close, volume, true));
             }
             if (bars.Count > 0) StockMinuteBarsUpdated?.Invoke(this, bars);
         }
 
-        private void AddQuery(string trCode, string resourcePath, XA_DATASETLib._IXAQueryEvents_ReceiveDataEventHandler handler)
+        private bool ExecuteStockChartRequest(string shcode, DateTime sdate, DateTime edate, XingRequestPriority priority)
         {
-            _queryResources[trCode] = resourcePath;
-            _queryHandlers[trCode] = handler;
-            _xaQueryServices[trCode] = CreateQuery(trCode, resourcePath, handler);
-        }
-
-        private IXAQueryService CreateQuery(string trCode, string resourcePath, XA_DATASETLib._IXAQueryEvents_ReceiveDataEventHandler handler)
-        {
-            var query = new XAQueryService();
-            if (!query.LoadFromResFile(resourcePath))
-                throw new InvalidOperationException($"주식 TR 리소스 로드 실패: {resourcePath}");
-            query.AddReceiveDataEventHandler(code =>
-            {
-                if (!ReferenceEquals(GetQueryService(trCode), query)) return;
-                try
-                {
-                    handler(code);
-                }
-                finally
-                {
-                    _queryScheduler.Complete(trCode, query);
-                }
-            });
-            query.AddReceiveMessageEventHandler((bool isSystemError, string messageCode, string message) =>
-            {
-                if (isSystemError && ReferenceEquals(GetQueryService(trCode), query))
-                    _queryScheduler.Fail(trCode, query, $"{messageCode}: {message}");
-            });
-            return query;
-        }
-
-        private void ReplaceQuery(string trCode, IXAQueryService expectedQuery)
-        {
-            if (!ReferenceEquals(GetQueryService(trCode), expectedQuery)) return;
-            _xaQueryServices[trCode] = CreateQuery(trCode, _queryResources[trCode], _queryHandlers[trCode]);
-            if (expectedQuery is IDisposable disposable) disposable.Dispose();
-        }
-
-        private bool EnqueueQuery(string trCode, IXAQueryService query, Func<int> send)
-        {
-            return _queryScheduler.Enqueue(trCode, query, send,
-                resetQuery: () => ReplaceQuery(trCode, query),
-                onRejected: reason => Console.WriteLine($"[{trCode}] {reason}"));
-        }
-
-        private bool ExecuteStockChartRequest(string shcode, DateTime sdate, DateTime edate)
-        {
-            var t8410 = GetQueryService("t8410");
-            if (t8410 == null)
-                return false;
-            return EnqueueQuery("t8410", t8410, () =>
-            {
-                t8410.ClearBlockdata("t8410InBlock");
-                t8410.SetFieldData("t8410InBlock", "shcode", 0, shcode);
-                t8410.SetFieldData("t8410InBlock", "gubun", 0, "2");
-                t8410.SetFieldData("t8410InBlock", "qrycnt", 0, "2000");
-                t8410.SetFieldData("t8410InBlock", "sdate", 0, sdate.ToString("yyyyMMdd"));
-                t8410.SetFieldData("t8410InBlock", "edate", 0, edate.ToString("yyyyMMdd"));
-                t8410.SetFieldData("t8410InBlock", "cts_date", 0, "");
-                t8410.SetFieldData("t8410InBlock", "comp_yn", 0, "Y");
-                t8410.SetFieldData("t8410InBlock", "sujung", 0, "Y");
-                return t8410.Request(false);
-            });
-        }
-
-        //tcode로 IXAQueryService 가져오기
-        public IXAQueryService? GetQueryService(string tcode)
-        {
-            _xaQueryServices.TryGetValue(tcode, out var service);
-            return service;
+            return _queries.TryReadResource("t8410", query => XingTrInput.Set(query, "t8410InBlock",
+                ("shcode", shcode), ("gubun", "2"), ("qrycnt", "2000"),
+                ("sdate", sdate.ToString("yyyyMMdd", CultureInfo.InvariantCulture)),
+                ("edate", edate.ToString("yyyyMMdd", CultureInfo.InvariantCulture)),
+                ("cts_date", ""), ("comp_yn", "Y"), ("sujung", "Y")),
+                result => t8410ReceiveData(result, shcode), priority: priority, decompress: "t8410OutBlock1");
         }
 
         // 주식 현재가 호가 조회 (t1101)
         public bool RequestCurrentAskBidPrice(string shcode)
         {
-            var t1101 = GetQueryService("t1101");
-            if (t1101 == null)
-                return false;
-            return EnqueueQuery("t1101", t1101, () =>
-            {
-                t1101.ClearBlockdata("t1101InBlock");
-                t1101.SetFieldData("t1101InBlock", "shcode", 0, shcode);
-                return t1101.Request(false);
-            });
+            if (string.IsNullOrWhiteSpace(shcode)) return false;
+            shcode = shcode.Trim().ToUpperInvariant();
+            return _queries.TryReadResource("t1101",
+                query => XingTrInput.Set(query, "t1101InBlock", ("shcode", shcode)),
+                result => t1101ReceiveData(result, shcode), sharedInput: shcode);
         }
         // 주식 현재가 호가 데이터 수신 처리
-        private void t1101ReceiveData(string trcode)
+        private void t1101ReceiveData(XingTrResponse t1101, string shcode)
         {
-            var t1101 = GetQueryService("t1101");
-            if (t1101 == null)
-                return;
+            if (t1101.GetFieldData("t1101OutBlock", "shcode", 0).Trim() != shcode.Trim()) return;
             var currentStockPrice = new StockCurrentAskBidPriceData
             {
                 hname = t1101.GetFieldData("t1101OutBlock", "hname", 0).Trim(),
@@ -224,65 +137,52 @@ namespace DumbTrader.Services
         // 주식 현재가 조회 (t8407)
         public bool RequestCurrentPrice(string shcode, int num)
         {
-            var t8407 = GetQueryService("t8407");
-            if (t8407 == null)
-                return false;
-            return EnqueueQuery("t8407", t8407, () =>
-            {
-                t8407.ClearBlockdata("t8407InBlock");
-                t8407.SetFieldData("t8407InBlock", "nrec", 0, num.ToString());
-                t8407.SetFieldData("t8407InBlock", "shcode", 0, shcode);
-                return t8407.Request(false);
-            });
+            if (num is < 1 or > 50 || string.IsNullOrWhiteSpace(shcode)) return false;
+            var codes = shcode.Trim().ToUpperInvariant();
+            if (codes.Length != num * 6 || !codes.All(char.IsAsciiLetterOrDigit)) return false;
+            var requested = Enumerable.Range(0, num).Select(index => codes.Substring(index * 6, 6)).ToHashSet(StringComparer.Ordinal);
+            return _queries.TryReadResource("t8407", query => XingTrInput.Set(query, "t8407InBlock",
+                ("nrec", num.ToString(CultureInfo.InvariantCulture)), ("shcode", codes)),
+                response => ReceiveCurrentPrices(response, requested), sharedInput: codes);
         }
 
         // 주식 현재가 데이터 수신 처리
-        private void t8407ReceiveData(string trcode)
+        private void ReceiveCurrentPrices(XingTrResponse response, HashSet<string> requested)
         {
-            var t8407 = GetQueryService("t8407");
-            if (t8407 == null)
-                return;
-            var currentStockPrice = new StockCurrentPriceData
+            const string block = "t8407OutBlock1";
+            for (var index = 0; index < response.GetBlockCount(block); index++)
             {
-                shcode = t8407.GetFieldData("t8407OutBlock", "shcode", 0).Trim(),
-                hname = t8407.GetFieldData("t8407OutBlock", "hname", 0).Trim(),
-                price = int.Parse(t8407.GetFieldData("t8407OutBlock", "price", 0).Trim()),
-                sign = t8407.GetFieldData("t8407OutBlock", "sign", 0).Trim(),
-                change = int.Parse(t8407.GetFieldData("t8407OutBlock", "change", 0).Trim()),
-                diff = float.Parse(t8407.GetFieldData("t8407OutBlock", "diff", 0).Trim()),
-                volume = long.Parse(t8407.GetFieldData("t8407OutBlock", "volume", 0).Trim()),
-                offerho = int.Parse(t8407.GetFieldData("t8407OutBlock", "offerho", 0).Trim()),
-                bidho = int.Parse(t8407.GetFieldData("t8407OutBlock", "bidho", 0).Trim()),
-                cvolume = int.Parse(t8407.GetFieldData("t8407OutBlock", "cvolume", 0).Trim()),
-                chdegree = float.Parse(t8407.GetFieldData("t8407OutBlock", "chdegree", 0).Trim()),
-                open = int.Parse(t8407.GetFieldData("t8407OutBlock", "open", 0).Trim()),
-                high = int.Parse(t8407.GetFieldData("t8407OutBlock", "high", 0).Trim()),
-                low = int.Parse(t8407.GetFieldData("t8407OutBlock", "low", 0).Trim()),
-                value = long.Parse(t8407.GetFieldData("t8407OutBlock", "value", 0).Trim()),
-                offerrem = long.Parse(t8407.GetFieldData("t8407OutBlock", "offerrem", 0).Trim()),
-                bidrem = long.Parse(t8407.GetFieldData("t8407OutBlock", "bidrem", 0).Trim()),
-                totofferrem = long.Parse(t8407.GetFieldData("t8407OutBlock", "totofferrem", 0).Trim()),
-                totbidrem = long.Parse(t8407.GetFieldData("t8407OutBlock", "totbidrem", 0).Trim()),
-                jnilclose = int.Parse(t8407.GetFieldData("t8407OutBlock", "jnilclose", 0).Trim()),
-                uplmtprice = int.Parse(t8407.GetFieldData("t8407OutBlock", "uplmtprice", 0).Trim()),
-                dnlmtprice = int.Parse(t8407.GetFieldData("t8407OutBlock", "dnlmtprice", 0).Trim())
-            };
-            CurrentPriceDataUpdated?.Invoke(this, currentStockPrice);
+                string Field(string name) => response.GetFieldData(block, name, index).Trim();
+                int Int(string name) => int.Parse(Field(name), CultureInfo.InvariantCulture);
+                long Long(string name) => long.Parse(Field(name), CultureInfo.InvariantCulture);
+                float Single(string name) => float.Parse(Field(name), CultureInfo.InvariantCulture);
+                var symbol = Field("shcode");
+                if (!requested.Contains(symbol)) continue;
+                var price = new StockCurrentPriceData
+                {
+                    shcode = symbol, hname = Field("hname"), price = Int("price"), sign = Field("sign"),
+                    change = Int("change"), diff = Single("diff"), volume = Long("volume"),
+                    offerho = Int("offerho"), bidho = Int("bidho"), cvolume = Int("cvolume"), chdegree = Single("chdegree"),
+                    open = Int("open"), high = Int("high"), low = Int("low"), value = Long("value"),
+                    offerrem = Long("offerrem"), bidrem = Long("bidrem"), totofferrem = Long("totofferrem"),
+                    totbidrem = Long("totbidrem"), jnilclose = Int("jnilclose"), uplmtprice = Int("uplmtprice"), dnlmtprice = Int("dnlmtprice")
+                };
+                CurrentPriceDataUpdated?.Invoke(this, price);
+            }
         }
 
         // 주식차트(년월일) 데이터 요청 (t8410)
-        public bool RequestStockChartData(string shcode, DateTime sdate, DateTime edate)
+        public bool RequestStockChartData(string shcode, DateTime sdate, DateTime edate,
+            XingRequestPriority priority = XingRequestPriority.Interactive)
         {
             if (string.IsNullOrWhiteSpace(shcode) || sdate > edate) return false;
-            return ExecuteStockChartRequest(shcode, sdate, edate);
+            return ExecuteStockChartRequest(shcode, sdate, edate, priority);
         }
 
         // 주식차트(년월일) 데이터 수신 처리
-        private void t8410ReceiveData(string trcode)
+        private void t8410ReceiveData(XingTrResponse t8410, string shcode)
         {
-            var t8410 = GetQueryService("t8410");
-            if (t8410 == null)
-                return;
+            if (t8410.GetFieldData("t8410OutBlock", "shcode", 0).Trim() != shcode.Trim()) return;
             StockChartDataInfo stockChartDataInfo = new StockChartDataInfo()
             {
                 // t8410OutBlock (단일 정보)
@@ -307,15 +207,8 @@ namespace DumbTrader.Services
                 svi_dnlmtprice = int.Parse(t8410.GetFieldData("t8410OutBlock", "svi_dnlmtprice", 0).Trim())
             };
 
-            // t8410OutBlock1 (복수 정보)
-            int decompSize = t8410.Decompress("t8410OutBlock1"); // 압축 해제
-            if (decompSize < 0)
-            {
-                // TODO : 압축 해제 실패 처리
-                return;
-            }
-
-            var received = DateTime.UtcNow;
+            using var db = _contexts.CreateDbContext();
+            var received = t8410.ReceivedAtUtc;
             var marketDate = TimeZoneInfo.ConvertTimeFromUtc(received, MarketTime.Seoul).Date;
             var currentDate = MarketTime.DateKey(marketDate);
             int count = t8410.GetBlockCount("t8410OutBlock1");
@@ -348,17 +241,17 @@ namespace DumbTrader.Services
                     data.SessionClose = stockChartDataInfo.e_time;
                 }
 
-                var existingData = _dbContext.StockChartDatas.Find(data.shcode, data.date);
+                var existingData = db.StockChartDatas.Find(data.shcode, data.date);
                 if (existingData == null)
                 {
-                    _dbContext.StockChartDatas.Add(data);
+                    db.StockChartDatas.Add(data);
                 }
                 else
                 {
                     data.SessionOpen ??= existingData.SessionOpen;
                     data.SessionClose ??= existingData.SessionClose;
                     var previousReceipt = existingData.ReceivedAtUtc;
-                    var entry = _dbContext.Entry(existingData);
+                    var entry = db.Entry(existingData);
                     data.ReceivedAtUtc = previousReceipt;
                     entry.CurrentValues.SetValues(data);
                     var confirmsClose = MarketTime.TryTime(data.date, data.SessionClose ?? "153000", out var close)
@@ -369,7 +262,7 @@ namespace DumbTrader.Services
                 }
             }
 
-            _dbContext.SaveChanges();
+            db.SaveChanges();
 
             StockChartDataInfoUpdated?.Invoke(this, stockChartDataInfo);
         }
@@ -378,22 +271,13 @@ namespace DumbTrader.Services
         // 종목 리스트 요청 (t8430)
         public bool RequestStockList()
         {
-            var t8430 = GetQueryService("t8430");
-            if (t8430 == null)
-                return false;
-            return EnqueueQuery("t8430", t8430, () =>
-            {
-                t8430.ClearBlockdata("t8430InBlock");
-                t8430.SetFieldData("t8430InBlock", "gubun", 0, "0");
-                return t8430.Request(false);
-            });
+            return _queries.TryReadResource("t8430",
+                query => XingTrInput.Set(query, "t8430InBlock", ("gubun", "0")), t8430ReceiveData);
         }
         // 종목 리스트 가져오기
-        private void t8430ReceiveData(string trcode)
+        private void t8430ReceiveData(XingTrResponse t8430)
         {
-            var t8430 = GetQueryService("t8430");
-            if (t8430 == null)
-                return;
+            using var db = _contexts.CreateDbContext();
             int count = t8430.GetBlockCount("t8430OutBlock");
             for (int i = 0; i < count; i++)
             {
@@ -406,17 +290,17 @@ namespace DumbTrader.Services
                     gubun = t8430.GetFieldData("t8430OutBlock", "gubun", i).Trim()
                 };
                 // DB에 저장
-                var existingStock = _dbContext.Stocks.Find(stock.shcode);
+                var existingStock = db.Stocks.Find(stock.shcode);
                 if (existingStock == null)
                 {
-                    _dbContext.Stocks.Add(stock);
+                    db.Stocks.Add(stock);
                 }
                 else
                 {
-                    _dbContext.Stocks.Update(stock);
+                    db.Entry(existingStock).CurrentValues.SetValues(stock);
                 }
             }
-            _dbContext.SaveChanges();
+            db.SaveChanges();
 
             // 종목 리스트 업데이트 이벤트 발생
             StockListUpdated?.Invoke(this, EventArgs.Empty);
@@ -424,11 +308,13 @@ namespace DumbTrader.Services
 
         public async Task<List<StockInfo>> GetStockListAsync()
         {
-            return await _dbContext.Stocks.ToListAsync();
+            await using var db = await _contexts.CreateDbContextAsync();
+            return await db.Stocks.AsNoTracking().ToListAsync();
         }
         public List<StockInfo> GetStockList()
         {
-            return _dbContext.Stocks.ToList();
+            using var db = _contexts.CreateDbContext();
+            return db.Stocks.AsNoTracking().ToList();
         }
 
         // IStockDataService 구현

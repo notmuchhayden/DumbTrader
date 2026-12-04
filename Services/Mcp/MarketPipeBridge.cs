@@ -8,7 +8,8 @@ namespace DumbTrader.Services;
 
 internal sealed class MarketPipeBridge(ClientGrants grants, MarketReadService market, LoggingService logging,
     ResearchReadService? research = null, StrategyResearchCommands? commands = null,
-    StrategyOperationCommands? operations = null, ExecutionReadService? execution = null) : IDisposable
+    StrategyOperationCommands? operations = null, ExecutionReadService? execution = null,
+    BrokerQueryMcpService? brokerQueries = null) : IDisposable
 {
     private readonly object _gate = new();
     private CancellationTokenSource? _stop;
@@ -119,6 +120,7 @@ internal sealed class MarketPipeBridge(ClientGrants grants, MarketReadService ma
             ReadScope.Draft or ReadScope.Backtest => commands is not null,
             ReadScope.Paper => operations is not null,
             ReadScope.Execution => execution is not null && grant.Execution is not null,
+            ReadScope.BrokerQueries => brokerQueries is not null,
             _ => true
         };
         if (request.Tool == BridgeProtocol.ListTool)
@@ -133,6 +135,9 @@ internal sealed class MarketPipeBridge(ClientGrants grants, MarketReadService ma
             data = operations!.Execute(grant.Id, tool, request.Arguments);
         else if (tool.Scope == ReadScope.Execution)
             data = execution!.Read(grant.Execution!, tool, request.Arguments);
+        else if (tool.Scope == ReadScope.BrokerQueries)
+            data = brokerQueries!.Execute(grant.Id, tool, request.Arguments,
+                () => grants.Authenticate(request.ClientId, request.Credential)?.Scope.HasFlag(ReadScope.BrokerQueries) == true);
         else
             data = await market.ExecuteAsync(grant.Id, tool, request.Arguments, token).ConfigureAwait(false);
         return new(request.TraceId, JsonSerializer.SerializeToElement(data, BridgeProtocol.Json), null);

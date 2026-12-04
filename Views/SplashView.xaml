@@ -7,11 +7,10 @@
         Loaded="Window_Loaded">
     <Grid>
         <Image Source="/Assets/splash.png" Stretch="Uniform" />
-        <TextBlock Text="데이터를 불러오는 중입니다..." 
-                   HorizontalAlignment="Center" 
-                   VerticalAlignment="Bottom"
-                   Margin="0,0,0,20"
-                   FontSize="18"
-                   Foreground="White"/>
+        <Border Style="{StaticResource PanelSurface}" HorizontalAlignment="Center"
+                VerticalAlignment="Bottom" Padding="16,8" Margin="0,0,0,18">
+            <TextBlock Text="데이터를 불러오는 중입니다..." FontSize="15"
+                       Foreground="{DynamicResource Brush.TextPrimary}"/>
+        </Border>
     </Grid>
 </Window>

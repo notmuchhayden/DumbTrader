@@ -7,7 +7,8 @@ namespace DumbTrader.Mcp;
 [Flags]
 public enum ReadScope
 {
-    None = 0, Status = 1, Market = 2, Signals = 4, Research = 8, Draft = 16, Backtest = 32, Paper = 64, Execution = 128
+    None = 0, Status = 1, Market = 2, Signals = 4, Research = 8, Draft = 16, Backtest = 32, Paper = 64, Execution = 128,
+    BrokerQueries = 256
 }
 
 public sealed record ExecutionGrant(string AccountKey, string Alias);
@@ -56,7 +57,7 @@ public sealed class ClientGrants(string? path = null)
         name = name.Trim();
         if (name.Length is < 1 or > 40 || scope == ReadScope.None ||
             (scope & ~(ReadScope.Status | ReadScope.Market | ReadScope.Signals | ReadScope.Research |
-                       ReadScope.Draft | ReadScope.Backtest | ReadScope.Paper | ReadScope.Execution)) != 0)
+                       ReadScope.Draft | ReadScope.Backtest | ReadScope.Paper | ReadScope.Execution | ReadScope.BrokerQueries)) != 0)
             throw new ArgumentException("클라이언트 이름(1~40자)과 조회 권한을 선택하세요.");
         if (scope.HasFlag(ReadScope.Execution) && (execution is null || execution.AccountKey.Length != 64 ||
             !execution.AccountKey.All(Uri.IsHexDigit) || execution.Alias.Length is < 1 or > 24))

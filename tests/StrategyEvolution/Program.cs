@@ -117,6 +117,10 @@ static void VerifyWorkspaceTheme(string root)
         {
             var app = new DumbTrader.App();
             app.InitializeComponent();
+            app.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+            {
+                Source = new Uri("/DumbTrader;component/Views/Themes/Dark.xaml", UriKind.Relative)
+            });
             var detail = new DumbTrader.Views.OFutureDetailView();
             var detailTabs = (System.Windows.Controls.TabControl)detail.FindName("DetailTabs");
             var tabs = detailTabs.Items.Cast<System.Windows.Controls.TabItem>().ToArray();
@@ -158,12 +162,18 @@ static void VerifyWorkspaceTheme(string root)
             var hkd = usd with { CurrencyCode = "HKD", Deposit = "22,500.00" };
             var summaryData = new SummaryThemeSample([usd, hkd]);
             summary.DataContext = summaryData;
-            summary.Measure(new System.Windows.Size(720, double.PositiveInfinity));
-            summary.Arrange(new System.Windows.Rect(0, 0, 720, 100));
+            const double summaryWidth = 250;
+            const double workspaceHeight = 700;
+            summary.Measure(new System.Windows.Size(summaryWidth, double.PositiveInfinity));
+            summary.Arrange(new System.Windows.Rect(0, 0, summaryWidth, workspaceHeight));
             summary.UpdateLayout();
             Check(Equals(currency.SelectedItem, usd),
                 $"summary displays the first returned balance (items {currency.Items.Count}, index {currency.SelectedIndex}, binding {currency.GetBindingExpression(System.Windows.Controls.ItemsControl.ItemsSourceProperty)?.Status})");
-            Check(summary.DesiredSize.Height <= 100, $"populated summary fits in the docked strip (height {summary.DesiredSize.Height})");
+            var stockCard = (System.Windows.Controls.Border)summary.FindName("StockSummaryCard");
+            var futureCard = (System.Windows.Controls.Border)summary.FindName("FutureSummaryCard");
+            Check(summary.DesiredSize.Height <= workspaceHeight && stockCard.ActualHeight > 0 && futureCard.ActualHeight > 0 &&
+                futureCard.TranslatePoint(new System.Windows.Point(), stockCard).Y >= stockCard.ActualHeight,
+                $"populated account cards fit vertically in the right dock (height {summary.DesiredSize.Height})");
             currency.SelectedIndex = 1;
             Check(Equals(summaryData.SelectedFutureBalance, hkd), "summary can switch to another returned balance");
             var dashboard = new DumbTrader.Views.StockDashboardView
@@ -171,7 +181,8 @@ static void VerifyWorkspaceTheme(string root)
                 DataContext = new WorkspaceThemeSample()
             };
             var main = new System.Windows.Controls.DockPanel();
-            System.Windows.Controls.DockPanel.SetDock(summary, System.Windows.Controls.Dock.Top);
+            summary.Width = summaryWidth;
+            System.Windows.Controls.DockPanel.SetDock(summary, System.Windows.Controls.Dock.Right);
             main.Children.Add(summary);
             main.Children.Add(dashboard);
             var layout = new System.Windows.Controls.DockPanel
@@ -181,7 +192,7 @@ static void VerifyWorkspaceTheme(string root)
             System.Windows.Controls.DockPanel.SetDock(sidebar, System.Windows.Controls.Dock.Left);
             layout.Children.Add(sidebar);
             layout.Children.Add(main);
-            var size = new System.Windows.Size(1200, 700);
+            var size = new System.Windows.Size(1200, workspaceHeight);
             layout.Measure(size);
             layout.Arrange(new System.Windows.Rect(size));
             layout.UpdateLayout();

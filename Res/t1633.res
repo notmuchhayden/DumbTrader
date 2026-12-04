@@ -21,9 +21,9 @@ BEGIN_FUNCTION_MAP
 	t1633OutBlock1,출력1,output,occurs;
 	begin
 		일자,date,date,char,8;
-		KP200,jisu,jisu,float,6.2;
+		KP200,jisu,jisu,float,10.2;
 		대비구분,sign,sign,char,1;
-		대비,change,change,float,6.2;
+		대비,change,change,float,10.2;
 		전체순매수,tot3,tot3,long,12;
 		전체매수,tot1,tot1,long,12;
 		전체매도,tot2,tot2,long,12;

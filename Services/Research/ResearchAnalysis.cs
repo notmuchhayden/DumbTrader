@@ -15,8 +15,8 @@ internal sealed record ResearchJudgment(string InstrumentId, string Action, stri
 internal sealed record ResearchReview(Guid PriorDecisionId, string Outcome, string[] EvidenceIds, string Rationale, string NextCheck);
 internal sealed record ResearchAnalysisResult(string Title, string Summary, ResearchJudgment[] Judgments, ResearchReview[] Reviews);
 
-internal sealed class ResearchAnalysis(ResearchStore store, StrategyCandidateRepository strategies,
-    CodexStrategyGenerator codex, TimeProvider clock)
+internal sealed partial class ResearchAnalysis(ResearchStore store, StrategyCandidateRepository strategies,
+    CodexStrategyGenerator codex, TimeProvider clock, BrokerQueryCatalog? broker = null, ResearchOptionsStore? settings = null)
 {
     private const string Schema = """
         {
@@ -71,12 +71,20 @@ internal sealed class ResearchAnalysis(ResearchStore store, StrategyCandidateRep
                     request.ExpiresAtUtc, decisionDeadlineUtc = decisionDeadline, policyVersion = "observation-v1", input
                 });
             var hash = RoslynScriptRunner.ComputeHash(prompt);
-            if (!store.StartAttempt(lease, began, cli.Model, options.Effort, prompt, hash)) return;
+            if (!store.StartAttempt(lease, began, cli.Model, options.Effort, prompt, hash,
+                    options.BrokerQueries && broker is not null ? options.DailyAnalysisCalls : null))
+            {
+                if (options.BrokerQueries) store.Fail(lease, began, began, false, "분석 작업의 호출 예산 또는 임대가 만료되었습니다.");
+                return;
+            }
             using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token);
             attempt.CancelAfter(TimeSpan.FromSeconds(seconds - 1));
-            var result = await codex.ExecuteAsync<ResearchAnalysisResult>(Guid.NewGuid(), prompt, cli, options.Effort,
-                Schema, 64 * 1024, response => Valid(response, input, began, decisionDeadline), attempt.Token,
-                response => store.RecordResponse(lease, response)).ConfigureAwait(false);
+            var result = options.BrokerQueries && broker is not null
+                ? await AnalyzeWithBrokerAsync(broker, lease, options, cli, input, prompt, began, decisionDeadline, attempt.Token)
+                    .ConfigureAwait(false)
+                : await codex.ExecuteAsync<ResearchAnalysisResult>(Guid.NewGuid(), prompt, cli, options.Effort,
+                    Schema, 64 * 1024, response => Valid(response, input, began, decisionDeadline), attempt.Token,
+                    response => store.RecordResponse(lease, response)).ConfigureAwait(false);
             var completed = clock.GetUtcNow();
             if (completed >= request.ExpiresAtUtc || result.Judgments.Any(row => row.ValidUntilUtc <= completed))
             {
@@ -111,7 +119,8 @@ internal sealed class ResearchAnalysis(ResearchStore store, StrategyCandidateRep
         }
     }
 
-    internal static bool Valid(ResearchAnalysisResult result, ResearchAnalysisInput input, DateTimeOffset began, DateTimeOffset expiry)
+    internal static bool Valid(ResearchAnalysisResult result, ResearchAnalysisInput input, DateTimeOffset began, DateTimeOffset expiry,
+        IReadOnlyDictionary<string, string>? brokerEvidence = null)
     {
         if (!Text(result.Title, 120) || !Text(result.Summary, 2500) || result.Judgments is null || result.Reviews is null
             || result.Judgments.Length != input.Instruments.Length) return false;
@@ -130,6 +139,7 @@ internal sealed class ResearchAnalysis(ResearchStore store, StrategyCandidateRep
                 return false;
             var subject = "Stock/" + candidate.InstrumentId.Split('/')[^1];
             bool Allowed(string id) => (candidate.Snapshot is not null && id == candidate.EvidenceId)
+                || brokerEvidence is not null && brokerEvidence.TryGetValue(id, out var instrument) && instrument == candidate.InstrumentId
                 || evidenceById.TryGetValue(id, out var observation)
                 && (observation.Subject.StartsWith("Macro/", StringComparison.Ordinal) ||
                     candidate.InstrumentId.StartsWith("Stock/", StringComparison.Ordinal) && observation.Subject == subject);
@@ -142,7 +152,7 @@ internal sealed class ResearchAnalysis(ResearchStore store, StrategyCandidateRep
         var expected = input.Handoff?.PriorDecisionIds ?? [];
         var reviewIds = new HashSet<Guid>();
         var visible = input.Instruments.Where(row => row.Snapshot is not null).Select(row => row.EvidenceId)
-            .Concat(evidenceById.Keys).ToHashSet(StringComparer.Ordinal);
+            .Concat(evidenceById.Keys).Concat(brokerEvidence?.Keys ?? []).ToHashSet(StringComparer.Ordinal);
         return result.Reviews.Length == expected.Length && result.Reviews.All(review => review is not null
             && expected.Contains(review.PriorDecisionId) && reviewIds.Add(review.PriorDecisionId)
             && review.Outcome is "supported" or "refuted" or "deferred"

@@ -12,10 +12,15 @@ internal sealed partial class ChartSurface
         public double? Value(BarKey key) => Points.TryGetValue(key, out var point) ? point.Value : null;
     }
 
-    private static readonly TraceStyle[] TraceStyles =
+    private static readonly TraceStyle[] LightTraceStyles =
     [
         CreateTraceStyle(27, 118, 143), CreateTraceStyle(151, 66, 133), CreateTraceStyle(145, 85, 18),
         CreateTraceStyle(44, 99, 180), CreateTraceStyle(43, 121, 73), CreateTraceStyle(139, 76, 49)
+    ];
+    private static readonly TraceStyle[] DarkTraceStyles =
+    [
+        CreateTraceStyle(95, 210, 226), CreateTraceStyle(246, 143, 221), CreateTraceStyle(249, 189, 102),
+        CreateTraceStyle(135, 181, 255), CreateTraceStyle(114, 224, 166), CreateTraceStyle(255, 159, 136)
     ];
 
     private static TraceStyle CreateTraceStyle(byte red, byte green, byte blue) =>
@@ -34,6 +39,7 @@ internal sealed partial class ChartSurface
 
     private void FilterOverlays()
     {
+        var traceStyles = _owner.IsDarkTheme ? DarkTraceStyles : LightTraceStyles;
         bool Visible(string? name) => _owner.StrategySelector.Includes(name);
         _markers = (_data?.Markers ?? []).Where(marker => Visible(marker.Strategy)).ToLookup(marker => marker.Key);
         VisibleGuides = (_data?.PriceGuides ?? []).Where(guide => Visible(guide.Strategy)).ToArray();
@@ -49,7 +55,7 @@ internal sealed partial class ChartSurface
                     hash = unchecked((hash ^ c) * 16777619);
                 var hits = kind == ChartTraceKind.Condition
                     ? group.Where(p => p.Value.HasValue).ToLookup(p => p.Key) : null;
-                return new Trace(strategy, name, kind, TraceStyles[hash % TraceStyles.Length], points, hits);
+                return new Trace(strategy, name, kind, traceStyles[hash % traceStyles.Length], points, hits);
             }).ToArray();
     }
 
@@ -121,7 +127,7 @@ internal sealed partial class ChartSurface
                     var price = hit.Value!.Value;
                     var point = new Point(X(i, layout), layout.Price.Axis.Pixel(price, layout.Price.Bounds));
                     if (!layout.Price.Bounds.Contains(point)) continue;
-                    dc.DrawRectangle(Brushes.White, trace.Style.Stroke, new Rect(point.X - 3.5, point.Y - 3.5, 7, 7));
+                    dc.DrawRectangle(SurfaceBrush, trace.Style.Stroke, new Rect(point.X - 3.5, point.Y - 3.5, 7, 7));
                     _shownMarkers.Add((point, PointDetail(trace, hit)));
                 }
             }

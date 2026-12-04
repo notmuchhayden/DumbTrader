@@ -7,14 +7,14 @@
     xmlns:views="clr-namespace:DumbTrader.Views"
     mc:Ignorable="d"
     d:DesignHeight="600" d:DesignWidth="1200">
-    <Grid Background="{StaticResource Brush.Background}" Margin="8">
+    <Grid Background="{DynamicResource Brush.Background}" Margin="8">
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="220" />
             <ColumnDefinition Width="8" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
-        <Border Grid.Column="0" BorderBrush="{StaticResource Brush.Border}" BorderThickness="2" Background="{StaticResource Brush.Card}">
+        <Border Grid.Column="0" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="2" Background="{DynamicResource Brush.Card}">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="40" />
@@ -25,8 +25,8 @@
                 <DataGrid Grid.Row="1" ItemsSource="{Binding OFutureWatchlist}"
                           SelectedItem="{Binding SelectedOFutureContract, Mode=TwoWay}"
                           AutoGenerateColumns="False" IsReadOnly="True" CanUserResizeColumns="True"
-                          HeadersVisibility="Column" Foreground="{StaticResource Brush.TextPrimary}"
-                          Background="{StaticResource Brush.CardAlt}" BorderBrush="{StaticResource Brush.Border}"
+                          HeadersVisibility="Column" Foreground="{DynamicResource Brush.TextPrimary}"
+                          Background="{DynamicResource Brush.CardAlt}" BorderBrush="{DynamicResource Brush.Border}"
                           BorderThickness="1">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="계약명" Binding="{Binding Name}" Width="*" />
@@ -37,14 +37,14 @@
         </Border>
 
         <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Center" VerticalAlignment="Stretch"
-                      Background="Gray" ShowsPreview="True" />
+                      Background="{DynamicResource Brush.Border}" ShowsPreview="True" />
 
         <Grid Grid.Column="2">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
-            <GroupBox Grid.Row="0" Header="해외선물 계약 정보" Background="{StaticResource Brush.CardAlt}" Margin="0,0,0,8">
+            <GroupBox Grid.Row="0" Header="해외선물 계약 정보" Background="{DynamicResource Brush.CardAlt}" Margin="0,0,0,8">
                 <WrapPanel Margin="6">
                     <StackPanel Orientation="Horizontal" Margin="4">
                         <TextBlock Text="계약명" FontWeight="Bold" Margin="0,0,6,0" />
@@ -78,9 +78,9 @@
                 </WrapPanel>
             </GroupBox>
 
-            <TabControl x:Name="DetailTabs" Grid.Row="1" Background="{StaticResource Brush.CardAlt}">
+            <TabControl x:Name="DetailTabs" Grid.Row="1" Background="{DynamicResource Brush.CardAlt}">
               <TabItem Header="과거 데이터">
-               <GroupBox Header="해외선물 과거 데이터" Background="{StaticResource Brush.CardAlt}">
+               <GroupBox Header="해외선물 과거 데이터" Background="{DynamicResource Brush.CardAlt}">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -96,9 +96,9 @@
                         </Grid.ColumnDefinitions>
                         <DataGrid Grid.Column="0" ItemsSource="{Binding ChartData}" AutoGenerateColumns="False"
                                   IsReadOnly="True" CanUserResizeColumns="True" HeadersVisibility="Column"
-                                  Foreground="{StaticResource Brush.TextPrimary}" Background="{StaticResource Brush.CardAlt}"
+                                  Foreground="{DynamicResource Brush.TextPrimary}" Background="{DynamicResource Brush.CardAlt}"
                                   ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                                  BorderBrush="{StaticResource Brush.Border}" BorderThickness="1">
+                                  BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="계약코드" Binding="{Binding Symbol}" Width="Auto" />
                                 <DataGridTextColumn Header="날짜" Binding="{Binding Date}" Width="Auto" />
@@ -111,7 +111,7 @@
                         </DataGrid>
                         <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Center" VerticalAlignment="Stretch"
                                       ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
-                                      Background="{StaticResource Brush.Border}" ShowsPreview="True" />
+                                      Background="{DynamicResource Brush.Border}" ShowsPreview="True" />
                         <charts:StockChart x:Name="HistoryChart" Grid.Column="2" Data="{Binding DisplayChart}"
                                            ShowIndicators="False" InitialVisibleBars="61" />
                     </Grid>
@@ -151,12 +151,12 @@
                       <TextBlock Text="{Binding StrategyViewModel.SimulationStatus}" TextWrapping="Wrap" Margin="0,0,0,6" />
                       <TextBlock Text="{Binding StrategyViewModel.ResultSummary}" TextWrapping="Wrap" FontWeight="SemiBold" />
                       <TextBlock Text="이전 봉 종가 신호를 다음 봉 시가에 적용합니다. 틱 가치와 증거금은 계약 정보를 사용하며 손익은 계약 통화로 표시합니다."
-                                 TextWrapping="Wrap" Margin="0,10,0,0" Foreground="{StaticResource Brush.TextSecondary}" />
+                                 TextWrapping="Wrap" Margin="0,10,0,0" Foreground="{DynamicResource Brush.TextSecondary}" />
                     </StackPanel>
                   </ScrollViewer>
                   <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Center" VerticalAlignment="Stretch"
                                 ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
-                                Background="{StaticResource Brush.Border}" ShowsPreview="True" />
+                                Background="{DynamicResource Brush.Border}" ShowsPreview="True" />
                   <Grid Grid.Column="2" Margin="8,12,12,12">
                     <Grid.RowDefinitions>
                       <RowDefinition Height="Auto" />

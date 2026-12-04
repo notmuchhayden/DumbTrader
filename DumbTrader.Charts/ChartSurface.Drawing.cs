@@ -5,40 +5,6 @@ namespace DumbTrader.Charts;
 
 internal sealed partial class ChartSurface
 {
-    internal static readonly Brush Ink = ColorBrush(28, 42, 62);
-    internal static readonly Brush Muted = ColorBrush(84, 100, 120);
-    private static readonly Brush Rise = ColorBrush(201, 44, 52);
-    private static readonly Brush Fall = ColorBrush(38, 92, 189);
-    private static readonly Brush RiseVolume = ColorBrush(201, 44, 52, 75);
-    private static readonly Brush FallVolume = ColorBrush(38, 92, 189, 75);
-    private static readonly Brush FlatVolume = ColorBrush(84, 100, 120, 75);
-    private static readonly Brush Ema = ColorBrush(160, 94, 13);
-    private static readonly Brush Sma50 = ColorBrush(37, 127, 95);
-    private static readonly Brush Sma200 = ColorBrush(122, 71, 163);
-    private static readonly Brush Relative = ColorBrush(17, 115, 128);
-    private static readonly Brush Macd = ColorBrush(59, 87, 166);
-    private static readonly Brush Signal = ColorBrush(166, 88, 20);
-    private static readonly Brush Guide = ColorBrush(37, 99, 63);
-    private static readonly Brush Buy = ColorBrush(13, 106, 73);
-    private static readonly Brush Sell = ColorBrush(143, 33, 104);
-    private static readonly Brush LegendBackground = ColorBrush(244, 247, 251);
-    private static readonly Pen GridLine = MakePen(ColorBrush(228, 234, 242));
-    private static readonly Pen Boundary = MakePen(ColorBrush(199, 210, 224));
-    private static readonly Pen ZeroLine = MakePen(ColorBrush(137, 152, 174), 1, DashStyles.Dash);
-    private static readonly Pen CursorLine = MakePen(ColorBrush(72, 92, 119), 1, DashStyles.Dash);
-    private static readonly Pen GuideLine = MakePen(Guide, 1, DashStyles.Dash);
-    private static readonly Pen ShortGuideLine = MakePen(Sell, 1, DashStyles.Dash);
-    private static readonly Pen ExitGuideLine = MakePen(Signal, 1, DashStyles.Dash);
-    private static readonly Pen RiseLine = MakePen(Rise);
-    private static readonly Pen FallLine = MakePen(Fall);
-    private static readonly Pen FlatLine = MakePen(Muted);
-    private static readonly Pen EmaLine = MakePen(Ema, 1.35);
-    private static readonly Pen Sma50Line = MakePen(Sma50, 1.35);
-    private static readonly Pen Sma200Line = MakePen(Sma200, 1.35);
-    private static readonly Pen RelativeLine = MakePen(Relative, 1.65);
-    private static readonly Pen MacdLine = MakePen(Macd, 1.45);
-    private static readonly Pen SignalLine = MakePen(Signal, 1.35);
-
     private readonly record struct Axis(double Low, double High)
     {
         public double Pixel(double value, Rect bounds) => bounds.Bottom - bounds.Height * (value - Low) / (High - Low);
@@ -85,7 +51,7 @@ internal sealed partial class ChartSurface
         VisibleMarkerCount = 0;
         using var grid = _grid.RenderOpen();
         using var prices = _prices.RenderOpen();
-        grid.DrawRectangle(Brushes.White, null, new Rect(RenderSize));
+        grid.DrawRectangle(SurfaceBrush, null, new Rect(RenderSize));
         _layout = null;
         var count = Series.Bars.Count;
         if (count == 0) return;
@@ -99,11 +65,11 @@ internal sealed partial class ChartSurface
         var (first, last) = _view.Visible(count);
         var (price, comparison, macd, maxVolume) = Ranges(first, last);
         var priceLabels = PriceLabels(first, last);
-        var comparisonLabels = VisibleLabel(first, last, Series.ComparisonAt, ComparisonText, Relative);
+        var comparisonLabels = VisibleLabel(first, last, Series.ComparisonAt, ComparisonText, _palette.Relative);
         var macdLabels = indicators ? new[]
         {
-            LastLabel(first, last, i => Series.At(i).Macd, MacdText, Macd),
-            LastLabel(first, last, i => Series.At(i).Signal, MacdText, Signal),
+            LastLabel(first, last, i => Series.At(i).Macd, MacdText, _palette.Macd),
+            LastLabel(first, last, i => Series.At(i).Signal, MacdText, _palette.Signal),
             LastLabel(first, last, i => Series.At(i).Histogram, MacdText, Muted)
         }.OfType<AxisLabel>().ToArray() : [];
 
@@ -141,7 +107,7 @@ internal sealed partial class ChartSurface
         var guides = VisibleGuides;
         if (guides.Count > 0)
         {
-            var legendWidth = guides.Sum(guide => Text(guide.Label, Guide, 11).Width + 15);
+            var legendWidth = guides.Sum(guide => Text(guide.Label, _palette.Guide, 11).Width + 15);
             guideLegendHeight = guides.Count > 1 && legendWidth > ActualWidth - 16 && priceHeight >= 96 ? 38 : 22;
         }
         var priceLegendHeight = indicators ? (!compact && width < 370 ? 40 : 22) : guideLegendHeight;
@@ -149,7 +115,7 @@ internal sealed partial class ChartSurface
         {
             var key = Series.Bars[last].Key;
             var legendWidth = _traces.Sum(trace => Text(TraceLabel(trace, trace.Value(key)), Ink, 11).Width + 15);
-            legendWidth += indicators ? 380 : guides.Sum(guide => Text(guide.Label, Guide, 11).Width + 15);
+            legendWidth += indicators ? 380 : guides.Sum(guide => Text(guide.Label, _palette.Guide, 11).Width + 15);
             var legendRows = Math.Clamp(Math.Ceiling(legendWidth / Math.Max(1, width - 14)), 1, compact ? 2 : 3);
             priceLegendHeight = Math.Min(priceHeight * 0.42, 4 + 18 * legendRows);
         }
@@ -173,7 +139,7 @@ internal sealed partial class ChartSurface
         if (comparePanel is not null)
         {
             prices.PushClip(new RectangleGeometry(comparePanel.Bounds));
-            DrawSeries(prices, layout, comparePanel, first, last, Series.ComparisonAt, RelativeLine);
+            DrawSeries(prices, layout, comparePanel, first, last, Series.ComparisonAt, _palette.RelativeLine);
             prices.Pop();
             DrawValueLabels(prices, comparePanel, comparisonBadges);
         }
@@ -245,12 +211,12 @@ internal sealed partial class ChartSurface
         IReadOnlyList<TimeTick> timeTicks, Layout layout, IReadOnlyList<ValueBadge> badges, double minimumStep = 0)
     {
         var bounds = panel.Bounds;
-        dc.DrawRectangle(LegendBackground, null, new Rect(0, panel.Legend.Top, ActualWidth, panel.Legend.Height));
+        dc.DrawRectangle(_palette.LegendBackground, null, new Rect(0, panel.Legend.Top, ActualWidth, panel.Legend.Height));
         var previousBottom = double.NegativeInfinity;
         foreach (var value in panel.Axis.Ticks(bounds.Height, minimumStep).Reverse())
         {
             var y = panel.Axis.Pixel(value, bounds);
-            dc.DrawLine(GridLine, new(bounds.Left, y), new(bounds.Right, y));
+            dc.DrawLine(_palette.GridLine, new(bounds.Left, y), new(bounds.Right, y));
             var label = Text(format(value), Muted, 10);
             var top = Math.Clamp(y - label.Height / 2, bounds.Top, bounds.Bottom - label.Height);
             var bottom = top + label.Height;
@@ -265,15 +231,15 @@ internal sealed partial class ChartSurface
         foreach (var tick in timeTicks)
         {
             var x = X(tick.Index, layout);
-            dc.DrawLine(tick.Priority > 1 ? Boundary : GridLine, new(x, bounds.Top), new(x, bounds.Bottom));
+            dc.DrawLine(tick.Priority > 1 ? _palette.Boundary : _palette.GridLine, new(x, bounds.Top), new(x, bounds.Bottom));
         }
         if (panel.DrawZero)
         {
             var zero = panel.Axis.Pixel(0, bounds);
-            dc.DrawLine(ZeroLine, new(bounds.Left, zero), new(bounds.Right, zero));
+            dc.DrawLine(_palette.ZeroLine, new(bounds.Left, zero), new(bounds.Right, zero));
         }
         dc.Pop();
-        dc.DrawRectangle(null, Boundary, bounds);
+        dc.DrawRectangle(null, _palette.Boundary, bounds);
     }
 
     private void DrawVolumeAxis(DrawingContext dc, Rect bounds, long maximum)
@@ -291,7 +257,7 @@ internal sealed partial class ChartSurface
         void DrawVolume(long value, double y)
         {
             var text = Text(VolumeText(value, maximum), Muted, 10);
-            dc.DrawLine(Boundary, new Point(bounds.Left - 4, y), new Point(bounds.Left, y));
+            dc.DrawLine(_palette.Boundary, new Point(bounds.Left - 4, y), new Point(bounds.Left, y));
             dc.DrawText(text, new Point(bounds.Left - 7 - text.Width, Math.Min(y - text.Height / 2, bounds.Bottom - text.Height)));
         }
     }
@@ -308,7 +274,7 @@ internal sealed partial class ChartSurface
             var bar = Series.Bars[i];
             var x = X(i, layout);
             var volumeHeight = maxVolume == 0 ? 0 : layout.Volume.Height * bar.Volume / maxVolume;
-            var volumeColor = bar.Close > bar.Open ? RiseVolume : bar.Close < bar.Open ? FallVolume : FlatVolume;
+            var volumeColor = bar.Close > bar.Open ? _palette.RiseVolume : bar.Close < bar.Open ? _palette.FallVolume : _palette.FlatVolume;
             if (volumeHeight > 0)
                 dc.DrawRectangle(volumeColor, null, new Rect(x - half, bounds.Bottom - volumeHeight, half * 2, volumeHeight));
         }
@@ -325,7 +291,7 @@ internal sealed partial class ChartSurface
         {
             var bar = Series.Bars[i];
             var x = X(i, layout);
-            var pen = bar.Close > bar.Open ? RiseLine : bar.Close < bar.Open ? FallLine : FlatLine;
+            var pen = bar.Close > bar.Open ? _palette.RiseLine : bar.Close < bar.Open ? _palette.FallLine : _palette.FlatLine;
             var open = axis.Pixel(bar.Open, bounds);
             var close = axis.Pixel(bar.Close, bounds);
             dc.DrawLine(pen, new(x, axis.Pixel(bar.High, bounds)), new(x, axis.Pixel(bar.Low, bounds)));
@@ -336,9 +302,9 @@ internal sealed partial class ChartSurface
         }
         if (_owner.ShowIndicators)
         {
-            DrawSeries(dc, layout, layout.Price, first, last, i => Series.At(i).Ema20, EmaLine);
-            DrawSeries(dc, layout, layout.Price, first, last, i => Series.At(i).Sma50, Sma50Line);
-            DrawSeries(dc, layout, layout.Price, first, last, i => Series.At(i).Sma200, Sma200Line);
+            DrawSeries(dc, layout, layout.Price, first, last, i => Series.At(i).Ema20, _palette.EmaLine);
+            DrawSeries(dc, layout, layout.Price, first, last, i => Series.At(i).Sma50, _palette.Sma50Line);
+            DrawSeries(dc, layout, layout.Price, first, last, i => Series.At(i).Sma200, _palette.Sma200Line);
         }
         DrawPriceTraces(dc, layout, first, last);
         DrawMarkers(dc, layout, first, last);
@@ -366,13 +332,13 @@ internal sealed partial class ChartSurface
         }
     }
 
-    private static void DrawMarker(DrawingContext dc, Point point, ChartMarkerKind kind)
+    private void DrawMarker(DrawingContext dc, Point point, ChartMarkerKind kind)
     {
         const double size = 4.5;
-        var outline = MakePen(Brushes.White, 1.25);
+        var outline = MakePen(SurfaceBrush, 1.25);
         if (kind == ChartMarkerKind.Entry)
         {
-            dc.DrawEllipse(Buy, outline, point, size, size);
+            dc.DrawEllipse(_palette.Buy, outline, point, size, size);
             return;
         }
         var shape = new StreamGeometry();
@@ -390,7 +356,7 @@ internal sealed partial class ChartSurface
                 geometry.PolyLineTo([new(point.X + size, point.Y + offset), new(point.X - size, point.Y + offset)], true, false);
             }
         }
-        dc.DrawGeometry(kind == ChartMarkerKind.BuySignal ? Buy : Sell, outline, shape);
+        dc.DrawGeometry(kind == ChartMarkerKind.BuySignal ? _palette.Buy : _palette.Sell, outline, shape);
     }
 
     private void DrawMacd(DrawingContext dc, Layout layout, Panel panel, int first, int last)
@@ -403,11 +369,11 @@ internal sealed partial class ChartSurface
         {
             if (Series.At(i).Histogram is not double histogram || histogram == 0) continue;
             var y = panel.Axis.Pixel(histogram, bounds);
-            dc.DrawRectangle(histogram > 0 ? RiseVolume : FallVolume, null,
+            dc.DrawRectangle(histogram > 0 ? _palette.RiseVolume : _palette.FallVolume, null,
                 new Rect(X(i, layout) - half, Math.Min(y, zero), 2 * half, Math.Abs(y - zero)));
         }
-        DrawSeries(dc, layout, panel, first, last, i => Series.At(i).Macd, MacdLine);
-        DrawSeries(dc, layout, panel, first, last, i => Series.At(i).Signal, SignalLine);
+        DrawSeries(dc, layout, panel, first, last, i => Series.At(i).Macd, _palette.MacdLine);
+        DrawSeries(dc, layout, panel, first, last, i => Series.At(i).Signal, _palette.SignalLine);
         dc.Pop();
     }
 
@@ -457,9 +423,9 @@ internal sealed partial class ChartSurface
         return new AxisLabel?[]
         {
             close,
-            LastLabel(first, last, i => Series.At(i).Ema20, PriceText, Ema),
-            LastLabel(first, last, i => Series.At(i).Sma50, PriceText, Sma50),
-            LastLabel(first, last, i => Series.At(i).Sma200, PriceText, Sma200)
+            LastLabel(first, last, i => Series.At(i).Ema20, PriceText, _palette.Ema),
+            LastLabel(first, last, i => Series.At(i).Sma50, PriceText, _palette.Sma50),
+            LastLabel(first, last, i => Series.At(i).Sma200, PriceText, _palette.Sma200)
         }.OfType<AxisLabel>().ToArray();
     }
 
@@ -506,7 +472,7 @@ internal sealed partial class ChartSurface
         foreach (var badge in badges)
         {
             var value = badge.Label;
-            var label = Text(value.Text, Brushes.White, badge.FontSize);
+            var label = Text(value.Text, _owner.IsDarkTheme ? SurfaceBrush : Brushes.White, badge.FontSize);
             var y = panel.Axis.Pixel(value.Value, bounds);
             var x = bounds.Right + 9;
             dc.DrawLine(MakePen(value.Brush), new(bounds.Right, y), new(x, badge.Center));
@@ -567,7 +533,7 @@ internal sealed partial class ChartSurface
             var x = X(tick.Index, layout);
             var y = layout.TimeAxis.Top;
             var text = Text(tick.Text, Muted, 10);
-            dc.DrawLine(Boundary, new(x, y), new(x, y + 4));
+            dc.DrawLine(_palette.Boundary, new(x, y), new(x, y + 4));
             dc.DrawText(text, new(Math.Clamp(x - text.Width / 2, layout.Left, layout.TimeAxis.Right - text.Width), y + 6));
         }
     }
@@ -598,11 +564,11 @@ internal sealed partial class ChartSurface
     private void DrawCrosshair(DrawingContext dc, Layout layout, int index, Point pointer)
     {
         var x = Math.Clamp(X(index, layout), layout.Left, layout.TimeAxis.Right);
-        dc.DrawLine(CursorLine, new(x, layout.PlotArea.Top), new(x, layout.TimeAxis.Top));
+        dc.DrawLine(_palette.CursorLine, new(x, layout.PlotArea.Top), new(x, layout.TimeAxis.Top));
         if (layout.Price.Bounds.Contains(pointer) || layout.Macd?.Bounds.Contains(pointer) == true ||
             layout.Comparison?.Bounds.Contains(pointer) == true)
-            dc.DrawLine(CursorLine, new(layout.Left, pointer.Y), new(layout.TimeAxis.Right, pointer.Y));
-        var selected = Text(FormatDay(Series.Bars[index].Key, _data!.Instrument.ShowTime), Brushes.White, 10);
+            dc.DrawLine(_palette.CursorLine, new(layout.Left, pointer.Y), new(layout.TimeAxis.Right, pointer.Y));
+        var selected = Text(FormatDay(Series.Bars[index].Key, _data!.Instrument.ShowTime), SurfaceBrush, 10);
         var width = selected.Width + 12;
         var left = Math.Clamp(x - width / 2, 0, Math.Max(0, ActualWidth - width));
         var top = layout.TimeAxis.Top + 3;
@@ -620,7 +586,7 @@ internal sealed partial class ChartSurface
         var height = prices.Height + 7;
         var left = x + width + 11 <= ActualWidth ? x + 11 : Math.Max(0, x - width - 11);
         var top = Math.Clamp(y + 9, bounds.Top, Math.Max(bounds.Top, bounds.Bottom - height));
-        dc.DrawRoundedRectangle(Brushes.White, Boundary, new Rect(left, top, width, height), 3, 3);
+        dc.DrawRoundedRectangle(SurfaceBrush, _palette.Boundary, new Rect(left, top, width, height), 3, 3);
         dc.DrawText(prices, new(left + 6, top + 3));
     }
 
@@ -631,7 +597,7 @@ internal sealed partial class ChartSurface
         {
             var date = baseDay.ToString("yyyy-MM-dd", Korean);
             DrawLegend(dc, comparison.Legend, ("비교 성과", Ink),
-                ($"{_data!.Benchmark!.Name} {Value(Series.ComparisonAt(index), ComparisonText)}", Relative),
+                ($"{_data!.Benchmark!.Name} {Value(Series.ComparisonAt(index), ComparisonText)}", _palette.Relative),
                 ($"기준일(종목·벤치마크) {date}", Muted));
         }
         var unit = _data!.Instrument.PriceUnit;
@@ -650,19 +616,19 @@ internal sealed partial class ChartSurface
             return;
         }
         priceEntries.AddRange([(unit.Length > 0 ? $"가격 ({unit})" : "가격", Ink),
-            ($"EMA(20) {Value(values.Ema20, PriceText)}", Ema),
-            ($"SMA(50) {Value(values.Sma50, PriceText)}", Sma50), ($"SMA(200) {Value(values.Sma200, PriceText)}", Sma200)]);
+            ($"EMA(20) {Value(values.Ema20, PriceText)}", _palette.Ema),
+            ($"SMA(50) {Value(values.Sma50, PriceText)}", _palette.Sma50), ($"SMA(200) {Value(values.Sma200, PriceText)}", _palette.Sma200)]);
         DrawLegend(dc, layout.Price.Legend, priceEntries.ToArray());
         DrawLegend(dc, macd.Legend, (unit.Length > 0 ? $"MACD ({unit})" : "MACD", Ink),
-            ($"MACD(12, 26) {Value(values.Macd, MacdText)}", Macd), ($"시그널(9) {Value(values.Signal, MacdText)}", Signal),
+            ($"MACD(12, 26) {Value(values.Macd, MacdText)}", _palette.Macd), ($"시그널(9) {Value(values.Signal, MacdText)}", _palette.Signal),
             ($"히스토그램 {Value(values.Histogram, MacdText)}", Muted));
     }
 
-    private static Pen PriceGuidePen(ChartPriceGuideKind kind) => kind switch
+    private Pen PriceGuidePen(ChartPriceGuideKind kind) => kind switch
     {
-        ChartPriceGuideKind.Short => ShortGuideLine,
-        ChartPriceGuideKind.Exit => ExitGuideLine,
-        _ => GuideLine
+        ChartPriceGuideKind.Short => _palette.ShortGuideLine,
+        ChartPriceGuideKind.Exit => _palette.ExitGuideLine,
+        _ => _palette.GuideLine
     };
 
     private void DrawLegend(DrawingContext dc, Rect bounds, params (string Text, Brush Brush)[] entries)

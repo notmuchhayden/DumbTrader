@@ -55,7 +55,8 @@ internal sealed partial class ResearchStore
             """, ("$now", Ticks(now)), ("$max", MaximumAttempts))) sweep.ExecuteNonQuery();
         using (var canRun = Command(db, tx, """
             SELECT NOT EXISTS(SELECT 1 FROM Jobs WHERE State='running' AND (Kind IN ('backtest','auto_backtest'))=$bt)
-                AND ($bt=1 OR (SELECT COUNT(*) FROM JobAttempts WHERE Started >= $day) < $budget)
+                AND ($bt=1 OR (SELECT COUNT(*) FROM JobAttempts WHERE Started >= $day)
+                    + (SELECT COUNT(*) FROM BrokerJobCalls WHERE Kind='model' AND Started >= $day) < $budget)
             """, ("$day", Ticks(budgetStart)), ("$budget", dailyBudget), ("$bt", backtest ? 1 : 0)))
         {
             if (Convert.ToInt64(canRun.ExecuteScalar()) != 1) { tx.Commit(); return null; }
@@ -80,15 +81,22 @@ internal sealed partial class ResearchStore
         return new(job with { State = "running", Attempts = job.Attempts + 1, LeaseUntilUtc = until }, token);
     }
 
-    internal bool StartAttempt(ResearchLease lease, DateTimeOffset now, string? model, string? effort, string prompt, string promptHash)
+    internal bool StartAttempt(ResearchLease lease, DateTimeOffset now, string? model, string? effort, string prompt, string promptHash,
+        int? brokerDailyBudget = null)
     {
         using var db = Open();
         using var cmd = Command(db, null, """
             INSERT INTO JobAttempts(JobId,Attempt,Started,Model,Effort,Prompt,PromptHash)
             SELECT Id,Attempts,$at,$model,$effort,$prompt,$hash FROM Jobs
             WHERE Id=$id AND State='running' AND Lease=$token AND LeaseUntil>$at
+            AND ($budget IS NULL OR (
+                (SELECT COUNT(*) FROM JobAttempts WHERE JobId=$id)
+                  + (SELECT COUNT(*) FROM BrokerJobCalls WHERE Kind='model' AND JobId=$id) < 6
+                AND (SELECT COUNT(*) FROM JobAttempts WHERE Started >= $day)
+                  + (SELECT COUNT(*) FROM BrokerJobCalls WHERE Kind='model' AND Started >= $day) < $budget))
             """, ("$id", Key(lease.Job.Id)), ("$token", Key(lease.Token)), ("$at", Ticks(now)), ("$model", model),
-            ("$effort", effort), ("$prompt", prompt), ("$hash", promptHash));
+            ("$effort", effort), ("$prompt", prompt), ("$hash", promptHash),
+            ("$budget", brokerDailyBudget), ("$day", Ticks(BudgetDay(now))));
         return cmd.ExecuteNonQuery() == 1;
     }
 

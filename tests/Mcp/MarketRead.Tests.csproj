@@ -11,4 +11,15 @@
     <ProjectReference Include="..\..\DumbTrader.csproj" />
     <Compile Include="..\..\DumbTrader.McpHost\StdioServer.cs" Link="StdioServer.cs" />
   </ItemGroup>
+  <ItemGroup>
+    <COMReference Include="XA_SESSIONLib">
+      <WrapperTool>tlbimp</WrapperTool>
+      <VersionMinor>0</VersionMinor>
+      <VersionMajor>1</VersionMajor>
+      <Guid>f5cc65c5-2965-451b-a6c4-cbc7b8b4ae08</Guid>
+      <Lcid>0</Lcid>
+      <Isolated>false</Isolated>
+      <EmbedInteropTypes>true</EmbedInteropTypes>
+    </COMReference>
+  </ItemGroup>
 </Project>

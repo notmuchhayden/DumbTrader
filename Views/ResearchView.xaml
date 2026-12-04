@@ -1,0 +1,272 @@
+<UserControl x:Class="DumbTrader.Views.ResearchView"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:charts="clr-namespace:DumbTrader.Charts;assembly=DumbTrader.Charts"
+        FontFamily="{StaticResource AppFont}"
+        Background="{DynamicResource Brush.Background}" Foreground="{DynamicResource Brush.TextPrimary}">
+    <DockPanel Margin="16">
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,9">
+            <TextBlock Text="AI 운용" VerticalAlignment="Center" FontSize="23" FontWeight="SemiBold" />
+            <TextBlock x:Name="Status" Margin="16,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap"
+                       Foreground="{DynamicResource Brush.TextSecondary}" AutomationProperties.LiveSetting="Polite" />
+        </StackPanel>
+        <TabControl x:Name="Sections">
+            <TabItem x:Name="MonitorTab" Header="관제">
+                <DockPanel Margin="10">
+                    <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                        <Button Style="{StaticResource ActionButton}" Content="새로 고침" Click="RefreshMonitor_Click" Margin="0,0,6,0"/>
+                        <Button Style="{StaticResource ActionButton}" Content="감사 요약 내보내기" Click="ExportMonitor_Click"/>
+                    </WrapPanel>
+                    <TextBox x:Name="MonitorText" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                             AutomationProperties.Name="시세 연결, 위험, 작업과 주문 상태"/>
+                </DockPanel>
+            </TabItem>
+            <TabItem Header="작업과 판단">
+                <Grid Margin="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="2*" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <WrapPanel Margin="0,0,0,8">
+                        <Button Style="{StaticResource ActionButton}" Content="새로 고침" Click="Refresh_Click" Margin="0,0,7,0" />
+                        <Button Style="{StaticResource ActionButton}" Content="선택 작업 취소" Click="Cancel_Click" />
+                        <Button Style="{StaticResource ActionButton}" Content="선택 판단으로 전략 연구" Click="OpenStrategy_Click" Margin="7,0,0,0" />
+                    </WrapPanel>
+                    <DataGrid x:Name="Jobs" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single"
+                              SelectionChanged="Job_SelectionChanged" EnableRowVirtualization="True">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="작업" Binding="{Binding Kind}" Width="100"/>
+                            <DataGridTextColumn Header="대상" Binding="{Binding Subject}" Width="*"/>
+                            <DataGridTextColumn Header="관측 기준 (KST)" Binding="{Binding AsOf}" Width="155"/>
+                            <DataGridTextColumn Header="상태" Binding="{Binding State}" Width="88"/>
+                            <DataGridTextColumn Header="시도" Binding="{Binding Attempts}" Width="55"/>
+                            <DataGridTextColumn Header="원인" Binding="{Binding Error}" Width="2*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                    <TextBox x:Name="DecisionText" Grid.Row="2" Margin="0,8,0,0" IsReadOnly="True"
+                             AutomationProperties.Name="선택 작업의 판단" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
+                </Grid>
+            </TabItem>
+            <TabItem x:Name="StrategyTab" Header="전략 연구">
+                <Grid Margin="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <WrapPanel Margin="0,0,0,7">
+                        <ComboBox x:Name="DraftTargets" Width="262" AutomationProperties.Name="판단에서 선택한 종목" Margin="0,0,7,0" />
+                        <Button Style="{StaticResource ActionButton}" Content="판단에서 초안 생성" Click="GenerateDraft_Click" />
+                    </WrapPanel>
+                    <WrapPanel Grid.Row="1" Margin="0,0,0,7">
+                        <ComboBox x:Name="DraftVersions" Width="262" DisplayMemberPath="Label" SelectionChanged="Draft_SelectionChanged"
+                                  AutomationProperties.Name="전략 초안 판본" Margin="0,0,7,0" />
+                        <Button Style="{StaticResource ActionButton}" Content="새로 고침" Click="ReloadDrafts_Click" Margin="0,0,6,0" />
+                        <Button Style="{StaticResource ActionButton}" Content="수정본 등록" Click="SaveDraftEdit_Click" Margin="0,0,6,0" />
+                        <Button Style="{StaticResource ActionButton}" Content="격리 코드 검토" Click="ReviewDraft_Click" Margin="0,0,6,0" />
+                        <Button Style="{StaticResource ActionButton}" Content="시간순 검증" Click="TestDraft_Click" />
+                    </WrapPanel>
+                    <TextBlock x:Name="DraftStatus" Grid.Row="2" Margin="0,0,0,7" TextWrapping="Wrap"
+                               AutomationProperties.LiveSetting="Polite" />
+                    <TabControl Grid.Row="3">
+                        <TabItem Header="소스">
+                            <TextBox x:Name="DraftSource" FontFamily="Consolas" AcceptsReturn="True" AcceptsTab="True"
+                                     MaxLength="16000" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" />
+                        </TabItem>
+                        <TabItem Header="명세와 검증">
+                            <TextBox x:Name="DraftReport" IsReadOnly="True" TextWrapping="Wrap"
+                                     VerticalScrollBarVisibility="Auto" AutomationProperties.Name="전략 명세와 검증 결과" />
+                        </TabItem>
+                        <TabItem Header="검증 차트">
+                            <DockPanel>
+                                <ComboBox x:Name="ReplayWindows" DockPanel.Dock="Top" HorizontalAlignment="Left"
+                                          MinWidth="155" DisplayMemberPath="Name" Margin="5"
+                                          SelectionChanged="ReplayWindow_SelectionChanged" AutomationProperties.Name="검증 구간" />
+                                <charts:StockChart x:Name="ReplayChart" ShowIndicators="False"/>
+                            </DockPanel>
+                        </TabItem>
+                    </TabControl>
+                </Grid>
+            </TabItem>
+            <TabItem x:Name="OperationTab" Header="그림자·모의 운용">
+                <Grid Margin="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <WrapPanel Margin="0,0,0,7">
+                        <ComboBox x:Name="OperationValidations" DisplayMemberPath="Label" Width="283"
+                                  AutomationProperties.Name="검증을 통과한 전략 판본" Margin="0,0,7,0"/>
+                        <TextBox x:Name="OperationAccount" Text="RESEARCH" MaxLength="24" Width="98"
+                                 AutomationProperties.Name="모의 계정 별칭" ToolTip="모의 계정 별칭" Margin="0,0,7,0"/>
+                        <Button Style="{StaticResource ActionButton}" Content="그림자 시작" Click="StartShadow_Click" Margin="0,0,6,0"/>
+                        <Button Style="{StaticResource ActionButton}" Content="모의 시작" Click="StartPaper_Click" Margin="0,0,6,0"/>
+                        <Button Style="{StaticResource ActionButton}" Content="새로 고침" Click="RefreshOperations_Click"/>
+                    </WrapPanel>
+                    <WrapPanel Grid.Row="1" Margin="0,0,0,7">
+                        <ComboBox x:Name="OperationRuns" DisplayMemberPath="Label" Width="388" AutomationProperties.Name="운용 기록"
+                                  SelectionChanged="OperationRun_SelectionChanged" Margin="0,0,7,0"/>
+                        <Button Style="{StaticResource ActionButton}" Content="신규 진입 중단" Click="StopOperation_Click" Margin="0,0,6,0"/>
+                        <Button Style="{StaticResource ActionButton}" Content="선택 판본으로 교체 예약" Click="ReplaceOperation_Click"/>
+                    </WrapPanel>
+                    <TextBlock x:Name="OperationStatus" Grid.Row="2" Margin="0,0,0,7" TextWrapping="Wrap"
+                               AutomationProperties.LiveSetting="Polite"/>
+                    <TabControl Grid.Row="3">
+                        <TabItem Header="원장과 성과">
+                            <TextBox x:Name="OperationReport" IsReadOnly="True" TextWrapping="Wrap"
+                                     VerticalScrollBarVisibility="Auto" AutomationProperties.Name="운용 성과와 모의 원장"/>
+                        </TabItem>
+                        <TabItem Header="운용 차트">
+                            <charts:StockChart x:Name="OperationChart" ShowIndicators="False"/>
+                        </TabItem>
+                        <TabItem Header="자동 진행 이력">
+                            <DataGrid x:Name="AutomationPlans" AutoGenerateColumns="False" IsReadOnly="True">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="종목·주기" Binding="{Binding Target}" Width="2*"/>
+                                    <DataGridTextColumn Header="진행 상태" Binding="{Binding Phase}" Width="*"/>
+                                    <DataGridTextColumn Header="최근 결과" Binding="{Binding Detail}" Width="3*"/>
+                                    <DataGridTextColumn Header="시작 (KST)" Binding="{Binding Created}" Width="*"/>
+                                    <DataGridTextColumn Header="근거 판단 ID" Binding="{Binding DecisionId}" Width="*"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </TabItem>
+                    </TabControl>
+                </Grid>
+            </TabItem>
+            <TabItem x:Name="LiveOrderTab" Header="Xing 주문 검토">
+                <Grid Margin="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <WrapPanel Margin="0,0,0,8">
+                        <TextBlock Text="Xing 모의 서버" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <ComboBox x:Name="ReviewMarket" Width="96" SelectedIndex="0" SelectionChanged="ReviewMarket_Changed"
+                                  AutomationProperties.Name="주문 검토 시장" Margin="0,0,7,0">
+                            <ComboBoxItem Content="국내주식"/>
+                            <ComboBoxItem Content="해외선물"/>
+                        </ComboBox>
+                        <ComboBox x:Name="ReviewAccount" Width="125" DisplayMemberPath="Alias"
+                                  SelectionChanged="ReviewAccount_Changed" AutomationProperties.Name="선택 계좌" Margin="0,0,7,0"/>
+                        <PasswordBox x:Name="ReviewPassword" Width="104" MaxLength="8"
+                                     AutomationProperties.Name="계좌 비밀번호" ToolTip="계좌 비밀번호" Margin="0,0,7,0"/>
+                        <CheckBox x:Name="EnableReviewSend" Content="이 로그인에서 검토한 주문 전송" VerticalAlignment="Center"
+                                  Checked="EnableReviewSend_Changed" Unchecked="EnableReviewSend_Changed" Margin="0,0,7,0"/>
+                        <Button Style="{StaticResource ActionButton}" Content="새로 고침" Click="RefreshLiveReview_Click"/>
+                    </WrapPanel>
+                    <WrapPanel Grid.Row="1" Margin="0,0,0,8">
+                        <ComboBox x:Name="ReviewPaperRun" Width="235" DisplayMemberPath="Label"
+                                  AutomationProperties.Name="모의 운용 기록" Margin="0,0,7,0"/>
+                        <Label Content="수량 상한" Target="{Binding ElementName=ReviewQuantity}"/>
+                        <TextBox x:Name="ReviewQuantity" Width="45" Margin="0,0,7,0"/>
+                        <Label Content="지정가" Target="{Binding ElementName=ReviewPrice}"/>
+                        <TextBox x:Name="ReviewPrice" Width="80" ToolTip="공란은 현재가" Margin="0,0,7,0"/>
+                        <Label Content="주문 / 일일 상한 (상품 통화)" Target="{Binding ElementName=ReviewOrderCap}"/>
+                        <TextBox x:Name="ReviewOrderCap" Width="84" AutomationProperties.Name="1회 주문 한도" Margin="0,0,4,0"/>
+                        <TextBox x:Name="ReviewDayCap" Width="84" AutomationProperties.Name="하루 주문 한도" Margin="0,0,7,0"/>
+                        <Button Style="{StaticResource ActionButton}" Content="계좌·시세 조회" Click="InspectReviewAccount_Click" Margin="0,0,6,0"/>
+                        <Button Style="{StaticResource ActionButton}" Content="주문 초안 준비" Click="PrepareLiveReview_Click"/>
+                    </WrapPanel>
+                    <WrapPanel Grid.Row="2" Margin="0,0,0,8">
+                        <Button Style="{StaticResource ActionButton}" Content="선택 주문 검토·전송" Click="ApproveLiveReview_Click" Margin="0,0,6,0"/>
+                        <Button Style="{StaticResource ActionButton}" Content="거절" Click="RejectLiveReview_Click" Margin="0,0,6,0"/>
+                        <Button Style="{StaticResource ActionButton}" Content="주문 대사" Click="ReconcileLiveReview_Click" Margin="0,0,6,0"/>
+                        <Button Style="{StaticResource ActionButton}" Content="미체결 잔량 취소 검토" Click="CancelLiveReview_Click" Margin="0,0,6,0"/>
+                        <Button Style="{StaticResource ActionButton}" Content="선물 가격 정정 검토" Click="AmendLiveReview_Click" Margin="0,0,6,0"/>
+                        <TextBox x:Name="ReviewOrderNumber" Width="125" MaxLength="12"
+                                 AutomationProperties.Name="증권사에서 확인한 접수번호" ToolTip="접수 미확인 건을 대사할 때 확인한 접수번호" />
+                    </WrapPanel>
+                    <TextBlock x:Name="LiveReviewStatus" Grid.Row="3" Margin="0,0,0,8" TextWrapping="Wrap"
+                               AutomationProperties.LiveSetting="Polite"/>
+                    <DataGrid x:Name="LiveReviews" Grid.Row="4" Margin="0,0,0,8" SelectionChanged="LiveReview_Changed"
+                              AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="종목" Binding="{Binding Target}" Width="2*"/>
+                            <DataGridTextColumn Header="상태" Binding="{Binding State}" Width="*"/>
+                            <DataGridTextColumn Header="방향" Binding="{Binding Side}" Width="*"/>
+                            <DataGridTextColumn Header="수량" Binding="{Binding Quantity}" Width="*"/>
+                            <DataGridTextColumn Header="체결" Binding="{Binding Filled}" Width="*"/>
+                            <DataGridTextColumn Header="잔량" Binding="{Binding Remaining}" Width="*"/>
+                            <DataGridTextColumn Header="접수번호" Binding="{Binding BrokerNumber}" Width="*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                    <TextBox x:Name="LiveReviewDetails" Grid.Row="5" IsReadOnly="True" TextWrapping="Wrap"
+                             VerticalScrollBarVisibility="Auto" AutomationProperties.Name="검토할 주문과 근거"/>
+                </Grid>
+            </TabItem>
+            <TabItem Header="일별 메모리">
+                <Grid Margin="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <WrapPanel Margin="0,0,0,8">
+                        <DatePicker x:Name="MemoryDate" AutomationProperties.Name="한국 기준 메모리 날짜" Width="145" />
+                        <Button Style="{StaticResource ActionButton}" Content="조회" Click="Memory_Click" Margin="6,0,0,0" />
+                    </WrapPanel>
+                    <TextBlock x:Name="MemoryStatus" Grid.Row="1" TextWrapping="Wrap" Margin="0,0,0,8" />
+                    <Grid Grid.Row="2">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <DockPanel Margin="0,0,5,0">
+                            <TextBlock DockPanel.Dock="Top" Text="전일" Margin="0,0,0,5" />
+                            <TextBox x:Name="PriorMemory" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" />
+                        </DockPanel>
+                        <DockPanel Grid.Column="1" Margin="5,0,0,0">
+                            <TextBlock DockPanel.Dock="Top" Text="선택일" Margin="0,0,0,5" />
+                            <TextBox x:Name="CurrentMemory" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" />
+                        </DockPanel>
+                    </Grid>
+                </Grid>
+            </TabItem>
+            <TabItem Header="공급원과 실행 설정">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="10">
+                        <CheckBox x:Name="CollectEnabled" Content="공식 자료 수집" Margin="0,0,0,8" />
+                        <CheckBox x:Name="AnalyzeEnabled" Content="예약 브리핑과 신호 분석" Margin="0,0,0,8" />
+                        <CheckBox x:Name="BrokerQueriesEnabled" Content="AI 분석 중 증권사 시장 조회" Margin="0,0,0,8" />
+                        <CheckBox x:Name="AutomatePaper" Content="선정된 후보를 검증해 그림자·모의 운용까지 진행" Margin="0,0,0,8" />
+                        <CheckBox x:Name="ShareExternalEvidence" Content="분석 입력에 수집된 외부 자료 포함" Margin="0,0,0,12" />
+                        <UniformGrid Columns="2">
+                            <Label Content="브리핑 시작 시 (KST, 0–23)" Target="{Binding ElementName=BriefHour}" />
+                            <TextBox x:Name="BriefHour" MaxLength="2" Margin="0,3,0,3" />
+                            <Label Content="하루 Codex 호출 수" Target="{Binding ElementName=CallBudget}" />
+                            <TextBox x:Name="CallBudget" MaxLength="4" Margin="0,3,0,3" />
+                            <Label Content="분석 모델 (비우면 기존 설정)" Target="{Binding ElementName=ModelName}" />
+                            <TextBox x:Name="ModelName" MaxLength="100" Margin="0,3,0,3" />
+                            <Label Content="추론 강도" Target="{Binding ElementName=Effort}" />
+                            <ComboBox x:Name="Effort" Margin="0,3,0,3" />
+                            <Label Content="ECOS API 키" Target="{Binding ElementName=EcosKey}" />
+                            <PasswordBox x:Name="EcosKey" MaxLength="100" Margin="0,3,0,3" />
+                            <Label Content="OpenDART API 키" Target="{Binding ElementName=DartKey}" />
+                            <PasswordBox x:Name="DartKey" MaxLength="40" Margin="0,3,0,3" />
+                            <Label Content="FRED API 키" Target="{Binding ElementName=FredKey}" />
+                            <PasswordBox x:Name="FredKey" MaxLength="32" Margin="0,3,0,3" />
+                        </UniformGrid>
+                        <TextBlock x:Name="KeysStatus" Margin="0,6,0,8" TextWrapping="Wrap" />
+                        <WrapPanel Margin="0,0,0,10">
+                            <CheckBox x:Name="ClearKeys" Content="저장된 API 키 삭제" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                            <Button Style="{StaticResource ActionButton}" Content="저장" Click="Save_Click" />
+                        </WrapPanel>
+                        <DataGrid x:Name="Sources" AutoGenerateColumns="False" IsReadOnly="True" MinHeight="135" MaxHeight="180">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="공급원" Binding="{Binding Id}" Width="85"/>
+                                <DataGridTextColumn Header="상태" Binding="{Binding State}" Width="*"/>
+                                <DataGridTextColumn Header="예약 호출" Binding="{Binding Calls}" Width="85"/>
+                                <DataGridTextColumn Header="마지막 성공 (KST)" Binding="{Binding LastSuccess}" Width="155"/>
+                                <DataGridTextColumn Header="다음 시도 (KST)" Binding="{Binding NextAttempt}" Width="155"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+        </TabControl>
+    </DockPanel>
+</UserControl>

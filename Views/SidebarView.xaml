@@ -4,15 +4,17 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              mc:Ignorable="d">
-    <Border Background="{StaticResource Brush.Nav}">
+    <Border Background="{DynamicResource Brush.Nav}">
         <DockPanel LastChildFill="True" Margin="10,14">
             <!-- App title -->
             <StackPanel DockPanel.Dock="Top" Margin="10,0,0,15">
-                <TextBlock Text="DumbTrader" Foreground="White" FontSize="18" FontWeight="SemiBold" />
+                <TextBlock Text="DumbTrader" Foreground="{DynamicResource Brush.NavText}" FontSize="18" FontWeight="SemiBold" />
             </StackPanel>
 
             <!-- Navigation -->
-            <ListBox Style="{StaticResource NavListBox}" SelectedIndex="{Binding SelectedIndex, Mode=TwoWay}" ItemsSource="{Binding NavigationItems}">
+            <ListBox x:Name="Navigation" AutomationProperties.Name="탐색 메뉴" Style="{StaticResource NavListBox}"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                     SelectedIndex="{Binding SelectedIndex, Mode=TwoWay}" ItemsSource="{Binding NavigationItems}">
                 <ListBox.ItemContainerStyle>
                     <Style TargetType="ListBoxItem" BasedOn="{StaticResource NavListBoxItem}" />
                 </ListBox.ItemContainerStyle>

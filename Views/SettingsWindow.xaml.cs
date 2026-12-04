@@ -51,6 +51,7 @@ public partial class SettingsWindow : Window
                     | (MarketScope.IsChecked == true ? ReadScope.Market : ReadScope.None)
                     | (SignalScope.IsChecked == true ? ReadScope.Signals : ReadScope.None)
                     | (ResearchScope.IsChecked == true ? ReadScope.Research : ReadScope.None)
+                    | (BrokerQueryScope.IsChecked == true ? ReadScope.BrokerQueries : ReadScope.None)
                     | (DraftScope.IsChecked == true ? ReadScope.Draft : ReadScope.None)
                     | (BacktestScope.IsChecked == true ? ReadScope.Backtest : ReadScope.None)
                     | (PaperScope.IsChecked == true ? ReadScope.Paper : ReadScope.None)
@@ -152,6 +153,7 @@ public partial class SettingsWindow : Window
         var labels = new List<string>();
         if (scope.HasFlag(ReadScope.Status)) labels.Add("상태");
         if (scope.HasFlag(ReadScope.Market)) labels.Add("시세");
+        if (scope.HasFlag(ReadScope.BrokerQueries)) labels.Add("증권사 시장 조회");
         if (scope.HasFlag(ReadScope.Signals)) labels.Add("신호");
         if (scope.HasFlag(ReadScope.Research)) labels.Add("연구 기록");
         if (scope.HasFlag(ReadScope.Draft)) labels.Add("초안 제출");

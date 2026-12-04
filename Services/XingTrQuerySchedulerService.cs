@@ -1,10 +1,10 @@
-using System.Threading.Channels;
 using System.Runtime.CompilerServices;
-using System.Diagnostics;
 using System.Windows.Threading;
 
 namespace DumbTrader.Services
 {
+    public enum XingRequestPriority { Order, Interactive, Background, Research }
+
     /// <summary>주식·해외선물의 일반 TR 전송을 앱 전체 예산으로 제한한다.</summary>
     public sealed class XingTrQuerySchedulerService
     {
@@ -23,12 +23,20 @@ namespace DumbTrader.Services
         private sealed record ScheduledRequest(
             string TrCode,
             object QueryIdentity,
-            Func<int> Send,
+            Func<int>? Send,
             Action? ResetQuery,
             Action<string>? OnRejected,
             CancellationToken CancellationToken,
             TimeSpan ResponseTimeout,
-            Action<string>? OnStatusChanged);
+            Action<string>? OnStatusChanged,
+            XingRequestPriority Priority,
+            Func<IXAQueryService?>? RateQuery,
+            object? Sequence,
+            Func<Action, int>? PrepareAndSend)
+        {
+            public CancellationTokenRegistration WakeOnCancel { get; set; }
+            public string? LastStatus { get; set; }
+        }
 
         // Leave a small margin over the server's one-request-per-second boundary to avoid edge timing rejections.
         private static readonly TimeSpan MinimumInterval = TimeSpan.FromMilliseconds(1100);
@@ -36,42 +44,67 @@ namespace DumbTrader.Services
         private static readonly TimeSpan DefaultResponseTimeout = TimeSpan.FromSeconds(30);
         private const int WindowLimit = 200;
 
-        private readonly Channel<ScheduledRequest> _queue = Channel.CreateUnbounded<ScheduledRequest>(
-            new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+        private const int PendingLimit = 256;
+        private const int ResearchPendingLimit = 16;
+        private const int OrderReserve = 16;
+        private readonly List<ScheduledRequest> _queue = [];
         private readonly Dictionary<string, ScheduledRequest> _inFlight = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, object> _sequences = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConditionalWeakTable<object, RetiredMarker> _retiredQueries = new();
         private readonly object _stateLock = new();
-        private readonly SemaphoreSlim _queueChanged = new(0);
+        private readonly SemaphoreSlim _queueChanged = new(0, 1);
         private readonly Queue<long> _sentAt = new();
         private readonly Dictionary<string, Queue<long>> _sentAtByTr = new(StringComparer.OrdinalIgnoreCase);
+        private long _queueRevision;
         private readonly Dispatcher? _ownerDispatcher = Dispatcher.FromThread(Thread.CurrentThread);
         private readonly SynchronizationContext? _ownerContext = SynchronizationContext.Current;
-        private long _lastSentTimestamp;
+        private readonly TimeProvider _clock;
+        private long? _lastSentTimestamp;
         private sealed class RetiredMarker { }
 
         public event EventHandler<string>? RequestRejected;
         public event EventHandler<ServerRateCountersEventArgs>? ServerRateCountersRead;
 
-        public XingTrQuerySchedulerService() => _ = ProcessQueueAsync();
+        public XingTrQuerySchedulerService() : this(TimeProvider.System) { }
+
+        internal XingTrQuerySchedulerService(TimeProvider clock)
+        {
+            _clock = clock;
+            _ = ProcessQueueAsync();
+        }
 
         public bool Enqueue(
             string trCode,
             object queryIdentity,
-            Func<int> send,
+            Func<int>? send,
             Action? resetQuery = null,
             Action<string>? onRejected = null,
             CancellationToken cancellationToken = default,
             TimeSpan? responseTimeout = null,
-            Action<string>? onStatusChanged = null)
+            Action<string>? onStatusChanged = null,
+            XingRequestPriority priority = XingRequestPriority.Interactive,
+            Func<IXAQueryService?>? rateQuery = null,
+            object? sequence = null,
+            Func<Action, int>? prepareAndSend = null)
         {
-            if (string.IsNullOrWhiteSpace(trCode) || queryIdentity is null || send is null)
+            if (string.IsNullOrWhiteSpace(trCode) || queryIdentity is null || send is null && prepareAndSend is null
+                || cancellationToken.IsCancellationRequested)
                 return false;
 
             var request = new ScheduledRequest(trCode, queryIdentity, send, resetQuery, onRejected,
-                cancellationToken, responseTimeout ?? DefaultResponseTimeout, onStatusChanged);
-            if (!_queue.Writer.TryWrite(request)) return false;
+                cancellationToken, responseTimeout ?? DefaultResponseTimeout, onStatusChanged, priority, rateQuery, sequence,
+                prepareAndSend);
+            lock (_stateLock)
+            {
+                if (_queue.Count >= (priority == XingRequestPriority.Order ? PendingLimit : PendingLimit - OrderReserve)
+                    || priority == XingRequestPriority.Research && _queue.Count(row => row.Priority == priority) >= ResearchPendingLimit)
+                    return false;
+                request.WakeOnCancel = cancellationToken.Register(Wake);
+                _queue.Add(request);
+                _queueRevision++;
+            }
             NotifyStatus(request, "대기열 등록");
-            _queueChanged.Release();
+            Wake();
             return true;
         }
 
@@ -83,7 +116,26 @@ namespace DumbTrader.Services
                 if (_inFlight.TryGetValue(trCode, out var active) && ReferenceEquals(active.QueryIdentity, queryIdentity))
                     _inFlight.Remove(trCode);
             }
-            _queueChanged.Release();
+            Wake();
+        }
+
+        internal void ReleaseSequence(string trCode, object sequence)
+        {
+            lock (_stateLock)
+            {
+                if (_sequences.TryGetValue(trCode, out var owner) && ReferenceEquals(owner, sequence))
+                    _sequences.Remove(trCode);
+            }
+            Wake();
+        }
+
+        private void Wake()
+        {
+            if (_queueChanged.CurrentCount == 0)
+            {
+                try { _queueChanged.Release(); }
+                catch (SemaphoreFullException) { }
+            }
         }
 
         /// <summary>서버 오류 메시지로 요청 실패를 확정하고 Query 인스턴스를 격리한다.</summary>
@@ -92,70 +144,24 @@ namespace DumbTrader.Services
 
         private async Task ProcessQueueAsync()
         {
-            var deferred = new Queue<ScheduledRequest>();
             while (true)
             {
-                ScheduledRequest? request = null;
-                while (request is null)
+                var (request, serverCounters, delay) = SelectNext();
+                if (request is null)
                 {
-                    while (_queue.Reader.TryRead(out var candidate))
-                    {
-                        if (candidate.CancellationToken.IsCancellationRequested)
-                            continue;
-                        if (IsRetired(candidate.QueryIdentity))
-                        {
-                            Reject(candidate, "대기 중 Query가 시간 초과 또는 서버 오류로 교체되었습니다.");
-                            continue;
-                        }
-                        if (!IsInFlight(candidate.TrCode))
-                        {
-                            request = candidate;
-                            break;
-                        }
-                        NotifyStatus(candidate, "같은 TR 응답 대기");
-                        deferred.Enqueue(candidate);
-                    }
-
-                    if (request is null && deferred.Count > 0)
-                    {
-                        var deferredCount = deferred.Count;
-                        while (deferredCount-- > 0)
-                        {
-                            var candidate = deferred.Dequeue();
-                            if (candidate.CancellationToken.IsCancellationRequested)
-                                continue;
-                            if (IsRetired(candidate.QueryIdentity))
-                            {
-                                Reject(candidate, "대기 중 Query가 시간 초과 또는 서버 오류로 교체되었습니다.");
-                                continue;
-                            }
-                            if (request is null && !IsInFlight(candidate.TrCode)) request = candidate;
-                            else
-                            {
-                                NotifyStatus(candidate, "같은 TR 응답 대기");
-                                deferred.Enqueue(candidate);
-                            }
-                        }
-                    }
-
-                    if (request is null)
-                        await _queueChanged.WaitAsync();
-                }
-
-                ServerRateCounters? serverCounters;
-                try
-                {
-                    serverCounters = await WaitForPermitAsync(request);
-                }
-                catch (OperationCanceledException) when (request.CancellationToken.IsCancellationRequested)
-                {
+                    await _queueChanged.WaitAsync(delay).ConfigureAwait(false);
                     continue;
                 }
+                request.WakeOnCancel.Dispose();
                 if (request.CancellationToken.IsCancellationRequested || IsRetired(request.QueryIdentity))
                     continue;
 
                 lock (_stateLock)
+                {
+                    if (request.CancellationToken.IsCancellationRequested) continue;
                     _inFlight[request.TrCode] = request;
+                    if (request.Sequence is not null) _sequences[request.TrCode] = request.Sequence;
+                }
 
                 if (request.CancellationToken.IsCancellationRequested)
                 {
@@ -170,15 +176,18 @@ namespace DumbTrader.Services
                     result = InvokeOnOwnerContext(() =>
                     {
                         if (request.CancellationToken.IsCancellationRequested) return -1;
-                        sendAttempted = true;
-                        NotifyStatus(request, serverCounters is null
-                            ? "전송 중"
-                            : $"전송 중 · 서버 TR 카운터 {serverCounters.PerSec}/{serverCounters.BaseSec}s, {serverCounters.Requests}/{serverCounters.Limit}");
-                        if (serverCounters is not null)
-                            NotifyServerRateCounters(request.TrCode, serverCounters);
-                        // 호출 직전에 기록하므로 Dispatcher 대기 시간도 실제 요청 간격에 반영한다.
-                        RecordSent(request.TrCode, Stopwatch.GetTimestamp());
-                        return request.Send();
+                        void RecordAttempt()
+                        {
+                            if (sendAttempted) throw new InvalidOperationException("TR send already started");
+                            sendAttempted = true;
+                            NotifyStatus(request, serverCounters is null ? "전송 중" :
+                                $"전송 중 · 서버 TR 카운터 {serverCounters.PerSec}/{serverCounters.BaseSec}s, {serverCounters.Requests}/{serverCounters.Limit}");
+                            if (serverCounters is not null) NotifyServerRateCounters(request.TrCode, serverCounters);
+                            RecordSent(request.TrCode, _clock.GetTimestamp());
+                        }
+                        if (request.PrepareAndSend is { } prepared) return prepared(RecordAttempt);
+                        RecordAttempt();
+                        return request.Send!();
                     });
                 }
                 catch (Exception ex)
@@ -197,7 +206,7 @@ namespace DumbTrader.Services
                 if (result < 0)
                 {
                     Complete(request.TrCode, request.QueryIdentity);
-                    var apiMessage = GetRequestErrorMessage(request.QueryIdentity, result);
+                    var apiMessage = InvokeOnOwnerContext(() => GetRequestErrorMessage(request.QueryIdentity, result));
                     var description = result == -21 ? "TR 쿼터 초과" : "요청 거부";
                     Reject(request, $"{request.TrCode} Request 반환값 {result} ({description}){apiMessage}");
                     continue;
@@ -207,10 +216,83 @@ namespace DumbTrader.Services
             }
         }
 
+        private (ScheduledRequest? Request, ServerRateCounters? Counters, TimeSpan Delay) SelectNext()
+        {
+            ScheduledRequest[] pending;
+            long revision;
+            lock (_stateLock)
+            {
+                pending = _queue.OrderBy(row => row.Priority).ToArray();
+                revision = _queueRevision;
+            }
+            var wait = Timeout.InfiniteTimeSpan;
+            var now = _clock.GetTimestamp();
+            var globalDelay = GetGlobalDelay(now);
+            var limitedCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var request in pending)
+            {
+                if (request.CancellationToken.IsCancellationRequested || IsRetired(request.QueryIdentity))
+                {
+                    RemovePending(request);
+                    request.WakeOnCancel.Dispose();
+                    if (!request.CancellationToken.IsCancellationRequested)
+                        Reject(request, "대기 중 Query가 시간 초과 또는 서버 오류로 교체되었습니다.");
+                    continue;
+                }
+                if (IsInFlight(request))
+                {
+                    NotifyWaiting(request, "같은 TR 응답 대기");
+                    continue;
+                }
+                if (globalDelay > TimeSpan.Zero)
+                {
+                    wait = globalDelay;
+                    NotifyWaiting(request, "호출 한도 대기");
+                    continue;
+                }
+                if (limitedCodes.Contains(request.TrCode))
+                {
+                    NotifyWaiting(request, "서버 TR 한도 대기");
+                    continue;
+                }
+
+                var counters = InvokeOnOwnerContext(() => ReadServerRateCounters(request));
+                var delay = GetTrRateDelay(request.TrCode, counters, now);
+                if (counters is { Limit: > 0 } limit && limit.Requests >= limit.Limit && delay < TimeSpan.FromSeconds(1))
+                    delay = TimeSpan.FromSeconds(1);
+                if (delay <= TimeSpan.Zero)
+                {
+                    lock (_stateLock)
+                    {
+                        // An order or a screen request may have arrived during the COM counter read.
+                        if (revision != _queueRevision) return (null, null, TimeSpan.Zero);
+                        _queue.Remove(request);
+                    }
+                    return (request, counters, TimeSpan.Zero);
+                }
+                if (wait == Timeout.InfiniteTimeSpan || delay < wait) wait = delay;
+                limitedCodes.Add(request.TrCode);
+                NotifyWaiting(request, "서버 TR 한도 대기");
+            }
+            return (null, null, wait);
+        }
+
+        private void RemovePending(ScheduledRequest request)
+        {
+            lock (_stateLock) _queue.Remove(request);
+        }
+
+        private static void NotifyWaiting(ScheduledRequest request, string status)
+        {
+            if (request.LastStatus == status) return;
+            request.LastStatus = status;
+            NotifyStatus(request, status);
+        }
+
         private async Task WatchResponseTimeoutAsync(ScheduledRequest request)
         {
             if (request.ResponseTimeout == Timeout.InfiniteTimeSpan) return;
-            await Task.Delay(request.ResponseTimeout);
+            await Task.Delay(request.ResponseTimeout).ConfigureAwait(false);
             RetireAndRelease(request.TrCode, request.QueryIdentity,
                 $"응답 시간 초과 ({request.ResponseTimeout.TotalSeconds:0}초)", resetQuery: true,
                 expectedRequest: request);
@@ -238,7 +320,7 @@ namespace DumbTrader.Services
                 try { if (active!.ResetQuery is not null) InvokeOnOwnerContext(active.ResetQuery); }
                 catch (Exception ex) { Console.WriteLine($"[{trCode} query reset] {ex}"); }
             }
-            _queueChanged.Release();
+            Wake();
             Reject(active!, reason);
             return true;
         }
@@ -265,9 +347,11 @@ namespace DumbTrader.Services
             else _ownerContext.Send(_ => callback(), null);
         }
 
-        private bool IsInFlight(string trCode)
+        private bool IsInFlight(ScheduledRequest request)
         {
-            lock (_stateLock) return _inFlight.ContainsKey(trCode);
+            lock (_stateLock)
+                return _inFlight.ContainsKey(request.TrCode)
+                    || _sequences.TryGetValue(request.TrCode, out var owner) && !ReferenceEquals(owner, request.Sequence);
         }
 
         private bool IsRetired(object queryIdentity)
@@ -275,58 +359,26 @@ namespace DumbTrader.Services
             lock (_stateLock) return _retiredQueries.TryGetValue(queryIdentity, out _);
         }
 
-        private async Task<ServerRateCounters?> WaitForPermitAsync(ScheduledRequest request)
+        private TimeSpan GetGlobalDelay(long now)
         {
-            var notifiedWaiting = false;
-            while (true)
+            lock (_sentAt)
             {
-                request.CancellationToken.ThrowIfCancellationRequested();
-                var now = Stopwatch.GetTimestamp();
-                TimeSpan delay;
-                lock (_sentAt)
-                {
-                    while (_sentAt.Count > 0 && Stopwatch.GetElapsedTime(_sentAt.Peek(), now) >= Window)
-                        _sentAt.Dequeue();
-
-                    var intervalDelay = _lastSentTimestamp == 0
-                        ? TimeSpan.Zero
-                        : MinimumInterval - Stopwatch.GetElapsedTime(_lastSentTimestamp, now);
-                    var windowDelay = _sentAt.Count < WindowLimit
-                        ? TimeSpan.Zero
-                        : Window - Stopwatch.GetElapsedTime(_sentAt.Peek(), now);
-                    delay = intervalDelay > windowDelay ? intervalDelay : windowDelay;
-                }
-
-                ServerRateCounters? serverCounters;
-                try { serverCounters = InvokeOnOwnerContext(() => ReadServerRateCounters(request)); }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[{request.TrCode} TR counter dispatch] {ex.Message}");
-                    serverCounters = null;
-                }
-                var perTrDelay = GetTrRateDelay(request.TrCode, serverCounters, now);
-                if (perTrDelay > delay) delay = perTrDelay;
-                var serverCountLimited = serverCounters is { Limit: > 0 } counters
-                    && counters.Requests >= counters.Limit;
-                if (serverCountLimited && delay < TimeSpan.FromSeconds(1))
-                    delay = TimeSpan.FromSeconds(1);
-
-                if (delay <= TimeSpan.Zero) return serverCounters;
-                if (!notifiedWaiting)
-                {
-                    notifiedWaiting = true;
-                    try { request.OnStatusChanged?.Invoke(serverCountLimited ? "서버 TR 한도 대기" : "호출 한도 대기"); }
-                    catch (Exception ex) { Console.WriteLine($"[TR rate-limit status] {ex}"); }
-                }
-                await Task.Delay(delay, request.CancellationToken);
+                while (_sentAt.Count > 0 && _clock.GetElapsedTime(_sentAt.Peek(), now) >= Window)
+                    _sentAt.Dequeue();
+                var intervalDelay = _lastSentTimestamp is { } latest
+                    ? MinimumInterval - _clock.GetElapsedTime(latest, now) : TimeSpan.Zero;
+                var windowDelay = _sentAt.Count < WindowLimit
+                    ? TimeSpan.Zero : Window - _clock.GetElapsedTime(_sentAt.Peek(), now);
+                return intervalDelay > windowDelay ? intervalDelay : windowDelay;
             }
         }
 
         private ServerRateCounters? ReadServerRateCounters(ScheduledRequest request)
         {
-            if (request.QueryIdentity is not IXAQueryService query) return null;
             try
             {
+                var query = request.RateQuery?.Invoke() ?? request.QueryIdentity as IXAQueryService;
+                if (query is null) return null;
                 var counters = new ServerRateCounters(
                     query.GetTRCountPerSec(request.TrCode),
                     query.GetTRCountBaseSec(request.TrCode),
@@ -349,11 +401,11 @@ namespace DumbTrader.Services
             {
                 if (!_sentAtByTr.TryGetValue(trCode, out var requests)) return TimeSpan.Zero;
                 var interval = TimeSpan.FromSeconds(counters.BaseSec);
-                while (requests.Count > 0 && Stopwatch.GetElapsedTime(requests.Peek(), now) >= interval)
+                while (requests.Count > 0 && _clock.GetElapsedTime(requests.Peek(), now) >= interval)
                     requests.Dequeue();
                 return requests.Count < counters.PerSec
                     ? TimeSpan.Zero
-                    : interval - Stopwatch.GetElapsedTime(requests.Peek(), now);
+                    : interval - _clock.GetElapsedTime(requests.Peek(), now);
             }
         }
 

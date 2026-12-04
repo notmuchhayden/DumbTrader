@@ -5,30 +5,27 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:ad="clr-namespace:AvalonDock;assembly=AvalonDock"
         xmlns:al="clr-namespace:AvalonDock.Layout;assembly=AvalonDock"
-        xmlns:adc="clr-namespace:AvalonDock.Controls;assembly=AvalonDock"
         xmlns:views="clr-namespace:DumbTrader.Views"
         mc:Ignorable="d"
         Title="DumbTrader"
         Width="1500" Height="900" MinWidth="1080" MinHeight="720"
-        Background="{StaticResource Brush.Background}"
-        FontFamily="{StaticResource AppFont}" Foreground="{StaticResource Brush.TextPrimary}"
+        Background="{DynamicResource Brush.Background}"
+        FontFamily="{StaticResource AppFont}" Foreground="{DynamicResource Brush.TextPrimary}"
         UseLayoutRounding="True"
         FlowDirection="LeftToRight">
 
     <DockPanel>
         <!-- Top menu -->
-        <Menu DockPanel.Dock="Top" Background="{StaticResource Brush.Card}" Padding="12,5">
+        <Menu DockPanel.Dock="Top" Background="{DynamicResource Brush.Card}" Padding="12,5">
             <MenuItem Header="파일">
                 <MenuItem Header="설정" Click="OpenSettings_Click" />
-                <MenuItem Header="AI 운용" Click="OpenResearch_Click" />
-                <MenuItem Header="성과 검증" Click="OpenPerformance_Click" />
                 <Separator />
                 <MenuItem Header="종료"
                           Command="{Binding ExitCommand}"
                           CommandParameter="{Binding RelativeSource={RelativeSource AncestorType=Window}}" />
             </MenuItem>
 
-            <MenuItem Header="보기">
+            <MenuItem x:Name="ViewMenu" Header="보기">
                 <MenuItem x:Name="SidebarMenuItem" Header="탐색" IsCheckable="True" Click="ViewMenuItem_Click" />
                 <MenuItem x:Name="SummaryMenuItem" Header="계좌 요약" IsCheckable="True" Click="ViewMenuItem_Click" />
                 <MenuItem x:Name="LogMenuItem" Header="활동 로그" IsCheckable="True" Click="ViewMenuItem_Click" />
@@ -39,40 +36,45 @@
             </MenuItem>
         </Menu>
 
-        <ad:DockingManager>
+        <Border DockPanel.Dock="Bottom" Background="{DynamicResource Brush.Card}"
+                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,1,0,0">
+            <Button x:Name="LogToggleButton" Content="활동 로그 펼치기" Click="ToggleLog_Click"
+                    HorizontalAlignment="Left" Margin="6,2" Padding="10,2" MinHeight="23" />
+        </Border>
+
+        <ad:DockingManager Theme="{DynamicResource Dock.Theme}">
             <al:LayoutRoot>
                 <al:LayoutPanel x:Name="RootLayoutPanel" Orientation="Horizontal">
 
                     <!-- Sidebar Pane (Left) -->
                     <al:LayoutAnchorablePane x:Name="SidebarPane" DockWidth="200">
                         <al:LayoutAnchorable x:Name="SidebarAnchorable" Title="탐색" CanClose="True" CanHide="True">
-                            <views:SidebarView DataContext="{Binding SidebarViewModel}" />
+                            <views:SidebarView x:Name="Sidebar" DataContext="{Binding SidebarViewModel}" />
                         </al:LayoutAnchorable>
                     </al:LayoutAnchorablePane>
 
-                    <!-- Center Panel: Top Summary + Main + Bottom Log -->
+                    <!-- Center Panel: Main + Bottom Log -->
                     <al:LayoutPanel x:Name="CenterLayoutPanel" Orientation="Vertical">
-                        <!-- Summary Bar (Top) -->
-                        <al:LayoutAnchorablePane x:Name="SummaryPane" DockHeight="130">
-                            <al:LayoutAnchorable x:Name="SummaryAnchorable" Title="계좌 요약" CanClose="True" CanHide="True">
-                                <views:SummaryView />
-                            </al:LayoutAnchorable>
-                        </al:LayoutAnchorablePane>
-
                         <!-- Main View (Document) -->
                         <al:LayoutDocumentPane>
-                            <al:LayoutDocument Title="모니터링" ContentId="MainView" CanClose="False">
-                                <views:MainView />
+                            <al:LayoutDocument Title="메인" ContentId="MainView" CanClose="False">
+                                <views:MainView x:Name="Workspace" />
                             </al:LayoutDocument>
                         </al:LayoutDocumentPane>
 
                         <!-- Log Pane (Bottom) -->
                         <al:LayoutAnchorablePane x:Name="LogPane" DockHeight="140">
                             <al:LayoutAnchorable x:Name="LogAnchorable" Title="활동 로그" CanClose="True" CanHide="True">
-                                <views:LogView />
+                                <views:LogView x:Name="ActivityLog" />
                             </al:LayoutAnchorable>
                         </al:LayoutAnchorablePane>
                     </al:LayoutPanel>
+
+                    <al:LayoutAnchorablePane x:Name="SummaryPane" DockWidth="250">
+                        <al:LayoutAnchorable x:Name="SummaryAnchorable" Title="계좌 요약" CanClose="True" CanHide="True">
+                            <views:SummaryView x:Name="AccountSummary" />
+                        </al:LayoutAnchorable>
+                    </al:LayoutAnchorablePane>
                 </al:LayoutPanel>
             </al:LayoutRoot>
         </ad:DockingManager>

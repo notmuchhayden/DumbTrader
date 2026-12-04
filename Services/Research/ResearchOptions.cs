@@ -6,7 +6,7 @@ namespace DumbTrader.Services;
 internal sealed record ResearchOptions(
     bool Collect = false, bool Analyze = false, string EcosKey = "", string DartKey = "", string FredKey = "",
     int KoreaBriefingHour = 8, int DailyAnalysisCalls = 12, string? Model = null, string? Effort = null,
-    bool IncludeExternalEvidence = false, bool AutomatePaper = false)
+    bool IncludeExternalEvidence = false, bool AutomatePaper = false, bool BrokerQueries = false)
 {
     internal string KeyFor(string source) => source switch { "ECOS" => EcosKey, "DART" => DartKey, "FRED" => FredKey, _ => "" };
 
@@ -26,6 +26,7 @@ internal sealed class ResearchOptionsStore(string path)
 {
     private readonly object _gate = new();
     private ResearchOptions? _cached;
+    internal event Action<ResearchOptions>? Changed;
 
     internal ResearchOptions Load()
     {
@@ -64,5 +65,6 @@ internal sealed class ResearchOptionsStore(string path)
                 if (File.Exists(temporary)) File.Delete(temporary);
             }
         }
+        Changed?.Invoke(options);
     }
 }

@@ -22,7 +22,7 @@ namespace DumbTrader.ViewModels
             private set
             {
                 if (SetProperty(ref _price, value))
-                    UpdatePricePathBrush();
+                    UpdatePriceDirection();
             }
         }
 
@@ -54,7 +54,7 @@ namespace DumbTrader.ViewModels
             private set
             {
                 if (SetProperty(ref _open, value))
-                    UpdatePricePathBrush();
+                    UpdatePriceDirection();
             }
         }
 
@@ -100,11 +100,11 @@ namespace DumbTrader.ViewModels
             private set => SetProperty(ref _tradeTime, value);
         }
 
-        private Brush _pricePathBrush = Brushes.DodgerBlue;
-        public Brush PricePathBrush
+        private bool _isAtOrAboveOpen;
+        public bool IsAtOrAboveOpen
         {
-            get => _pricePathBrush;
-            private set => SetProperty(ref _pricePathBrush, value);
+            get => _isAtOrAboveOpen;
+            private set => SetProperty(ref _isAtOrAboveOpen, value);
         }
 
         public OFutureCardViewModel(OFutureContract contract)
@@ -161,7 +161,7 @@ namespace DumbTrader.ViewModels
             OnPropertyChanged(nameof(PricePoints));
         }
 
-        private void UpdatePricePathBrush()
-            => PricePathBrush = Price >= Open ? Brushes.Red : Brushes.Blue;
+        private void UpdatePriceDirection()
+            => IsAtOrAboveOpen = Price >= Open;
     }
 }

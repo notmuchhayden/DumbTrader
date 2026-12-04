@@ -13,7 +13,7 @@
             </Grid.RowDefinitions>
 
             <!-- 종목명 -->
-            <TextBlock Grid.Row="0" Text="{Binding hname}" d:Text="삼성전자" Foreground="{StaticResource Brush.TextPrimary}" FontWeight="Bold" FontSize="18" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" HorizontalAlignment="Stretch" />
+            <TextBlock Grid.Row="0" Text="{Binding hname}" d:Text="삼성전자" Foreground="{DynamicResource Brush.TextPrimary}" FontWeight="Bold" FontSize="18" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" HorizontalAlignment="Stretch" />
 
             <!-- Top Section: Info + Graph -->
             <Grid Grid.Row="1">
@@ -24,7 +24,7 @@
 
                 <StackPanel Grid.Column="0" VerticalAlignment="Center">
                     <!-- 현재가 -->
-                    <TextBlock Text="{Binding price}" d:Text="1,200,000" Foreground="{StaticResource Brush.TextPrimary}" FontSize="16" Margin="0,4,0,0"/>
+                    <TextBlock Text="{Binding price}" d:Text="1,200,000" Foreground="{DynamicResource Brush.TextPrimary}" FontSize="16" Margin="0,4,0,0"/>
                     <!-- Change & Rate -->
                     <StackPanel Orientation="Vertical" Margin="0,4,0,0">
                         <!-- 전일대비 -->
@@ -35,14 +35,14 @@
                 </StackPanel>
 
                 <!-- 그래프 -->
-                <Border Grid.Column="1" Background="{StaticResource Brush.CardAlt}" BorderBrush="{StaticResource Brush.Border}" BorderThickness="1" CornerRadius="6" Padding="1">
+                <Border Grid.Column="1" Background="{DynamicResource Brush.CardAlt}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" CornerRadius="6" Padding="1">
                     <Polyline Width="140" Height="90"
                               Stretch="Fill"
                               StrokeThickness="0.5"
                               StrokeLineJoin="Miter"
                               StrokeStartLineCap="Flat"
                               StrokeEndLineCap="Flat"
-                              Stroke="{Binding pricePathBrush}"
+                              Style="{StaticResource PriceDirectionLine}"
                               Points="{Binding pricePoints}"
                               d:Points="0,40 20,30 40,34 60,22 80,18 100,8"/>
                 </Border>
@@ -58,51 +58,51 @@
 
                 <!-- Bid/Ask (Left) -->
                 <StackPanel Grid.Column="0" Orientation="Vertical" HorizontalAlignment="Left">
-                    <TextBlock Text="호가" HorizontalAlignment="Center" FontSize="10" Foreground="Gray"/>
+                    <TextBlock Text="호가" HorizontalAlignment="Center" FontSize="10" Foreground="{DynamicResource Brush.TextSecondary}"/>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                        <TextBlock Text="매수: " FontSize="10" Foreground="{StaticResource Brush.TextPrimary}"/>
+                        <TextBlock Text="매수: " FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}"/>
                         <!-- 매수호가 -->
-                        <TextBlock Text="{Binding bidho}" d:Text="1,200,000" FontSize="10" Foreground="{StaticResource Brush.TextPrimary}"/>
+                        <TextBlock Text="{Binding bidho}" d:Text="1,200,000" FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}"/>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                        <TextBlock Text="매도: " FontSize="10" Foreground="{StaticResource Brush.TextPrimary}"/>
+                        <TextBlock Text="매도: " FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}"/>
                         <!-- 매도호가 -->
-                        <TextBlock Text="{Binding offerho}" d:Text="1,200,000" FontSize="10" Foreground="{StaticResource Brush.TextPrimary}"/>
+                        <TextBlock Text="{Binding offerho}" d:Text="1,200,000" FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}"/>
                     </StackPanel>
                 </StackPanel>
 
                 <!-- Open/High/Low (Right) -->
                 <StackPanel Grid.Column="1" Orientation="Vertical" Margin="4,0,0,0">
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="시가: " FontSize="10" Foreground="{StaticResource Brush.TextPrimary}" />
+                        <TextBlock Text="시가: " FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}" />
                         <!-- 시가 -->
-                        <TextBlock Text="{Binding open}" d:Text="1,200,000" FontSize="10" Foreground="{StaticResource Brush.TextPrimary}"/>
+                        <TextBlock Text="{Binding open}" d:Text="1,200,000" FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}"/>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="고가: " FontSize="10" Foreground="{StaticResource Brush.TextPrimary}" />
+                        <TextBlock Text="고가: " FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}" />
                         <!-- 고가 -->
-                        <TextBlock Text="{Binding high}" d:Text="1,210,000" FontSize="10" Foreground="{StaticResource Brush.TextPrimary}"/>
+                        <TextBlock Text="{Binding high}" d:Text="1,210,000" FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}"/>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="저가: " FontSize="10" Foreground="{StaticResource Brush.TextPrimary}" />
+                        <TextBlock Text="저가: " FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}" />
                         <!-- 저가 -->
-                        <TextBlock Text="{Binding low}" d:Text="1,110,000" FontSize="10" Foreground="{StaticResource Brush.TextPrimary}"/>
+                        <TextBlock Text="{Binding low}" d:Text="1,110,000" FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}"/>
                     </StackPanel>
                 </StackPanel>
 
                 <!-- 전략 상태 정보 표시 -->
                 <StackPanel Grid.Column="2" Orientation="Vertical" Margin="4,0,0,0">
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="전략: " FontSize="12" Foreground="{StaticResource Brush.TextPrimary}" />
-                        <TextBlock Text="매수추종" FontSize="12" Foreground="{StaticResource Brush.TextPrimary}"/>
+                        <TextBlock Text="전략: " FontSize="12" Foreground="{DynamicResource Brush.TextPrimary}" />
+                        <TextBlock Text="매수추종" FontSize="12" Foreground="{DynamicResource Brush.TextPrimary}"/>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="목표가: " FontSize="12" Foreground="{StaticResource Brush.TextPrimary}"/>
-                        <TextBlock Text="1,210,000" FontSize="12" Foreground="{StaticResource Brush.TextPrimary}"/>
+                        <TextBlock Text="목표가: " FontSize="12" Foreground="{DynamicResource Brush.TextPrimary}"/>
+                        <TextBlock Text="1,210,000" FontSize="12" Foreground="{DynamicResource Brush.TextPrimary}"/>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="수익률: " FontSize="12" Foreground="{StaticResource Brush.TextPrimary}"/>
-                        <TextBlock Text="+200,000" FontSize="12" Foreground="{StaticResource Brush.TextPrimary}"/>
+                        <TextBlock Text="수익률: " FontSize="12" Foreground="{DynamicResource Brush.TextPrimary}"/>
+                        <TextBlock Text="+200,000" FontSize="12" Foreground="{DynamicResource Brush.TextPrimary}"/>
                     </StackPanel>
                 </StackPanel>
             </Grid>

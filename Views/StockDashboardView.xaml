@@ -5,7 +5,7 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:controls="clr-namespace:DumbTrader.Views"
              xmlns:charts="clr-namespace:DumbTrader.Charts;assembly=DumbTrader.Charts"
-             mc:Ignorable="d" Background="{StaticResource Brush.Background}">
+             mc:Ignorable="d" Background="{DynamicResource Brush.Background}">
     <Grid Margin="16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -61,7 +61,7 @@
                     <Style.Triggers>
                         <!-- 선택 상태 -->
                         <Trigger Property="IsSelected" Value="True">
-                            <Setter Property="BorderBrush" Value="{StaticResource Brush.Accent}" />
+                            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
                         </Trigger>
                         <!-- 마우스 호버 상태 -->
                         <MultiTrigger>
@@ -69,7 +69,7 @@
                                 <Condition Property="IsMouseOver" Value="True"/>
                                 <Condition Property="IsSelected" Value="False"/>
                             </MultiTrigger.Conditions>
-                            <Setter Property="BorderBrush" Value="{StaticResource Brush.Border}" />
+                            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}" />
                         </MultiTrigger>
                     </Style.Triggers>
                 </Style>
@@ -87,7 +87,7 @@
             </ListBox.ItemTemplate>
         </ListBox>
 
-        <GridSplitter Grid.Row="2" Height="4" HorizontalAlignment="Stretch" VerticalAlignment="Center" Background="{StaticResource Brush.Border}" Margin="0,6"/>
+        <GridSplitter Grid.Row="2" Height="4" HorizontalAlignment="Stretch" VerticalAlignment="Center" Background="{DynamicResource Brush.Border}" Margin="0,6"/>
 
         <Border Grid.Row="3" Style="{StaticResource PanelSurface}" Padding="8">
         <DockPanel>
@@ -109,7 +109,7 @@
             </StackPanel>
             <charts:StockChart x:Name="DashboardChart" Data="{Binding DisplayChart}" InitialVisibleBars="61">
                 <charts:StockChart.Style>
-                    <Style TargetType="charts:StockChart">
+                    <Style TargetType="charts:StockChart" BasedOn="{StaticResource ThemedStockChart}">
                         <Setter Property="ShowIndicators" Value="False" />
                         <Style.Triggers>
                             <DataTrigger Binding="{Binding ChartPeriod}" Value="일봉">

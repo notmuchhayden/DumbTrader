@@ -361,7 +361,7 @@ namespace DumbTrader.Services
         {
             cancellationToken.ThrowIfCancellationRequested();
             var requestSent = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (!_queryScheduler.Enqueue(trCode, queryService, () =>
+            if (!_queryScheduler.Enqueue(trCode, queryService, send: null, prepareAndSend: markSent =>
             {
                 try
                 {
@@ -372,6 +372,7 @@ namespace DumbTrader.Services
                         return -1;
                     }
                     beforeSubmit?.Invoke();
+                    markSent();
                     var result = queryService.Request(false);
                     requestSent.TrySetResult(result);
                     return result;
@@ -387,7 +388,8 @@ namespace DumbTrader.Services
                     requestSent.TrySetException(new InvalidOperationException(reason));
                     _loggingService.Log($"{trCode} request failed: {reason}");
                 },
-                cancellationToken: cancellationToken, responseTimeout: _defaultTimeout)) return "TR request queue is unavailable.";
+                cancellationToken: cancellationToken, responseTimeout: _defaultTimeout,
+                priority: XingRequestPriority.Order)) return "TR request queue is unavailable.";
 
             int requestResult;
             try { requestResult = await requestSent.Task.WaitAsync(cancellationToken).ConfigureAwait(false); }

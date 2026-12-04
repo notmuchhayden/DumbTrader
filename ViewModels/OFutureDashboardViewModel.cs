@@ -481,7 +481,7 @@ namespace DumbTrader.ViewModels
             if (IsSelected(symbol)) ShowCachedMinuteStatus();
             if (!_oFutureDataService.RequestMinuteChartData(symbol, intervalMinutes: 1, count: missing.Count,
                 cancellationToken: cancellation.Token, earliestDate: missing.EarliestMinute, requestGeneration: generation,
-                maxPages: 1,
+                maxPages: 1, priority: XingRequestPriority.Background,
                 onStatusChanged: status => OnUiThread(() =>
                 {
                     if (IsSelected(symbol) && _minuteLookups.TryGetValue(symbol, out var active) && active.Generation == generation)
@@ -832,7 +832,7 @@ namespace DumbTrader.ViewModels
             var accepted = _oFutureDataService.RequestChartData(symbol, missingFrom, endDate,
                 periodCode: "0", count: count, cancellationToken: requestToken,
                 onStatusChanged: status => OnRequestSchedulerStatus(symbol, "o3108", status, version),
-                requestGeneration: version);
+                requestGeneration: version, priority: XingRequestPriority.Background);
             if (accepted) _dailyBarRequestDates[symbol] = DateTime.UtcNow;
             if (IsSelected(symbol))
                 RequestStatus = accepted ? "누락된 최신 일봉 요청" : "일봉 요청을 대기열에 넣지 못했습니다";

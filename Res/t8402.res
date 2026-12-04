@@ -31,13 +31,13 @@ BEGIN_FUNCTION_MAP
 		괴리율,glyl,glyl,float,6.3;
 		만기일,lastmonth,lastmonth,char,8;
 		잔여일,jandatecnt,jandatecnt,long,8;
-		종합지수,pricejisu,pricejisu,float,6.2;
+		종합지수,pricejisu,pricejisu,float,10.2;
 		종합지수전일대비구분,jisusign,jisusign,char,1;
-		종합지수전일대비,jisuchange,jisuchange,float,6.2;
+		종합지수전일대비,jisuchange,jisuchange,float,10.2;
 		종합지수등락율,jisudiff,jisudiff,float,6.2;
-		KOSPI200지수,kospijisu,kospijisu,float,6.2;
+		KOSPI200지수,kospijisu,kospijisu,float,10.2;
 		KOSPI200전일대비구분,kospisign,kospisign,char,1;
-		KOSPI200전일대비,kospichange,kospichange,float,6.2;
+		KOSPI200전일대비,kospichange,kospichange,float,10.2;
 		KOSPI200등락율,kospidiff,kospidiff,float,6.2;
 		상장최고가,listhprice,listhprice,long,8;
 		상장최저가,listlprice,listlprice,long,8;

@@ -70,7 +70,7 @@ internal sealed class DailyResearchMemory(ResearchStore store, string folder)
         var status = current ? "작성 중" : decisions.Count == 0 ? "분석 미실행" : "확정";
         var evidenceIds = evidence.Select(item => item.EvidenceId).ToArray();
         var decisionIds = decisions.Select(item => item.DecisionId).ToArray();
-        var digest = RoslynScriptRunner.ComputeHash(ResearchJson.Write(new { status, prior?.Hash, evidenceIds, decisionIds,
+        var digest = RoslynScriptRunner.ComputeHash(ResearchJson.Write(new { format = 2, status, prior?.Hash, evidenceIds, decisionIds,
             open = open.Select(row => $"{row.DecisionId:N}/{row.InstrumentId}"),
             paperFills = fills.Select(row => row.EventId).Concat(operationFills.Select(row => row.Fill.Id)),
             paperPositions = paperPositions.Select(row => row.EventId).Concat(operationPositions.Select(row => row.Fill.Id)) }));
@@ -93,7 +93,11 @@ internal sealed class DailyResearchMemory(ResearchStore store, string folder)
             var data = ResearchJson.Read<ResearchAnalysisResult>(decision.Body);
             text.AppendLine(CultureInfo.InvariantCulture, $"- 결정 {decision.DecisionId:D} · {Plain(data.Title)} · {Plain(data.Summary, 500)}");
             foreach (var judgment in data.Judgments.Take(4))
+            {
                 text.AppendLine($"  - {Plain(judgment.InstrumentId)} · {Plain(judgment.Action)} · {Plain(judgment.Thesis, 220)} · 무효 조건 {Plain(judgment.Invalidation, 120)} · 다음 점검 {Plain(judgment.NextTrigger, 120)}");
+                var sources = judgment.EvidenceIds.Concat(judgment.CounterEvidenceIds).Take(6).Select(id => Plain(id, 64)).ToArray();
+                if (sources.Length > 0) text.AppendLine($"    - 근거 ID {string.Join(", ", sources)}");
+            }
             if (data.Judgments.Length > 4) text.AppendLine($"  - 추가 판단 {data.Judgments.Length - 4}개는 결정 기록에 있습니다.");
             foreach (var review in data.Reviews.Take(4))
                 text.AppendLine($"  - 전일 결정 {review.PriorDecisionId:D} · {Plain(review.Outcome)} · {Plain(review.Rationale, 220)} · {Plain(review.NextCheck, 120)}");

@@ -1,0 +1,57 @@
+<UserControl x:Class="DumbTrader.Views.PerformanceView" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Background="{DynamicResource Brush.Background}" Foreground="{DynamicResource Brush.TextPrimary}" FontFamily="Malgun Gothic" UseLayoutRounding="True">
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="PerformanceTheme.xaml"/></ResourceDictionary.MergedDictionaries>
+            <Style x:Key="Navigation" TargetType="RadioButton">
+                <Setter Property="Cursor" Value="Hand"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
+                    <Border x:Name="Frame" Background="{DynamicResource Brush.Control}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" CornerRadius="9">
+                        <Grid><Border x:Name="Mark" Background="{TemplateBinding BorderBrush}" Width="3" Height="24" HorizontalAlignment="Left" Visibility="Hidden"/>
+                        <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center" Margin="17,8"/></Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Frame" Property="Background" Value="{DynamicResource Brush.AccentSoft}"/><Setter TargetName="Frame" Property="BorderBrush" Value="{Binding BorderBrush,RelativeSource={RelativeSource TemplatedParent}}"/><Setter TargetName="Mark" Property="Visibility" Value="Visible"/></Trigger>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Frame" Property="Background" Value="{DynamicResource Brush.ControlHover}"/></Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Brush.TextPrimary}"/></Trigger>
+                    </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+            </Style>
+        </ResourceDictionary>
+    </UserControl.Resources>
+    <ScrollViewer x:Name="PageScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                  SizeChanged="ResizePage">
+        <Grid x:Name="PageContent" MinHeight="620" Height="620">
+            <Grid Margin="16,12">
+                <Grid.RowDefinitions><RowDefinition Height="78"/><RowDefinition Height="9"/><RowDefinition Height="52"/><RowDefinition Height="11"/><RowDefinition/></Grid.RowDefinitions>
+                <Border CornerRadius="14" Background="{DynamicResource Perf.Hero}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" ClipToBounds="True">
+                    <Grid ClipToBounds="True">
+                        <Viewbox HorizontalAlignment="Right" IsHitTestVisible="False" Opacity=".72" Margin="0,0,18,0"><Canvas Width="365" Height="105">
+                            <Path Stroke="{DynamicResource Brush.Border}" StrokeThickness=".7" Data="M8 88 L85 9 H340 M50 101 L122 28 H362 M98 102 L156 44 H354 M150 104 L194 59 H360 M200 102 L228 75 H358"/>
+                            <Path Stroke="{DynamicResource Perf.Violet}" StrokeThickness="2.5" Data="M25 93 L75 72 108 77 148 42 186 54 225 33 257 39 307 15 343 21"/>
+                            <Path Stroke="{DynamicResource Perf.Accent}" StrokeThickness="2.5" Data="M38 97 L76 79 110 84 150 51 185 62 216 47 253 49 304 25 347 12"/>
+                            <Path Fill="{DynamicResource Perf.Accent}" Data="M300 25 A4 4 0 1 0 308 25 A4 4 0 1 0 300 25 M344 12 A3 3 0 1 0 350 12 A3 3 0 1 0 344 12"/>
+                        </Canvas></Viewbox>
+                        <StackPanel Margin="23,0,0,0" VerticalAlignment="Center"><TextBlock Text="DumbTrader   /   모의운용" FontSize="11" Foreground="{DynamicResource Perf.HeroAccent}" FontWeight="SemiBold"/>
+                            <TextBlock Text="성과 검증" FontSize="29" FontWeight="Bold" Margin="0,1,0,0"/>
+                            <TextBlock Text="저장 시세와 모의 체결로 전략의 성과를 비교합니다." Foreground="{DynamicResource Perf.HeroMuted}" FontSize="12" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+                <UniformGrid Grid.Row="2" Rows="1">
+                        <RadioButton x:Name="Nav0" Tag="0" GroupName="Panels" Checked="Navigate" Style="{StaticResource Navigation}" BorderBrush="{DynamicResource Perf.Accent}" Margin="0,0,5,0">
+                            <StackPanel Orientation="Horizontal"><Path Width="21" Height="23" Stretch="Uniform" Stroke="{DynamicResource Perf.Accent}" StrokeThickness="1.6" StrokeLineJoin="Round" VerticalAlignment="Center" Data="M3 16 L3 8 M8 18 L8 4 M13 14 L13 1 M18 17 L18 6 M1 10 H5 V13 H1 Z M6 7 H10 V12 H6 Z M11 4 H15 V9 H11 Z M16 9 H20 V14 H16 Z"/><StackPanel Margin="12,0,0,0"><TextBlock Text="체결 원장" FontSize="15" FontWeight="Bold"/><TextBlock Text="신호 · 수량 · 거래비용" Foreground="{DynamicResource Perf.Muted}" FontSize="11" Margin="0,3,0,0"/></StackPanel></StackPanel>
+                        </RadioButton>
+                        <RadioButton x:Name="Nav1" Tag="1" GroupName="Panels" Checked="Navigate" Style="{StaticResource Navigation}" BorderBrush="{DynamicResource Perf.Violet}" Margin="5,0,5,0">
+                            <StackPanel Orientation="Horizontal"><Path Width="21" Height="23" Stretch="Uniform" Stroke="{DynamicResource Perf.Violet}" StrokeThickness="1.6" StrokeLineJoin="Round" VerticalAlignment="Center" Data="M2 11 H6 Q9 11 11 6 Q13 2 18 3 M15 1 L19 3 16 6 M6 11 Q10 11 12 15 Q14 18 19 17 M16 14 L19 17 16 20"/><StackPanel Margin="12,0,0,0"><TextBlock Text="AI 비교" FontSize="15" FontWeight="Bold"/><TextBlock Text="동일 신호의 두 모의 계정" Foreground="{DynamicResource Perf.Muted}" FontSize="11" Margin="0,3,0,0"/></StackPanel></StackPanel>
+                        </RadioButton>
+                        <RadioButton x:Name="Nav2" Tag="2" GroupName="Panels" Checked="Navigate" Style="{StaticResource Navigation}" BorderBrush="{DynamicResource Perf.Gold}" Margin="5,0,5,0">
+                            <StackPanel Orientation="Horizontal"><Path Width="21" Height="23" Stretch="Uniform" Stroke="{DynamicResource Perf.Gold}" StrokeThickness="1.6" StrokeLineJoin="Round" VerticalAlignment="Center" Data="M2 3 H19 L13 10 V16 L8 19 V10 Z"/><StackPanel Margin="12,0,0,0"><TextBlock Text="진입 필터" FontSize="15" FontWeight="Bold"/><TextBlock Text="시간순 검증 · 제외 신호" Foreground="{DynamicResource Perf.Muted}" FontSize="11" Margin="0,3,0,0"/></StackPanel></StackPanel>
+                        </RadioButton>
+                        <RadioButton x:Name="Nav3" Tag="3" GroupName="Panels" Checked="Navigate" Style="{StaticResource Navigation}" BorderBrush="{DynamicResource Perf.Rose}" Margin="5,0,0,0">
+                            <StackPanel Orientation="Horizontal"><Path Width="21" Height="23" Stretch="Uniform" Stroke="{DynamicResource Perf.Rose}" StrokeThickness="1.6" StrokeLineJoin="Round" VerticalAlignment="Center" Data="M10 1 L19 5 V11 Q18 17 10 21 Q2 17 1 11 V5 Z M6 11 L9 14 15 8"/><StackPanel Margin="12,0,0,0"><TextBlock Text="계좌 위험" FontSize="15" FontWeight="Bold"/><TextBlock Text="통합 노출 · 주문 예약" Foreground="{DynamicResource Perf.Muted}" FontSize="11" Margin="0,3,0,0"/></StackPanel></StackPanel>
+                        </RadioButton>
+                </UniformGrid>
+                <Border Grid.Row="4" CornerRadius="10" Background="{DynamicResource Brush.Card}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Padding="9"><ContentControl x:Name="Pane" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/></Border>
+            </Grid>
+        </Grid>
+    </ScrollViewer>
+</UserControl>

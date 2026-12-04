@@ -26,7 +26,7 @@ internal sealed partial class ResearchStore
         using (var wal = Command(db, null, "PRAGMA journal_mode = WAL")) wal.ExecuteScalar();
         using var tx = db.BeginTransaction(deferred: false);
         var version = Convert.ToInt32(Command(db, tx, "PRAGMA user_version").ExecuteScalar(), CultureInfo.InvariantCulture);
-        if (version > 12) throw new InvalidOperationException("지원하지 않는 AI 운용 DB 버전입니다.");
+        if (version > 13) throw new InvalidOperationException("지원하지 않는 AI 운용 DB 버전입니다.");
         if (version == 0)
         {
             using var schema = Command(db, tx, """
@@ -229,6 +229,21 @@ internal sealed partial class ResearchStore
                 CREATE TABLE IF NOT EXISTS PerformanceFeedGaps(Market TEXT, Symbol TEXT, Started INTEGER,
                     Ended INTEGER NOT NULL, Lost INTEGER NOT NULL, PRIMARY KEY(Market,Symbol,Started));
                 PRAGMA user_version = 12;
+                """);
+            migration.ExecuteNonQuery();
+        }
+        if (version < 13)
+        {
+            using var migration = Command(db, tx, """
+                CREATE TABLE IF NOT EXISTS BrokerQueryEvidence (
+                    Id TEXT PRIMARY KEY, JobId TEXT NOT NULL REFERENCES Jobs(Id), Body TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS BrokerJobCalls (
+                    Id INTEGER PRIMARY KEY, JobId TEXT NOT NULL REFERENCES Jobs(Id), Kind TEXT NOT NULL, Started INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS IX_BrokerJobCalls_Job ON BrokerJobCalls(JobId,Kind);
+                CREATE INDEX IF NOT EXISTS IX_BrokerJobCalls_Started ON BrokerJobCalls(Started,Kind);
+                PRAGMA user_version = 13;
                 """);
             migration.ExecuteNonQuery();
         }

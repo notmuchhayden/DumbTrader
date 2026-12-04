@@ -15,24 +15,31 @@ internal sealed class MarketReadArguments(MarketTool tool, JsonElement json)
     {
         if (json.ValueKind != JsonValueKind.Object)
             throw Invalid("Expected an object for arguments.");
-        var fields = tool.InputSchema.GetProperty("properties");
+        ValidateFields(json, tool.InputSchema);
+        if (tool.Scope != ReadScope.BrokerQueries && Text("cursor") is not null && json.EnumerateObject().Count() != 1)
+            throw Invalid("Pass only cursor when following a paged result.");
+    }
+
+    private static void ValidateFields(JsonElement value, JsonElement schema)
+    {
+        var fields = schema.GetProperty("properties");
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var field in json.EnumerateObject())
+        foreach (var field in value.EnumerateObject())
         {
-            if (!fields.TryGetProperty(field.Name, out var schema) || !seen.Add(field.Name))
+            if (!fields.TryGetProperty(field.Name, out var fieldSchema) || !seen.Add(field.Name))
                 throw Invalid("Unknown or duplicate argument.");
-            var expected = schema.GetProperty("type").GetString();
+            var expected = fieldSchema.GetProperty("type").GetString();
             if (expected switch
                 {
                     "string" => field.Value.ValueKind != JsonValueKind.String || field.Value.GetString()!.Length > 256,
                     "integer" => field.Value.ValueKind != JsonValueKind.Number || !field.Value.TryGetInt32(out _),
                     "boolean" => field.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False),
+                    "object" => field.Value.ValueKind != JsonValueKind.Object,
                     _ => true
                 })
                 throw Invalid("Argument has an invalid value or type.");
+            if (expected == "object") ValidateFields(field.Value, fieldSchema);
         }
-        if (Text("cursor") is not null && seen.Count != 1)
-            throw Invalid("Pass only cursor when following a paged result.");
     }
 
     public string? Text(string name) => json.TryGetProperty(name, out var item) ? item.GetString() : null;

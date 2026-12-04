@@ -27,11 +27,11 @@ namespace DumbTrader.ViewModels
             private set => SetProperty(ref _pricePoints, value);
         }
 
-        private Brush _pricePathBrush = Brushes.Blue;
-        public Brush pricePathBrush
+        private bool _isAtOrAboveOpen;
+        public bool IsAtOrAboveOpen
         {
-            get => _pricePathBrush;
-            private set => SetProperty(ref _pricePathBrush, value);
+            get => _isAtOrAboveOpen;
+            private set => SetProperty(ref _isAtOrAboveOpen, value);
         }
 
         private int? _lastSecondKey;
@@ -93,7 +93,7 @@ namespace DumbTrader.ViewModels
             {
                 if (SetProperty(ref _open, value))
                 {
-                    UpdatePricePathBrush();
+                    UpdatePriceDirection();
                 }
             }
         }
@@ -273,9 +273,9 @@ namespace DumbTrader.ViewModels
             UpdateSecondPriceFromTime(data.chetime, data.price);
         }
 
-        private void UpdatePricePathBrush()
+        private void UpdatePriceDirection()
         {
-            pricePathBrush = price >= open ? Brushes.Red : Brushes.Blue;
+            IsAtOrAboveOpen = price >= open;
         }
     }
 }

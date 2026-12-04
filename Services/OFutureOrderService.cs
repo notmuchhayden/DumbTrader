@@ -144,7 +144,7 @@ namespace DumbTrader.Services
 
                 var requestSent = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!_queryScheduler.Enqueue(trCode, query, () =>
+                if (!_queryScheduler.Enqueue(trCode, query, send: null, prepareAndSend: markSent =>
                 {
                     try
                     {
@@ -157,6 +157,7 @@ namespace DumbTrader.Services
                             return -1;
                         }
                         beforeSubmit?.Invoke();
+                        markSent();
                         var requestResult = query.Request(false);
                         requestSent.TrySetResult(requestResult);
                         return requestResult;
@@ -172,7 +173,7 @@ namespace DumbTrader.Services
                         requestSent.TrySetException(new InvalidOperationException(reason));
                         _loggingService.Log($"{trCode} request failed: {reason}");
                     },
-                    cancellationToken: cancellationToken, responseTimeout: _requestTimeout))
+                    cancellationToken: cancellationToken, responseTimeout: _requestTimeout, priority: XingRequestPriority.Order))
                     return new OFutureOrderResult(false, "주문 요청을 공통 큐에 넣지 못했습니다.");
 
                 int result;

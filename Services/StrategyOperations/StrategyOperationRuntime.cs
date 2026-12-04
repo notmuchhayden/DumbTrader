@@ -200,7 +200,7 @@ internal sealed class StrategyOperationRuntime(ResearchStore store, StrategyOper
             korea.TimeOfDay > new TimeSpan(20, 30, 0)) return;
         if (_stockRequests.TryGetValue(symbol, out var prior) && prior.Day == day && prior.Retry > now) return;
         if (_stockCloses.TryGetValue(symbol, out var lastClose) && DailyResearchMemory.KoreaDay(lastClose) == day) return;
-        var valid = stockData.RequestStockChartData(symbol, korea.Date.AddDays(-7), korea.Date);
+        var valid = stockData.RequestStockChartData(symbol, korea.Date.AddDays(-7), korea.Date, XingRequestPriority.Background);
         _stockRequests[symbol] = (day, now.AddMinutes(valid ? 15 : 1));
     }
 

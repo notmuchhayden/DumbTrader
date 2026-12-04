@@ -1,0 +1,47 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=System.Runtime"
+                    xmlns:dock="clr-namespace:AvalonDock.Themes;assembly=AvalonDock.Themes.VS2013">
+    <sys:Boolean x:Key="Chart.Dark">True</sys:Boolean>
+    <dock:Vs2013DarkTheme x:Key="Dock.Theme" />
+    <SolidColorBrush x:Key="Brush.Background" Color="#0D1625" />
+    <SolidColorBrush x:Key="Brush.Sidebar" Color="#172339" />
+    <SolidColorBrush x:Key="Brush.Card" Color="#182438" />
+    <SolidColorBrush x:Key="Brush.CardAlt" Color="#131F31" />
+    <SolidColorBrush x:Key="Brush.Border" Color="#34445D" />
+    <SolidColorBrush x:Key="Brush.TextPrimary" Color="#F5F4FF" />
+    <SolidColorBrush x:Key="Brush.TextSecondary" Color="#ABC0D7" />
+    <SolidColorBrush x:Key="Brush.Green" Color="#63D7A1" />
+    <SolidColorBrush x:Key="Brush.Red" Color="#FF839A" />
+    <SolidColorBrush x:Key="Brush.Accent" Color="#37E6D0" />
+    <SolidColorBrush x:Key="Brush.AccentHover" Color="#6CEEDF" />
+    <SolidColorBrush x:Key="Brush.AccentSoft" Color="#213E4B" />
+    <SolidColorBrush x:Key="Brush.OnAccent" Color="#102638" />
+    <SolidColorBrush x:Key="Brush.Nav" Color="#142238" />
+    <SolidColorBrush x:Key="Brush.NavText" Color="#D5E5F1" />
+    <SolidColorBrush x:Key="Brush.NavHover" Color="#223D53" />
+    <SolidColorBrush x:Key="Brush.NavSelected" Color="#145C60" />
+    <SolidColorBrush x:Key="Brush.NavSelectedText" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="Brush.Input" Color="#101D30" />
+    <SolidColorBrush x:Key="Brush.Control" Color="#243750" />
+    <SolidColorBrush x:Key="Brush.ControlHover" Color="#354F68" />
+    <SolidColorBrush x:Key="Brush.Selection" Color="#344F70" />
+    <SolidColorBrush x:Key="Brush.Up" Color="#FF8895" />
+    <SolidColorBrush x:Key="Brush.Down" Color="#80AEFF" />
+    <SolidColorBrush x:Key="Perf.Ink" Color="#F5F4FF" />
+    <SolidColorBrush x:Key="Perf.Muted" Color="#ABC0D7" />
+    <SolidColorBrush x:Key="Perf.Panel" Color="#182438" />
+    <SolidColorBrush x:Key="Perf.Edge" Color="#34445D" />
+    <SolidColorBrush x:Key="Perf.Accent" Color="#37E6D0" />
+    <SolidColorBrush x:Key="Perf.Violet" Color="#B298FF" />
+    <SolidColorBrush x:Key="Perf.Gold" Color="#FFBF68" />
+    <SolidColorBrush x:Key="Perf.Rose" Color="#FF839A" />
+    <SolidColorBrush x:Key="Perf.HeroAccent" Color="#9CE4DB" />
+    <SolidColorBrush x:Key="Perf.HeroMuted" Color="#C9D4E7" />
+    <LinearGradientBrush x:Key="Perf.Hero" StartPoint="0,0" EndPoint="1,0.6">
+        <GradientStop Color="#332B55" Offset="0" />
+        <GradientStop Color="#202C4D" Offset="0.38" />
+        <GradientStop Color="#173B47" Offset="0.72" />
+        <GradientStop Color="#194B4E" Offset="1" />
+    </LinearGradientBrush>
+</ResourceDictionary>

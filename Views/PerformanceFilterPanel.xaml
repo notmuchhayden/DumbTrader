@@ -5,14 +5,14 @@
             <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
                 <Button Content="예시 보기" Click="ExampleClick" Margin="5,0"/>
                 <Button Content="실험 등록" Click="RegisterClick" Margin="5,0"/>
-                <Button x:Name="EvaluateButton" Content="시간순 검증" Click="EvaluateClick" Background="#275853" BorderBrush="#41877C" Margin="5,0,0,0"/>
+                <Button x:Name="EvaluateButton" Content="시간순 검증" Click="EvaluateClick" Background="{DynamicResource Brush.AccentSoft}" BorderBrush="{DynamicResource Brush.Accent}" Margin="5,0,0,0"/>
             </StackPanel>
             <ComboBox x:Name="Studies" DisplayMemberPath="Display" SelectionChanged="StudyChanged" AutomationProperties.Name="등록한 필터 실험"/>
         </DockPanel>
         <TextBlock x:Name="Headline" Grid.Row="1" FontWeight="Bold" FontSize="19" Margin="0,13,0,3" Text="진입 필터 실험"/>
         <TextBlock x:Name="Description" Grid.Row="2" TextWrapping="Wrap" Foreground="{DynamicResource Perf.Muted}" Margin="0,0,0,12"/>
         <Grid Grid.Row="3"><Grid.RowDefinitions><RowDefinition Height="1.05*"/><RowDefinition Height="Auto"/><RowDefinition Height="1.1*"/></Grid.RowDefinitions>
-            <Border Background="#101C2E" BorderBrush="#30445D" BorderThickness="1" CornerRadius="7" Padding="10,6">
+            <Border Background="{DynamicResource Brush.CardAlt}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" CornerRadius="7" Padding="10,6">
                 <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <DockPanel><TextBlock Text="원신호별 누적 순손익" FontWeight="SemiBold"/><TextBlock x:Name="Legend" HorizontalAlignment="Right" Foreground="{DynamicResource Perf.Muted}" Text="보라  기준 전략      청록  필터 적용      분홍  제외 신호"/></DockPanel>
                     <Canvas x:Name="Plot" Background="Transparent" Grid.Row="1" ClipToBounds="True" SizeChanged="PlotResized"/>

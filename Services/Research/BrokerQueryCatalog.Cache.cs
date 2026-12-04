@@ -1,0 +1,133 @@
+namespace DumbTrader.Services;
+
+internal sealed partial class BrokerQueryCatalog
+{
+    private const int MaxCacheEntries = 128;
+    private const int MaxPendingReads = 12;
+    private sealed record CacheKey(long Epoch, string Id, string Version, BrokerQueryInput Input);
+    private sealed record Consumer(Func<bool> Reserve, Func<bool>? Authorize, CancellationToken Token)
+    {
+        internal bool IsActive => !Token.IsCancellationRequested && (Authorize?.Invoke() ?? true);
+    }
+
+    private sealed class PendingRead
+    {
+        internal readonly CancellationTokenSource Stop = new();
+        internal readonly List<Consumer> Consumers = [];
+        internal Task<BrokerQueryResult> Task = null!;
+        internal bool Finished;
+    }
+
+    private readonly object _cacheGate = new();
+    private readonly Dictionary<CacheKey, BrokerQueryResult> _cache = [];
+    private readonly Dictionary<CacheKey, PendingRead> _pending = [];
+
+    private Task<BrokerQueryResult> ReadCachedAsync(CacheKey key, int freshSeconds, Func<bool> reserve, Func<bool>? authorize,
+        CancellationToken token, Func<Func<bool>, Func<bool>, CancellationToken, Task<BrokerQueryResult>> fetch)
+    {
+        var consumer = new Consumer(reserve, authorize, token);
+        CheckAccess(key, consumer);
+        lock (_cacheGate)
+        {
+            foreach (var old in _cache.Keys.Where(old => old.Epoch != key.Epoch).ToArray()) _cache.Remove(old);
+            _cache.TryGetValue(key, out var existing);
+            if (existing is not null && Age(existing.ReceivedAtUtc) <= freshSeconds)
+                return Task.FromResult(FromCache(existing));
+
+            if (!_pending.TryGetValue(key, out var pending))
+            {
+                if (_pending.Count >= MaxPendingReads)
+                    throw new XingQueryException("busy", "증권사 조회 대기열이 가득 찼습니다.");
+                pending = new();
+                pending.Consumers.Add(consumer);
+                _pending.Add(key, pending);
+                pending.Task = Task.Run(() => FetchSharedAsync(key, pending, freshSeconds, existing, fetch), CancellationToken.None);
+            }
+            else pending.Consumers.Add(consumer);
+            return WaitForReadAsync(key, pending, consumer);
+        }
+    }
+
+    private async Task<BrokerQueryResult> FetchSharedAsync(CacheKey key, PendingRead pending, int freshSeconds,
+        BrokerQueryResult? existing, Func<Func<bool>, Func<bool>, CancellationToken, Task<BrokerQueryResult>> fetch)
+    {
+        Consumer[] Consumers()
+        {
+            lock (_cacheGate) return pending.Consumers.ToArray();
+        }
+        bool Authorized() => executor.SessionEpoch == key.Epoch && Consumers().Any(consumer => consumer.IsActive);
+        bool Reserve() => executor.SessionEpoch == key.Epoch && Consumers().Any(consumer => consumer.IsActive && consumer.Reserve());
+        try
+        {
+            var result = await fetch(Reserve, Authorized, pending.Stop.Token).ConfigureAwait(false);
+            if (executor.SessionEpoch != key.Epoch) throw Disconnected();
+            if (result.ReceivedAtUtc is not null && result.Status is "ok" or "no_data")
+            {
+                lock (_cacheGate)
+                {
+                    if (_pending.TryGetValue(key, out var current) && current == pending)
+                    {
+                        if (!_cache.ContainsKey(key) && _cache.Count >= MaxCacheEntries)
+                            _cache.Remove(_cache.MinBy(pair => pair.Value.ReceivedAtUtc).Key);
+                        _cache[key] = result;
+                    }
+                }
+            }
+            return result;
+        }
+        catch (XingQueryException error) when (existing is { Status: "ok" } && Authorized() &&
+            IsTransient(error.Code) && Age(existing.ReceivedAtUtc) <= Math.Max(60, 3 * freshSeconds))
+        {
+            return FromCache(existing) with { Status = "stale", MissingReason = error.Code };
+        }
+        finally
+        {
+            lock (_cacheGate)
+            {
+                if (_pending.TryGetValue(key, out var current) && current == pending) _pending.Remove(key);
+                pending.Finished = true;
+                pending.Stop.Dispose();
+            }
+        }
+    }
+
+    private async Task<BrokerQueryResult> WaitForReadAsync(CacheKey key, PendingRead pending, Consumer consumer)
+    {
+        try
+        {
+            var result = await pending.Task.WaitAsync(consumer.Token).ConfigureAwait(false);
+            CheckAccess(key, consumer);
+            return result;
+        }
+        finally
+        {
+            lock (_cacheGate)
+            {
+                pending.Consumers.Remove(consumer);
+                if (!pending.Finished && pending.Consumers.Count == 0)
+                {
+                    if (_pending.TryGetValue(key, out var current) && current == pending) _pending.Remove(key);
+                    pending.Stop.Cancel();
+                }
+            }
+        }
+    }
+
+    private void CheckAccess(CacheKey key, Consumer consumer)
+    {
+        consumer.Token.ThrowIfCancellationRequested();
+        if (!consumer.IsActive) throw new XingQueryException("not_entitled", "증권사 조회 권한 또는 사용 설정이 변경되었습니다.");
+        if (executor.SessionEpoch != key.Epoch) throw Disconnected();
+    }
+
+    private double? Age(DateTimeOffset? instant) =>
+        instant is { } value ? Math.Max(0, (clock.GetUtcNow() - value).TotalSeconds) : null;
+
+    private BrokerQueryResult Stamp(BrokerQueryResult result) =>
+        result with { DataAgeSeconds = Age(result.AsOfUtc), ReceivedAgeSeconds = Age(result.ReceivedAtUtc) };
+
+    private BrokerQueryResult FromCache(BrokerQueryResult result) => Stamp(result with { Source = "xing_cache" });
+
+    private static bool IsTransient(string code) => code is "busy" or "timeout" or "rate_limited";
+    private static XingQueryException Disconnected() => new("broker_offline", "조회 중 Xing 세션이 변경되었습니다.");
+}

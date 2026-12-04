@@ -6,7 +6,7 @@
     mc:Ignorable="d"
     d:DesignHeight="400" d:DesignWidth="700">
 
-    <Grid Background="{StaticResource Brush.Background}">
+    <Grid Background="{DynamicResource Brush.Background}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
@@ -28,20 +28,20 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
-            
+
             <!-- 관심종목 -->
-            <Border BorderBrush="{StaticResource Brush.Border}" BorderThickness="2" Grid.Column="0" Background="{StaticResource Brush.Card}">
+            <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="2" Grid.Column="0" Background="{DynamicResource Brush.Card}">
                 <Grid>
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="40"/>                    
+                        <RowDefinition Height="40"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
-                    <TextBlock Text="관심종목" Style="{StaticResource TitleLarge}" HorizontalAlignment="Center" 
+                    <TextBlock Text="관심종목" Style="{StaticResource TitleLarge}" HorizontalAlignment="Center"
                                VerticalAlignment="Center" Grid.Row="0"/>
-                    <DataGrid Grid.Row="1" Margin="0" Background="{StaticResource Brush.CardAlt}" 
-                              BorderBrush="{StaticResource Brush.Border}" BorderThickness="1" AutoGenerateColumns="False" 
-                              HeadersVisibility="Column" Foreground="{StaticResource Brush.TextPrimary}" IsReadOnly="True"
-                              ItemsSource="{Binding Watchlist}" CanUserResizeColumns="True" 
+                    <DataGrid Grid.Row="1" Margin="0" Background="{DynamicResource Brush.CardAlt}"
+                              BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" AutoGenerateColumns="False"
+                              HeadersVisibility="Column" Foreground="{DynamicResource Brush.TextPrimary}" IsReadOnly="True"
+                              ItemsSource="{Binding Watchlist}" CanUserResizeColumns="True"
                               SelectedItem="{Binding SelectedWatchlist, Mode=TwoWay}">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="종목명" Binding="{Binding hname}" Width="*" />
@@ -53,28 +53,28 @@
 
             <!-- 버튼 영역 -->
             <StackPanel Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="10">
-                <Button Width="40" Height="40" Content="&#x2190;" FontSize="20" Background="{StaticResource Brush.Card}" 
-                        BorderBrush="{StaticResource Brush.Border}" Foreground="{StaticResource Brush.TextPrimary}" 
+                <Button Width="40" Height="40" Content="&#x2190;" FontSize="20" Background="{DynamicResource Brush.Card}"
+                        BorderBrush="{DynamicResource Brush.Border}" Foreground="{DynamicResource Brush.TextPrimary}"
                         Margin="0,0,0,10" Command="{Binding SelectStockCommand}"/>
-                <Button Width="40" Height="40" Content="🗑️" FontSize="20" Background="{StaticResource Brush.Card}" 
-                        BorderBrush="{StaticResource Brush.Border}" Foreground="{StaticResource Brush.TextPrimary}" 
+                <Button Width="40" Height="40" Content="🗑️" FontSize="20" Background="{DynamicResource Brush.Card}"
+                        BorderBrush="{DynamicResource Brush.Border}" Foreground="{DynamicResource Brush.TextPrimary}"
                         Command="{Binding RemoveWatchlistCommand}" />
             </StackPanel>
 
             <!-- 전체종목 -->
-            <Border BorderBrush="{StaticResource Brush.Border}" BorderThickness="2" Grid.Column="2" 
-                    Background="{StaticResource Brush.Card}">
+            <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="2" Grid.Column="2"
+                    Background="{DynamicResource Brush.Card}">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="40"/>
                         <RowDefinition Height="40"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
-                    <TextBlock Text="전체종목" Style="{StaticResource TitleLarge}" HorizontalAlignment="Center" 
+                    <TextBlock Text="전체종목" Style="{StaticResource TitleLarge}" HorizontalAlignment="Center"
                                VerticalAlignment="Center" Grid.Row="0"/>
                     <!-- 검색 입력 및 버튼 추가 -->
                     <StackPanel Orientation="Horizontal" Grid.Row="1" Margin="10,0,10,0" VerticalAlignment="Center">
-                        <TextBox Width="200" Height="28" Margin="0,0,8,0" VerticalAlignment="Center" 
+                        <TextBox Width="200" Height="28" Margin="0,0,8,0" VerticalAlignment="Center"
                                  Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}">
                             <TextBox.InputBindings>
                                 <KeyBinding Key="Enter" Command="{Binding SearchCommand}" />
@@ -82,10 +82,10 @@
                         </TextBox>
                         <Button Content="검색" Width="60" Height="28" VerticalAlignment="Center" Command="{Binding SearchCommand}" />
                     </StackPanel>
-                    <DataGrid Grid.Row="2" AutoGenerateColumns="False" HeadersVisibility="Column" 
-                              Background="{StaticResource Brush.CardAlt}" BorderBrush="{StaticResource Brush.Border}" 
-                              BorderThickness="1" Foreground="{StaticResource Brush.TextPrimary}" 
-                              ItemsSource="{Binding Stocks}" CanUserResizeColumns="True" IsReadOnly="True" 
+                    <DataGrid Grid.Row="2" AutoGenerateColumns="False" HeadersVisibility="Column"
+                              Background="{DynamicResource Brush.CardAlt}" BorderBrush="{DynamicResource Brush.Border}"
+                              BorderThickness="1" Foreground="{DynamicResource Brush.TextPrimary}"
+                              ItemsSource="{Binding Stocks}" CanUserResizeColumns="True" IsReadOnly="True"
                               SelectedItem="{Binding SelectedStock, Mode=TwoWay}">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="종목명" Binding="{Binding hname}" Width="*" />

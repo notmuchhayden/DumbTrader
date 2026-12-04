@@ -22,6 +22,9 @@ internal static class StrategyEvolutionWindow
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
                 Content = view
             };
+            window.SetResourceReference(Window.BackgroundProperty, "Brush.Background");
+            window.SetResourceReference(Window.ForegroundProperty, "Brush.TextPrimary");
+            window.SetResourceReference(Window.FontFamilyProperty, "AppFont");
             window.Closed += (_, _) => view.CancelGeneration();
             window.ShowDialog();
         }

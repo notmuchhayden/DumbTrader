@@ -26,17 +26,20 @@ internal sealed class FilterRegistrationWindow : Window
         Title = "진입 필터 실험 등록"; Width = 690; Height = 720; MinHeight = 460; MinWidth = 510;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/DumbTrader;component/Views/PerformanceTheme.xaml", UriKind.Relative) });
-        Background = (Brush)FindResource("Perf.Panel"); Foreground = (Brush)FindResource("Perf.Ink"); FontFamily = new("Malgun Gothic");
+        SetResourceReference(BackgroundProperty, "Perf.Panel");
+        SetResourceReference(ForegroundProperty, "Perf.Ink");
+        SetResourceReference(FontFamilyProperty, "AppFont");
         var body = new StackPanel { Margin = new Thickness(20) };
         var scroll = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }; Content = scroll;
         body.Children.Add(new TextBlock { Text = "실험 조건 등록", FontSize = 24, FontWeight = FontWeights.Bold });
-        body.Children.Add(new TextBlock
+        var description = new TextBlock
         {
             Text = "종목당 하루 첫 돌파에 1주 또는 1계약을 배정합니다. 정한 보유 시간이 지나면 다음 체결로 청산하고, 당일 미청산 거래는 별도로 남깁니다. 거래량 이력 또는 유효 호가가 없으면 필터가 진입을 보류합니다.",
             Margin = new Thickness(0, 6, 0, 12),
-            Foreground = (Brush)FindResource("Perf.Muted"),
             TextWrapping = TextWrapping.Wrap
-        });
+        };
+        description.SetResourceReference(TextBlock.ForegroundProperty, "Perf.Muted");
+        body.Children.Add(description);
         var grid = new Grid(); grid.ColumnDefinitions.Add(new ColumnDefinition()); grid.ColumnDefinitions.Add(new ColumnDefinition()); body.Children.Add(grid);
         var today = DateOnly.FromDateTime(DateTime.Today);
         void Place(int index, string label, Control control)
@@ -77,7 +80,8 @@ internal sealed class FilterRegistrationWindow : Window
             _fields["rate"].Text = stock ? "0.00015" : "0"; _fields["sell"].Text = stock ? "0.0015" : "0";
         };
         _notice.Text = "입력 비용은 기본 모의 가정입니다. 등록한 날짜별 비용표가 있으면 체결일별로 우선 적용합니다. 검증은 순손익 개선, 비용 2배 양수, 일별 재표집 95% 하한 양수를 확인합니다.";
-        _notice.Foreground = (Brush)FindResource("Perf.Gold"); _notice.Margin = new Thickness(0, 4, 0, 10);
+        _notice.SetResourceReference(TextBlock.ForegroundProperty, "Perf.Gold");
+        _notice.Margin = new Thickness(0, 4, 0, 10);
         body.Children.Add(_notice); body.Children.Add(_save); _save.Click += Save;
     }
 

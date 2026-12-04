@@ -7,7 +7,7 @@
         xmlns:vm="clr-namespace:DumbTrader.ViewModels"
         mc:Ignorable="d"
         Title="DumbTrader 로그인" Height="390" Width="370"
-        Background="{StaticResource Brush.Background}" FontFamily="{StaticResource AppFont}"
+        Background="{DynamicResource Brush.Background}" FontFamily="{StaticResource AppFont}"
         WindowStartupLocation="CenterScreen"
         ResizeMode="NoResize">
     <Border Style="{StaticResource PanelSurface}" Margin="22" Padding="22">

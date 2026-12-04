@@ -16,22 +16,17 @@ namespace DumbTrader.Services
     {
         private readonly DumbTraderDbContext _dbContext;
         private readonly LoggingService _loggingService;
-        private readonly XingTrQuerySchedulerService _queryScheduler;
+        private readonly XingQueryExecutor _queries;
         private readonly IXASessionService _session;
         private readonly StockLiveOrderLedger _stockLiveOrders;
         private readonly List<IXARealService> _stockOrderFeeds = new();
         private readonly DispatcherTimer _stockRefreshTimer = new() { Interval = TimeSpan.FromSeconds(1) };
         private AccountInfo? _pendingStockRefresh;
-        private AccountInfo? _stockSummaryRequest;
         private const string ReturnTr = "FOCCQ33600";
         private sealed record ReturnSettings(AccountInfo Account, DateTime Start, DateTime End, string Password);
         private ReturnSettings? _returnSettings;
-        private ReturnSettings? _activeReturnRequest;
-        private IXAQueryService? _returnQuery;
         public event EventHandler<StockPeriodReturn>? StockPeriodReturnUpdated;
         public event EventHandler<string>? StockPeriodReturnStatus;
-
-        private readonly Dictionary<string, IXAQueryService> _xaQueryServices;
 
         // 설정 파일 경로
         private readonly string _accountPath = "account.json";
@@ -60,17 +55,13 @@ namespace DumbTrader.Services
         public event EventHandler<string>? StockSummaryStatus;
 
         public AccountService(DumbTraderDbContext dbContext, LoggingService loggingService,
-            XingTrQuerySchedulerService queryScheduler, IXASessionService session, StockLiveOrderLedger stockLiveOrders)
+            XingQueryExecutor queries, IXASessionService session, StockLiveOrderLedger stockLiveOrders)
         {
             _dbContext = dbContext;
             _loggingService = loggingService;
-            _queryScheduler = queryScheduler;
+            _queries = queries;
             _session = session;
             _stockLiveOrders = stockLiveOrders;
-
-            _xaQueryServices = new Dictionary<string, IXAQueryService>();
-
-            _xaQueryServices.Add("CSPAQ12300", CreateAccountQuery());
 
             // 애플리케이션 시작 시 설정 파일에서 계좌 정보 로드
             LoadConfig();
@@ -109,75 +100,51 @@ namespace DumbTrader.Services
 
         private void RequestPeriodReturn(ReturnSettings settings)
         {
-            try
+            string? sentAccount = null;
+            if (!_queries.TryReadResource(ReturnTr, query =>
             {
-                var query = _returnQuery ??= CreatePeriodReturnQuery();
-                if (!_queryScheduler.Enqueue(ReturnTr, query, () =>
-                {
-                    if (!ReferenceEquals(_returnSettings, settings) || !_session.IsConnected) return -1;
-                    _activeReturnRequest = settings;
-                    const string input = ReturnTr + "InBlock1";
-                    query.ClearBlockdata(input);
-                    query.SetFieldData(input, "RecCnt", 0, "1");
-                    query.SetFieldData(input, "AcntNo", 0, settings.Account.AccountNumber);
-                    query.SetFieldData(input, "Pwd", 0, settings.Password);
-                    query.SetFieldData(input, "QrySrtDt", 0, settings.Start.ToString("yyyyMMdd", CultureInfo.InvariantCulture));
-                    query.SetFieldData(input, "QryEndDt", 0, settings.End.ToString("yyyyMMdd", CultureInfo.InvariantCulture));
-                    query.SetFieldData(input, "TermTp", 0, "1");
-                    StockPeriodReturnStatus?.Invoke(this, "기간 수익률 조회 중");
-                    return query.Request(false);
-                }, resetQuery: () =>
-                {
-                    if (!ReferenceEquals(_returnQuery, query)) return;
-                    _activeReturnRequest = null;
-                    _returnQuery = null;
-                    if (query is IDisposable disposable) disposable.Dispose();
-                }, onRejected: reason =>
-                {
-                    if (ReferenceEquals(_returnSettings, settings))
-                    {
-                        _loggingService.Log($"FOCCQ33600 요청 실패: {reason}");
-                        StockPeriodReturnStatus?.Invoke(this, "기간 수익률 조회 실패 · 계좌 정보와 접속 상태를 확인하세요.");
-                    }
-                }))
-                    StockPeriodReturnStatus?.Invoke(this, "기간 수익률 조회를 예약하지 못했습니다.");
-            }
-            catch (Exception)
+                if (!ReferenceEquals(_returnSettings, settings) || !ReferenceEquals(CurrentAccount, settings.Account))
+                    throw new XingQueryException("expired", "선택한 계좌가 변경되었습니다.");
+                var accountNumber = XingAccountAccess.RequireMember(_session, settings.Account.AccountNumber);
+                XingTrInput.Set(query, ReturnTr + "InBlock1", ("RecCnt", "1"), ("AcntNo", accountNumber),
+                    ("Pwd", settings.Password), ("QrySrtDt", settings.Start.ToString("yyyyMMdd", CultureInfo.InvariantCulture)),
+                    ("QryEndDt", settings.End.ToString("yyyyMMdd", CultureInfo.InvariantCulture)), ("TermTp", "1"));
+                sentAccount = accountNumber;
+                StockPeriodReturnStatus?.Invoke(this, "기간 수익률 조회 중");
+            }, result => ReceivePeriodReturn(result, settings, sentAccount), onError: reason =>
             {
-                StockPeriodReturnStatus?.Invoke(this, "기간 수익률 조회를 시작하지 못했습니다.");
-            }
+                if (!ReferenceEquals(_returnSettings, settings) || !ReferenceEquals(CurrentAccount, settings.Account)) return;
+                _loggingService.Log($"{ReturnTr} 요청 실패: {reason}");
+                StockPeriodReturnStatus?.Invoke(this, "기간 수익률 조회 실패 · 계좌 정보와 접속 상태를 확인하세요.");
+            })) StockPeriodReturnStatus?.Invoke(this, "기간 수익률 조회를 예약하지 못했습니다.");
         }
 
-        private IXAQueryService CreatePeriodReturnQuery()
+        private void ReceivePeriodReturn(XingTrResponse result, ReturnSettings settings, string? sentAccount)
         {
-            var query = new XAQueryService();
-            if (!query.LoadFromResFile($"Res\\{ReturnTr}.res"))
-                throw new InvalidOperationException("FOCCQ33600 리소스 로드 실패");
-            query.AddReceiveDataEventHandler(_ =>
-            {
-                if (!ReferenceEquals(_returnQuery, query)) return;
-                try
-                {
-                    if (_activeReturnRequest is not { } settings || !ReferenceEquals(_returnSettings, settings)) return;
-                    const string output = ReturnTr + "OutBlock2";
-                    string Field(string name) => query.GetFieldData(output, name, 0).Trim();
-                    if (decimal.TryParse(Field("InvstErnrat"), NumberStyles.Number, CultureInfo.InvariantCulture, out var rate)
-                        && long.TryParse(Field("InvstPlAmt"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var profit))
-                        StockPeriodReturnUpdated?.Invoke(this, new(settings.Start, settings.End, rate, profit));
-                    else StockPeriodReturnStatus?.Invoke(this, "조회된 기간 수익률이 없습니다.");
-                }
-                catch (Exception) { StockPeriodReturnStatus?.Invoke(this, "기간 수익률 응답을 읽지 못했습니다."); }
-                finally
-                {
-                    _activeReturnRequest = null;
-                    _queryScheduler.Complete(ReturnTr, query);
-                }
-            });
-            query.AddReceiveMessageEventHandler((systemError, code, _) =>
-            {
-                if (systemError && ReferenceEquals(_returnQuery, query)) _queryScheduler.Fail(ReturnTr, query, code);
-            });
-            return query;
+            if (!ReferenceEquals(_returnSettings, settings) || !ReferenceEquals(CurrentAccount, settings.Account)
+                || sentAccount is null || !XingAccountAccess.Matches(sentAccount, settings.Account.AccountNumber)) return;
+            var period = ReadPeriodReturn(result, sentAccount, settings.Start, settings.End);
+            if (period is not null) StockPeriodReturnUpdated?.Invoke(this, period);
+            else StockPeriodReturnStatus?.Invoke(this, "조회된 기간 수익률이 없습니다.");
+        }
+
+        internal static StockPeriodReturn? ReadPeriodReturn(XingTrResponse result, string account, DateTime start, DateTime end)
+        {
+            const string echo = ReturnTr + "OutBlock1";
+            var echoedAccount = result.GetFieldData(echo, "AcntNo", 0);
+            if (!XingAccountAccess.MatchesOptionalEcho(echoedAccount, account))
+                throw new XingQueryException("response_error", "기간 수익률 응답의 계좌가 요청과 일치하지 않습니다. " +
+                    $"({XingAccountAccess.DescribeOptionalEcho(echoedAccount, account)})");
+            string Read(string block, string field) => result.GetFieldData(block, field, 0).TrimEnd('\0', ' ', '\t', '\r', '\n').TrimStart();
+            bool DifferentDay(string field, DateTime expected) =>
+                DateTime.TryParseExact(Read(echo, field), "yyyyMMdd", CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out var date) && date != expected.Date;
+            if (DifferentDay("QrySrtDt", start) || DifferentDay("QryEndDt", end))
+                throw new XingQueryException("response_error", "기간 수익률 응답의 조회 기간이 요청과 일치하지 않습니다.");
+            string Field(string name) => Read(ReturnTr + "OutBlock2", name);
+            return decimal.TryParse(Field("InvstErnrat"), NumberStyles.Number, CultureInfo.InvariantCulture, out var rate)
+                && long.TryParse(Field("InvstPlAmt"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var profit)
+                ? new(start, end, rate, profit) : null;
         }
 
         private void SubscribeStockOrderEvents()
@@ -258,9 +225,7 @@ namespace DumbTrader.Services
         {
             _stockRefreshTimer.Stop();
             _pendingStockRefresh = null;
-            _stockSummaryRequest = null;
             _returnSettings = null;
-            _activeReturnRequest = null;
             StockSummaryStatus?.Invoke(this, "잔고 조회 · 연결 종료");
             StockPeriodReturnStatus?.Invoke(this, "연결 종료 · 기간 수익률 조회를 다시 설정하세요.");
             foreach (var feed in _stockOrderFeeds)
@@ -269,40 +234,6 @@ namespace DumbTrader.Services
                 catch (Exception ex) { _loggingService.Log($"주식 주문 실시간 해제 실패: {ex.Message}"); }
             }
             _stockOrderFeeds.Clear();
-        }
-
-        //tcode로 IXAQueryService 가져오기
-        public IXAQueryService? GetQueryService(string tcode)
-        {
-            _xaQueryServices.TryGetValue(tcode, out var service);
-            return service;
-        }
-
-        private IXAQueryService CreateAccountQuery()
-        {
-            var query = new XAQueryService();
-            if (!query.LoadFromResFile("Res\\CSPAQ12300.res"))
-                throw new InvalidOperationException("CSPAQ12300 TR 리소스 로드 실패");
-            query.AddReceiveDataEventHandler(trCode =>
-            {
-                if (!ReferenceEquals(GetQueryService("CSPAQ12300"), query)) return;
-                try { CSPAQ12300ReceiveData(trCode); }
-                catch (Exception ex) { _loggingService.Log($"CSPAQ12300 응답 읽기 실패: {ex.GetType().Name}"); }
-                finally { _queryScheduler.Complete("CSPAQ12300", query); }
-            });
-            query.AddReceiveMessageEventHandler((bool isSystemError, string messageCode, string message) =>
-            {
-                if (isSystemError && ReferenceEquals(GetQueryService("CSPAQ12300"), query))
-                    _queryScheduler.Fail("CSPAQ12300", query, $"{messageCode}: {message}");
-            });
-            return query;
-        }
-
-        private void ReplaceAccountQuery(IXAQueryService expectedQuery)
-        {
-            if (!ReferenceEquals(GetQueryService("CSPAQ12300"), expectedQuery)) return;
-            _xaQueryServices["CSPAQ12300"] = CreateAccountQuery();
-            if (expectedQuery is IDisposable disposable) disposable.Dispose();
         }
 
         public void SaveConfig()
@@ -363,26 +294,16 @@ namespace DumbTrader.Services
 
         private bool RequestStockAccountInfo(string accountNumber, AccountInfo? summaryAccount)
         {
-            var CSPAQ12300 = GetQueryService("CSPAQ12300");
-            if (CSPAQ12300 == null)
+            var enqueued = _queries.TryReadResource("CSPAQ12300", query =>
             {
-                _loggingService.Log("CSPAQ12300 TR 서비스가 등록되어 있지 않습니다.");
-                if (summaryAccount is not null) StockSummaryStatus?.Invoke(this, "잔고 조회 서비스 없음");
-                return false;
-            }
-            var enqueued = _queryScheduler.Enqueue("CSPAQ12300", CSPAQ12300, () =>
-            {
-                if (summaryAccount is not null && (!_session.IsConnected || !ReferenceEquals(CurrentAccount, summaryAccount)))
-                    return -1;
-                _stockSummaryRequest = summaryAccount;
-                CSPAQ12300.ClearBlockdata("CSPAQ12300InBlock1");
-                CSPAQ12300.SetFieldData("CSPAQ12300InBlock1", "RecCnt", 0, "1");
-                CSPAQ12300.SetFieldData("CSPAQ12300InBlock1", "AcntNo", 0, accountNumber);
-                if (_returnSettings is { } settings && ReferenceEquals(settings.Account, summaryAccount))
-                    CSPAQ12300.SetFieldData("CSPAQ12300InBlock1", "Pwd", 0, settings.Password);
-                return CSPAQ12300.Request(false);
-            }, resetQuery: () => ReplaceAccountQuery(CSPAQ12300),
-                onRejected: reason =>
+                if (summaryAccount is not null && !ReferenceEquals(CurrentAccount, summaryAccount))
+                    throw new XingQueryException("expired", "선택한 계좌가 변경되었습니다.");
+                var password = _returnSettings is { } settings && ReferenceEquals(settings.Account, summaryAccount)
+                    ? settings.Password : string.Empty;
+                var sessionAccount = XingAccountAccess.RequireMember(_session, accountNumber);
+                XingTrInput.Set(query, "CSPAQ12300InBlock1", ("RecCnt", "1"), ("AcntNo", sessionAccount), ("Pwd", password));
+            }, result => CSPAQ12300ReceiveData(result, accountNumber, summaryAccount),
+                onError: reason =>
                 {
                     _loggingService.Log($"CSPAQ12300 요청 실패: {reason}");
                     if (summaryAccount is not null && ReferenceEquals(CurrentAccount, summaryAccount) && _session.IsConnected)
@@ -393,14 +314,14 @@ namespace DumbTrader.Services
             return enqueued;
         }
 
-        private void CSPAQ12300ReceiveData(string trcode)
-        {
-            var CSPAQ12300 = GetQueryService("CSPAQ12300");
-            if (CSPAQ12300 == null)
-                return;
+        private static bool MatchesAccount(XingTrResponse result, string code, string requested) =>
+            XingAccountAccess.Matches(result.GetFieldData(code + "OutBlock1", "AcntNo", 0), requested);
 
-            var summaryAccount = _stockSummaryRequest;
-            _stockSummaryRequest = null;
+        private void CSPAQ12300ReceiveData(XingTrResponse CSPAQ12300, string accountNumber, AccountInfo? summaryAccount)
+        {
+            if (summaryAccount is not null && !ReferenceEquals(CurrentAccount, summaryAccount)) return;
+            if (!MatchesAccount(CSPAQ12300, "CSPAQ12300", accountNumber))
+                throw new XingQueryException("response_error", "잔고 응답의 계좌가 조회 요청과 일치하지 않습니다.");
             if (summaryAccount is not null && ReferenceEquals(CurrentAccount, summaryAccount) && _session.IsConnected)
             {
                 var summary = ReadStockSummary(field => CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", field, 0));

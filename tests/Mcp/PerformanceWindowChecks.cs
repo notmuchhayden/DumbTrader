@@ -4,10 +4,15 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using DumbTrader;
+using DumbTrader.Charts;
+using DumbTrader.Mcp;
 using DumbTrader.Models;
 using DumbTrader.Services;
+using DumbTrader.ViewModels;
 using DumbTrader.Views;
 using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 internal static class PerformanceWindowChecks
@@ -15,7 +20,8 @@ internal static class PerformanceWindowChecks
     internal static async Task RenderAsync(string output)
     {
         Directory.CreateDirectory(output);
-        var path = Path.Combine(Path.GetTempPath(), $"DumbTrader.Performance.UI.{Guid.NewGuid():N}.db");
+        var folder = Directory.CreateTempSubdirectory("DumbTrader.Navigation.UI.").FullName;
+        var path = Path.Combine(folder, "research.db");
         var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
         {
@@ -23,19 +29,25 @@ internal static class PerformanceWindowChecks
             {
                 var store = new ResearchStore(path);
                 Seed(store);
-                using var provider = new ServiceCollection().AddSingleton(store).AddSingleton(TimeProvider.System)
-                    .AddSingleton(new StrategyOperationsService(store, null!, TimeProvider.System))
-                    .AddSingleton(new ExecutionLedgerArchive(store)).BuildServiceProvider();
+                var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                app.Resources.MergedDictionaries.Add(new ResourceDictionary
+                {
+                    Source = new Uri("/DumbTrader;component/Views/MainTheme.xaml", UriKind.Relative)
+                });
+                var preferencePath = path + ".appearance";
+                var theme = new ApplicationTheme(app, preferencePath);
+                theme.Load();
+                using var provider = CreateProvider(store, path, theme);
                 // Exercise the normal parameterless panel constructors without starting broker or scheduler services.
                 var setting = typeof(DumbTrader.App).GetProperty(nameof(DumbTrader.App.ServiceProvider))!;
                 setting.SetValue(null, provider);
-                var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
                 var dispatcher = Dispatcher.CurrentDispatcher;
                 dispatcher.InvokeAsync(async () =>
                 {
                     try
                     {
                         await Capture(output);
+                        await VerifyMainNavigation(provider, output, preferencePath);
                         completed.TrySetResult();
                     }
                     catch (Exception ex) { completed.TrySetException(ex); }
@@ -52,8 +64,38 @@ internal static class PerformanceWindowChecks
         {
             thread.Join(TimeSpan.FromSeconds(2));
             SqliteConnection.ClearAllPools();
-            foreach (var file in new[] { path, path + "-wal", path + "-shm" }) File.Delete(file);
+            Directory.Delete(folder, recursive: true);
         }
+    }
+
+    private static ServiceProvider CreateProvider(ResearchStore store, string temporaryPath, ApplicationTheme theme)
+    {
+        var clock = TimeProvider.System;
+        var state = new MarketReadState(clock);
+        var options = new ResearchOptionsStore(temporaryPath + ".options");
+        var memory = new DailyResearchMemory(store, temporaryPath + ".memory");
+        var log = new LoggingService();
+        var candidates = new StrategyCandidateRepository(temporaryPath + ".strategies");
+        var lab = new StrategyLabService(store, options, candidates, null!, null!, null!, null!, null!, clock,
+            temporaryPath + ".drafts");
+        var review = new LiveOrderReviewService(store, clock);
+        var demo = new XingReviewSession(null!, state);
+        var grants = new ClientGrants(temporaryPath + ".clients");
+        var snapshots = new ReadSnapshots(clock);
+
+        // Start no background workers and leave the disconnected brokers without COM services.
+        return new ServiceCollection().AddSingleton(store).AddSingleton(clock).AddSingleton(state).AddSingleton(theme)
+            .AddSingleton(options).AddSingleton(memory).AddSingleton(log).AddSingleton(candidates).AddSingleton(lab)
+            .AddSingleton(new ResearchRuntime(options, store, memory, null!, null!, null!, state, null!, lab, log, clock))
+            .AddSingleton(new StrategyOperationRuntime(store, null!, null!, state, null!, null!, null!, clock, log, null!))
+            .AddSingleton(new StrategyOperationsService(store, lab, clock)).AddSingleton(new ExecutionLedgerArchive(store))
+            .AddSingleton(review).AddSingleton(new LiveOrderPlanner(store, lab, null!, null!, candidates, options, review, clock))
+            .AddSingleton(new XingStockReviewBroker(demo, state, null!, null!, null!, null!, null!, clock))
+            .AddSingleton(new XingFutureReviewBroker(demo, null!, null!, null!, state, null!, clock))
+            .AddSingleton(grants).AddSingleton(snapshots).AddSingleton(new MarketPipeBridge(grants, null!, log))
+            .AddSingleton(new SnapshotAnalysisService(snapshots, null!, candidates, clock))
+            .AddDbContext<DumbTraderDbContext>(builder => builder.UseSqlite($"Data Source={temporaryPath}.market"))
+            .BuildServiceProvider();
     }
 
     private static async Task Capture(string output)
@@ -70,9 +112,10 @@ internal static class PerformanceWindowChecks
             string[] grids = ["Orders", "DayGrid", "Metrics", "Exposures"];
             for (var i = 0; i < names.Length; i++)
             {
-                var nav = (RadioButton)window.FindName($"Nav{i}");
+                var view = ((DockPanel)window.Content).Children.OfType<PerformanceView>().Single();
+                var nav = (RadioButton)view.FindName($"Nav{i}");
                 nav.IsChecked = true;
-                var panel = (UserControl)((ContentControl)window.FindName("Pane")).Content;
+                var panel = (UserControl)((ContentControl)view.FindName("Pane")).Content;
                 var results = (DataGrid)panel.FindName(grids[i]);
                 var wait = System.Diagnostics.Stopwatch.StartNew();
                 while (results.Items.Count == 0 && wait.Elapsed < TimeSpan.FromSeconds(6)) await Task.Delay(25);
@@ -107,25 +150,341 @@ internal static class PerformanceWindowChecks
                     tabs.SelectedIndex = 0;
                     window.UpdateLayout();
                 }
-                var root = (FrameworkElement)window.Content;
-                var rect = root.RenderSize;
-                var bitmap = new RenderTargetBitmap((int)Math.Ceiling(rect.Width), (int)Math.Ceiling(rect.Height), 96, 96, PixelFormats.Pbgra32);
-                var surface = new DrawingVisual();
-                using (var drawing = surface.RenderOpen())
-                {
-                    drawing.DrawRectangle(window.Background, null, new Rect(rect));
-                    drawing.DrawRectangle(new VisualBrush(root) { Stretch = Stretch.Fill }, null, new Rect(rect));
-                }
-                bitmap.Render(surface);
-                var encoder = new PngBitmapEncoder();
-                encoder.Frames.Add(BitmapFrame.Create(bitmap));
                 var file = Path.Combine(output, $"{i + 1:00}-{names[i]}.png");
-                using var stream = File.Create(file);
-                encoder.Save(stream);
+                SavePreview(window, file);
                 Console.WriteLine($"Rendered {panel.GetType().Name}: {results.Items.Count} rows; {file}");
             }
         }
         finally { window.Close(); }
+    }
+
+    private static async Task VerifyMainNavigation(IServiceProvider services, string output, string preferencePath)
+    {
+        var window = new MainWindow
+        {
+            Left = -30000, Top = -30000, ShowActivated = false, ShowInTaskbar = false, Width = 1500, Height = 900,
+            WindowStartupLocation = WindowStartupLocation.Manual
+        };
+        var workspace = (MainView)window.FindName("Workspace");
+        var sidebar = (SidebarView)window.FindName("Sidebar");
+        var navigation = (ListBox)sidebar.FindName("Navigation");
+        var host = (ContentControl)workspace.FindName("PageHost");
+        var model = new MainViewModel(services, 8);
+        window.DataContext = model;
+        window.Show();
+        try
+        {
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            // AvalonDock may own an overlay window before any sidebar item is selected.
+            var initialWindows = Application.Current.Windows.Cast<Window>().ToHashSet();
+            await VerifyDockLayout(window, workspace);
+            async Task<T> Select<T>(string label) where T : UserControl
+            {
+                navigation.SelectedItem = label;
+                window.UpdateLayout();
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                var openedWindows = Application.Current.Windows.Cast<Window>().Where(w => !initialWindows.Contains(w)).ToArray();
+                if (navigation.SelectedItem is not string selected || selected != label || host.Content is not T page ||
+                    !page.IsLoaded || page.ActualWidth <= 0 || Window.GetWindow(page) != window || openedWindows.Length != 0)
+                    throw new InvalidOperationException($"{label} did not open in the main page host. " +
+                        $"Selection={navigation.SelectedItem}, model index={model.SidebarViewModel.SelectedIndex}, items={navigation.Items.Count}, " +
+                        $"sidebar context={sidebar.DataContext?.GetType().Name}, main context={workspace.DataContext?.GetType().Name}, " +
+                        $"host content={host.Content?.GetType().Name}, loaded={(host.Content as FrameworkElement)?.IsLoaded}, " +
+                        $"width={(host.Content as FrameworkElement)?.ActualWidth}, new windows={string.Join(", ", openedWindows.Select(w => w.Title))}.");
+                return page;
+            }
+
+            var research = await Select<ResearchView>("AI 운용");
+            var monitor = (TextBox)research.FindName("MonitorText");
+            var wait = System.Diagnostics.Stopwatch.StartNew();
+            while (!monitor.Text.Contains("연결 대기") && wait.Elapsed < TimeSpan.FromSeconds(6)) await Task.Delay(25);
+            if (!monitor.Text.Contains("연결 대기")) throw new InvalidOperationException("Docked research monitor did not load.");
+            SavePreview(window, Path.Combine(output, "05-사이드바-AI운용.png"));
+            var password = (PasswordBox)research.FindName("ReviewPassword");
+            password.Password = "temporary-test-value";
+
+            var performance = await Select<PerformanceView>("성과 검증");
+            if (password.Password.Length != 0 || research.IsLoaded)
+                throw new InvalidOperationException("Leaving research did not unload it and clear its temporary password.");
+            var filter = (RadioButton)performance.FindName("Nav2");
+            filter.IsChecked = true;
+            var filterPanel = (PerformanceFilterPanel)((ContentControl)performance.FindName("Pane")).Content;
+            var plot = (Canvas)filterPanel.FindName("Plot");
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            if (plot.ActualHeight < 40)
+                throw new InvalidOperationException("The main window did not provide enough room for the filter chart.");
+            SavePreview(window, Path.Combine(output, "06-사이드바-성과검증.png"));
+
+            if (ReferenceEquals(research, await Select<ResearchView>("AI 운용")))
+                throw new InvalidOperationException("Reopening research reused the ended review session.");
+            window.Width = window.MinWidth;
+            window.Height = window.MinHeight;
+            if (!ReferenceEquals(performance, await Select<PerformanceView>("성과 검증")) || filter.IsChecked != true)
+                throw new InvalidOperationException("The performance tab selection was lost during sidebar navigation.");
+            var scroll = (ScrollViewer)performance.FindName("PageScroll");
+            if (plot.ActualHeight < 40)
+                throw new InvalidOperationException($"The smaller main window did not preserve the chart. " +
+                    $"Chart={plot.ActualHeight:G}, viewport={scroll.ViewportHeight:G}, extent={scroll.ExtentHeight:G}.");
+            scroll.ScrollToBottom();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            var results = (DataGrid)filterPanel.FindName("Metrics");
+            var tableBottom = results.TranslatePoint(new Point(0, results.ActualHeight), scroll).Y;
+            if (tableBottom > scroll.ActualHeight)
+                throw new InvalidOperationException("The results table could not be reached by scrolling the embedded page.");
+            window.Width = 1500;
+            window.Height = 900;
+            scroll.ScrollToTop();
+            await VerifyThemeSwitch(window, performance, output, preferencePath);
+            Console.WriteLine("Main sidebar navigation, central page hosting, research exit and performance tab retention passed.");
+        }
+        finally { window.Close(); }
+    }
+
+    private static async Task VerifyThemeSwitch(MainWindow window, PerformanceView performance,
+        string output, string preferencePath)
+    {
+        var menu = (MenuItem)window.FindName("ViewMenu");
+        var themeMenu = menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "테마"));
+        var light = (MenuItem)themeMenu.Items[0];
+        var dark = (MenuItem)themeMenu.Items[1];
+        var currentPanel = ((ContentControl)performance.FindName("Pane")).Content;
+        var dashboard = new StockDashboardView { DataContext = new DashboardChartFixture() };
+        var chart = (StockChart)dashboard.FindName("DashboardChart");
+        var chartWindow = new Window
+        {
+            Content = dashboard, Width = 1150, Height = 760, Top = -30000, Left = -30000,
+            ShowInTaskbar = false, ShowActivated = false
+        };
+        chartWindow.Show();
+        try
+        {
+            chartWindow.UpdateLayout();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            await VerifyTwoThemes();
+        }
+        finally { chartWindow.Close(); }
+
+        async Task VerifyTwoThemes()
+        {
+            var theme = App.ServiceProvider!.GetRequiredService<ApplicationTheme>();
+            var darkBackground = ((SolidColorBrush)window.Background).Color;
+            var darkChartSurface = DashboardChartSurface(chart);
+            if (theme.Current != Appearance.Dark || !dark.IsChecked || !chart.IsDarkTheme || darkBackground.R > 60 ||
+                !chart.ShowIndicators || chart.HeaderButtonStyle is null || (chart.Data?.Bars.Count ?? 0) == 0 ||
+                darkChartSurface.A != 255 || darkChartSurface.R > 60)
+                throw new InvalidOperationException("The stock dashboard chart lost its dark styling, data or daily indicators.");
+            SavePreview(window, Path.Combine(output, "07-다크.png"));
+            SavePreview(chartWindow, Path.Combine(output, "09-주식모니터-다크.png"));
+
+            light.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            chartWindow.UpdateLayout();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            window.UpdateLayout();
+            var lightBackground = ((SolidColorBrush)window.Background).Color;
+            var lightChartSurface = DashboardChartSurface(chart);
+            if (theme.Current != Appearance.Light || !light.IsChecked || dark.IsChecked || chart.IsDarkTheme ||
+                lightBackground.R < 190 || ((SolidColorBrush)performance.Background).Color != lightBackground ||
+                lightChartSurface.A != 255 || lightChartSurface.R < 190 ||
+                !ReferenceEquals(currentPanel, ((ContentControl)performance.FindName("Pane")).Content))
+                throw new InvalidOperationException($"Live theme update failed: selection {theme.Current}, chart dark={chart.IsDarkTheme}, " +
+                    $"shell {lightBackground}, chart surface {lightChartSurface}, performance {performance.Background}, " +
+                    $"panel retained={ReferenceEquals(currentPanel, ((ContentControl)performance.FindName("Pane")).Content)}.");
+            SavePreview(window, Path.Combine(output, "08-라이트.png"));
+            SavePreview(chartWindow, Path.Combine(output, "10-주식모니터-라이트.png"));
+            if (File.ReadAllText(preferencePath) != nameof(Appearance.Light))
+                throw new InvalidOperationException("Light appearance was not saved for the next startup.");
+            await VerifyOrdinaryViews(output, Appearance.Light);
+            var lightPanels = Path.Combine(output, "Light", "Performance");
+            Directory.CreateDirectory(lightPanels);
+            await Capture(lightPanels);
+
+            dark.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            if (theme.Current != Appearance.Dark || !dark.IsChecked || light.IsChecked || !chart.IsDarkTheme ||
+                ((SolidColorBrush)window.Background).Color != darkBackground)
+                throw new InvalidOperationException("Switching back to Dark did not restore the application theme.");
+            await VerifyOrdinaryViews(output, Appearance.Dark);
+            File.WriteAllText(preferencePath, nameof(Appearance.Light));
+            theme.Load();
+            if (theme.Current != Appearance.Light || chart.IsDarkTheme)
+                throw new InvalidOperationException("The saved Light theme did not load again.");
+            theme.Select(Appearance.Dark);
+            Console.WriteLine("Light/Dark selection and live update of the docked views and populated stock dashboard chart passed.");
+        }
+    }
+
+    private static Color DashboardChartSurface(StockChart chart)
+    {
+        var bitmap = new RenderTargetBitmap(4, 4, 96, 96, PixelFormats.Pbgra32);
+        var surface = new DrawingVisual();
+        using (var drawing = surface.RenderOpen())
+            drawing.DrawRectangle(new VisualBrush(chart) { Stretch = Stretch.Fill }, null, new Rect(chart.RenderSize));
+        bitmap.Render(surface);
+        var pixel = new byte[4];
+        bitmap.CopyPixels(new Int32Rect(2, 2, 1, 1), pixel, 4, 0);
+        return Color.FromArgb(pixel[3], pixel[2], pixel[1], pixel[0]);
+    }
+
+    private sealed class DashboardChartFixture
+    {
+        public string[] ChartPeriods { get; } = ["일봉"];
+        public string ChartPeriod { get; set; } = "일봉";
+        public ChartData DisplayChart { get; } = new(new("005930", "삼성전자 · 예시", "국내주식", "일봉", "KRW"),
+            Enumerable.Range(0, 76).Select(i =>
+            {
+                var open = 72_000 + 34 * i + 520 * Math.Sin(i / 5.0);
+                var close = open + 320 * Math.Sin(i / 1.7);
+                return new ChartBar(BarKey.Daily(new DateOnly(2026, 8, 3).AddDays(i)), open,
+                    Math.Max(open, close) + 160, Math.Min(open, close) - 170, close, 20_000 + i * 40);
+            }));
+    }
+
+    private static async Task VerifyOrdinaryViews(string output, Appearance mode)
+    {
+        var services = App.ServiceProvider!;
+        var prefix = mode == Appearance.Dark ? "Dark" : "Light";
+        var folder = Path.Combine(output, prefix);
+        Directory.CreateDirectory(folder);
+        var testHost = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
+        var sampleWindow = new Window
+        {
+            Width = 1150, Height = 760, Content = testHost, Left = -30000, Top = -30000,
+            ShowInTaskbar = false, ShowActivated = false
+        };
+        sampleWindow.SetResourceReference(Window.BackgroundProperty, "Brush.Background");
+        sampleWindow.SetResourceReference(Window.ForegroundProperty, "Brush.TextPrimary");
+        sampleWindow.Show();
+        try
+        {
+            foreach (var page in new UserControl[]
+            {
+                new AccountView(), new StockDashboardView(), new StockWatchlistView(), new StockDetailView(),
+                new OFutureDashboardView(), new OFutureWatchlistView(), new OFutureDetailView(),
+                new SummaryView { DataContext = new SummaryFixture() }, new LogView(), new StrategyEvolutionView()
+            })
+            {
+                testHost.Content = page;
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                sampleWindow.UpdateLayout();
+                if (!page.IsLoaded || page.ActualWidth <= 0)
+                    throw new InvalidOperationException($"{page.GetType().Name} could not render in {mode}.");
+                SavePreview(sampleWindow, Path.Combine(folder, page.GetType().Name + ".png"));
+            }
+        }
+        finally { sampleWindow.Close(); }
+
+        var store = services.GetRequiredService<ResearchStore>();
+        foreach (var owned in new Window[]
+        {
+            new LoginView(), new SettingsWindow(), new AboutWindow(), new SplashView(),
+            new FilterRegistrationWindow(store, services), new ExecutionFeeWindow(new ExecutionLedgerArchive(store), null),
+            new EvolutionReplayWindow(services.GetRequiredService<StrategyCandidateRepository>(), new("TEST", "KRW", 1, 1, 1, "Stock"))
+        })
+        {
+            owned.Left = owned.Top = -30000;
+            owned.WindowStartupLocation = WindowStartupLocation.Manual;
+            owned.ShowActivated = owned.ShowInTaskbar = false;
+            owned.Show();
+            try
+            {
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                if (!owned.IsLoaded || owned.ActualWidth <= 0)
+                    throw new InvalidOperationException($"{owned.GetType().Name} could not render in {mode}.");
+                SavePreview(owned, Path.Combine(folder, owned.GetType().Name + ".png"));
+            }
+            finally { owned.Close(); }
+        }
+    }
+
+    private static async Task VerifyDockLayout(MainWindow window, MainView workspace)
+    {
+        var summary = (SummaryView)window.FindName("AccountSummary");
+        var summaryMenu = (MenuItem)window.FindName("SummaryMenuItem");
+        var log = (LogView)window.FindName("ActivityLog");
+        var logMenu = (MenuItem)window.FindName("LogMenuItem");
+        var logToggle = (Button)window.FindName("LogToggleButton");
+        var stock = (Border)summary.FindName("StockSummaryCard");
+        var future = (Border)summary.FindName("FutureSummaryCard");
+        summary.DataContext = new SummaryFixture();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+
+        bool SummaryOnRight() => summary.IsVisible && summary.TranslatePoint(new Point(), workspace).X >= workspace.ActualWidth - 1;
+        if (!SummaryOnRight() || future.TranslatePoint(new Point(), stock).Y < stock.ActualHeight)
+            throw new InvalidOperationException("Account summary did not show the stock and futures cards vertically on the right.");
+        if (log.IsVisible || logMenu.IsChecked || !Equals(logToggle.Content, "활동 로그 펼치기"))
+            throw new InvalidOperationException("Activity log was expanded at startup.");
+
+        var fullHeight = workspace.ActualHeight;
+        logToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        window.UpdateLayout();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        if (!log.IsVisible || !logMenu.IsChecked || workspace.ActualHeight >= fullHeight ||
+            log.TranslatePoint(new Point(), workspace).Y < workspace.ActualHeight - 1)
+            throw new InvalidOperationException("The disclosure button did not expand the log below the central page.");
+
+        logMenu.IsChecked = false;
+        logMenu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        window.UpdateLayout();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        if (log.IsVisible || Math.Abs(workspace.ActualHeight - fullHeight) > 1 ||
+            !Equals(logToggle.Content, "활동 로그 펼치기"))
+            throw new InvalidOperationException("Closing the log did not return its height to the central page.");
+
+        foreach (var visible in new[] { false, true })
+        {
+            summaryMenu.IsChecked = visible;
+            summaryMenu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            window.UpdateLayout();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            if (summary.IsVisible != visible || visible && !SummaryOnRight())
+                throw new InvalidOperationException("The account summary did not reopen on the right.");
+        }
+        Console.WriteLine("Right summary, stacked account cards, collapsed log, and split-pane restoration passed.");
+    }
+
+    private sealed class SummaryFixture
+    {
+        public string AccountNumber => "모의 계좌";
+        public long Dps => 12_500_000;
+        public long BalanceValue => 17_280_000;
+        public decimal PnlRat => 3.72m;
+        public long InvstOrgAmt => 4_600_000;
+        public long InvstPlAmt => 180_000;
+        public string StockBalanceStatus => "";
+        public string StockReturnText => "기간 수익률 3.72% · 투자손익 180,000원";
+        public string FutureStatus => "";
+        public SummaryFutureFixture[] FutureRows { get; } = [new()];
+        public SummaryFutureFixture? SelectedFutureBalance { get; set; }
+
+        public SummaryFixture() => SelectedFutureBalance = FutureRows[0];
+    }
+
+    private sealed class SummaryFutureFixture
+    {
+        public string CurrencyCode => "USD";
+        public string Deposit => "8,650.50";
+        public string EvaluationAsset => "8,810.50";
+        public string EvaluationPnl => "+160.00";
+        public string LiquidationPnl => "+50.00";
+        public string OrderableAmount => "6,000.00";
+    }
+
+    private static void SavePreview(Window window, string file)
+    {
+        var root = (FrameworkElement)window.Content;
+        var rect = root.RenderSize;
+        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(rect.Width), (int)Math.Ceiling(rect.Height), 96, 96, PixelFormats.Pbgra32);
+        var surface = new DrawingVisual();
+        using (var drawing = surface.RenderOpen())
+        {
+            drawing.DrawRectangle(window.Background, null, new Rect(rect));
+            drawing.DrawRectangle(new VisualBrush(root) { Stretch = Stretch.Fill }, null, new Rect(rect));
+        }
+        bitmap.Render(surface);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var stream = File.Create(file);
+        encoder.Save(stream);
     }
 
     private static T? Ancestor<T>(DependencyObject current) where T : DependencyObject

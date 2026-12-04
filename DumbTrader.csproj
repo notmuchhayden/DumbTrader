@@ -7,7 +7,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <PlatformTarget>x86</PlatformTarget>
-    <DefaultItemExcludes>$(DefaultItemExcludes);DumbTrader.McpHost\**;DumbTrader.StrategyWorker\**;DumbTrader.Charts\**;DumbTrader.Charts.Demo\**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);DumbTrader.McpHost\**;DumbTrader.StrategyWorker\**;DumbTrader.Charts\**;DumbTrader.Charts.Demo\**;DumbTrader.TrInventory\**</DefaultItemExcludes>
+    <TrInventoryOutput>$(BaseIntermediateOutputPath)$(Configuration)\$(TargetFramework)\broker-tr-inventory.json</TrInventoryOutput>
   </PropertyGroup>
 
   <ItemGroup>
@@ -58,10 +59,21 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="DumbTrader.TrInventory\DumbTrader.TrInventory.csproj" ReferenceOutputAssembly="false" OutputItemType="TrInventoryTool"
+                      GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PlatformTarget;OutDir;OutputPath" />
+    <Content Include="$(TrInventoryOutput)" Link="Res\broker-tr-inventory.json"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="Res\**\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </None>
   </ItemGroup>
+
+  <Target Name="GenerateTrInventory" BeforeTargets="GetCopyToOutputDirectoryItems;_CopyOutOfDateSourceItemsToOutputDirectory;ComputeFilesToPublish"
+          DependsOnTargets="ResolveProjectReferences" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Command="dotnet &quot;@(TrInventoryTool)&quot; &quot;$(MSBuildProjectDirectory)\Res&quot; &quot;$(TrInventoryOutput)&quot;"
+          WorkingDirectory="$(MSBuildProjectDirectory)" />
+  </Target>
 
   <ItemGroup>
     <InternalsVisibleTo Include="MarketRead.Tests" />

@@ -128,8 +128,12 @@ public partial class PerformanceFilterPanel : UserControl
         var w = Plot.ActualWidth - 18;
         var h = Plot.ActualHeight - 15;
         if (w < 12 || h < 8) return;
-        var grid = (Brush)FindResource("Perf.Edge");
-        for (var i = 0; i <= 3; i++) Plot.Children.Add(new Line { X1 = 8, Y1 = 6 + h * i / 3, X2 = w + 8, Y2 = 6 + h * i / 3, Stroke = grid, Opacity = .65, StrokeDashArray = [2, 5] });
+        for (var i = 0; i <= 3; i++)
+        {
+            var gridLine = new Line { X1 = 8, Y1 = 6 + h * i / 3, X2 = w + 8, Y2 = 6 + h * i / 3, Opacity = .65, StrokeDashArray = [2, 5] };
+            gridLine.SetResourceReference(Shape.StrokeProperty, "Perf.Edge");
+            Plot.Children.Add(gridLine);
+        }
         if (_report is not { Traces.Length: > 0 } r) { PlotRange.Text = "표시할 원신호가 없습니다."; return; }
         var baseline = new double[r.Traces.Length + 1];
         var filtered = new double[baseline.Length];
@@ -146,7 +150,8 @@ public partial class PerformanceFilterPanel : UserControl
         double Y(double value) => hi == lo ? 6 + h / 2 : 6 + h - (value - lo) * h / (hi - lo);
         foreach (var (series, key) in new[] { (baseline, "Perf.Violet"), (filtered, "Perf.Accent") })
         {
-            var line = new Polyline { Stroke = (Brush)FindResource(key), StrokeThickness = 2 };
+            var line = new Polyline { StrokeThickness = 2 };
+            line.SetResourceReference(Shape.StrokeProperty, key);
             for (var i = 0; i < series.Length; i++) line.Points.Add(new(X(i), Y(series[i])));
             Plot.Children.Add(line);
         }
@@ -157,12 +162,12 @@ public partial class PerformanceFilterPanel : UserControl
             {
                 Width = 9,
                 Height = 9,
-                Fill = (Brush)FindResource(t.Allowed ? "Perf.Accent" : "Perf.Rose"),
-                Stroke = Brushes.MidnightBlue,
                 StrokeThickness = 1,
                 Cursor = System.Windows.Input.Cursors.Hand,
                 ToolTip = $"{t.Signal.Day:MM.dd}  {t.Decision} · {t.Signal.Evidence}"
             };
+            dot.SetResourceReference(Shape.FillProperty, t.Allowed ? "Perf.Accent" : "Perf.Rose");
+            dot.SetResourceReference(Shape.StrokeProperty, "Brush.CardAlt");
             Canvas.SetLeft(dot, X(i + 1) - 4.5);
             Canvas.SetTop(dot, Y(filtered[i + 1]) - 4.5);
             dot.MouseLeftButtonUp += (_, _) => ShowTrace(t);

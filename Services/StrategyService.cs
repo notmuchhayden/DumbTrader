@@ -367,7 +367,7 @@ namespace DumbTrader.Services
                     if (!hasTradingDay)
                         continue;
 
-                    _stockDataService.RequestStockChartData(item.Stock.shcode, sdate, edate);
+                    _stockDataService.RequestStockChartData(item.Stock.shcode, sdate, edate, XingRequestPriority.Background);
                 }
             }
         }

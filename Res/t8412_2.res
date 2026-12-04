@@ -14,6 +14,7 @@ BEGIN_FUNCTION_MAP
 		연속일자,cts_date,cts_date,char,8;
 		연속시간,cts_time,cts_time,char,10;
 		압축여부(Y:압축N:비압축),comp_yn,comp_yn,char,1;
+		KRX정규장구분,krx_mmk_gubun,krx_mmk_gubun,char,1;
 	end
 	t8412OutBlock,출력,output;
 	begin

@@ -7,7 +7,7 @@
     xmlns:views="clr-namespace:DumbTrader.Views"
     mc:Ignorable="d"
     d:DesignHeight="600" d:DesignWidth="1200">
-    <Grid Background="{StaticResource Brush.Background}">
+    <Grid Background="{DynamicResource Brush.Background}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
@@ -27,7 +27,7 @@
             </Grid.RowDefinitions>
 
             <!-- 관심종목 (StockWatchlistView와 동일한 레이아웃) -->
-            <Border BorderBrush="{StaticResource Brush.Border}" BorderThickness="2" Grid.Column="0" Background="{StaticResource Brush.Card}">
+            <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="2" Grid.Column="0" Background="{DynamicResource Brush.Card}">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="20"/>
@@ -35,9 +35,9 @@
                     </Grid.RowDefinitions>
                     <TextBlock Text="관심종목" Style="{StaticResource TitleLarge}" HorizontalAlignment="Center"
                     VerticalAlignment="Center" Grid.Row="0"/>
-                    <DataGrid Grid.Row="1" Background="{StaticResource Brush.CardAlt}"
-                        BorderBrush="{StaticResource Brush.Border}" BorderThickness="1" AutoGenerateColumns="False"
-                        HeadersVisibility="Column" Foreground="{StaticResource Brush.TextPrimary}" IsReadOnly="True"
+                    <DataGrid Grid.Row="1" Background="{DynamicResource Brush.CardAlt}"
+                        BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" AutoGenerateColumns="False"
+                        HeadersVisibility="Column" Foreground="{DynamicResource Brush.TextPrimary}" IsReadOnly="True"
                         ItemsSource="{Binding Watchlist}" CanUserResizeColumns="True"
                         SelectedItem="{Binding SelectedWatchlist, Mode=TwoWay}">
                         <DataGrid.Columns>
@@ -49,10 +49,10 @@
             </Border>
 
             <!-- GridSplitter 추가 -->
-            <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Background="Gray" ShowsPreview="True"/>
+            <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Background="{DynamicResource Brush.Border}" ShowsPreview="True"/>
 
             <!-- 개별 종목 설정 영역 -->
-            <Border Grid.Column="2" BorderBrush="{StaticResource Brush.Border}" BorderThickness="2" Background="{StaticResource Brush.Card}">
+            <Border Grid.Column="2" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="2" Background="{DynamicResource Brush.Card}">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="20"/>
@@ -75,7 +75,7 @@
                             </Grid.ColumnDefinitions>
                             
                             <!-- 설정 -->
-                            <GroupBox Header="설정" Background="{StaticResource Brush.CardAlt}" Grid.Column="0" Margin="0,0,4,0">
+                            <GroupBox Header="설정" Background="{DynamicResource Brush.CardAlt}" Grid.Column="0" Margin="0,0,4,0">
                                 <Grid Margin="4" VerticalAlignment="Top">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto"/>
@@ -115,7 +115,7 @@
                             </GroupBox>
 
                             <!-- 전략 -->
-                            <GroupBox Header="전략" Background="{StaticResource Brush.CardAlt}" Grid.Column="1" Margin="4,0,4,0">
+                            <GroupBox Header="전략" Background="{DynamicResource Brush.CardAlt}" Grid.Column="1" Margin="4,0,4,0">
                                 <Grid Margin="4" VerticalAlignment="Top">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto"/>
@@ -147,7 +147,7 @@
                             </GroupBox>
                             
                             <!-- 시뮬레이션 -->
-                            <GroupBox Header="시뮬레이션" Background="{StaticResource Brush.CardAlt}" Grid.Column="2" Margin="0,0,4,0">
+                            <GroupBox Header="시뮬레이션" Background="{DynamicResource Brush.CardAlt}" Grid.Column="2" Margin="0,0,4,0">
                                 <Grid Margin="4" VerticalAlignment="Top">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto"/>
@@ -176,7 +176,7 @@
                             </GroupBox>
 
                             <!-- 시뮬레이션 결과 -->
-                            <GroupBox Header="시뮬레이션 결과" Background="{StaticResource Brush.CardAlt}" Grid.Column="3">
+                            <GroupBox Header="시뮬레이션 결과" Background="{DynamicResource Brush.CardAlt}" Grid.Column="3">
                                 <Grid Margin="4">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto"/>
@@ -238,7 +238,7 @@
 
                         </Grid>
                         <!-- 과거 데이터 -->
-                        <TabControl x:Name="HistoryTabs" Background="{StaticResource Brush.CardAlt}" Grid.Row="1">
+                        <TabControl x:Name="HistoryTabs" Background="{DynamicResource Brush.CardAlt}" Grid.Row="1">
                           <TabItem Header="과거 데이터">
                             <Grid>
                                 <Grid.RowDefinitions>
@@ -258,9 +258,9 @@
                                         IsReadOnly="True"
                                         CanUserResizeColumns="True"
                                         HeadersVisibility="Column"
-                                        Foreground="{StaticResource Brush.TextPrimary}"
-                                        Background="{StaticResource Brush.CardAlt}"
-                                        BorderBrush="{StaticResource Brush.Border}"
+                                        Foreground="{DynamicResource Brush.TextPrimary}"
+                                        Background="{DynamicResource Brush.CardAlt}"
+                                        BorderBrush="{DynamicResource Brush.Border}"
                                         BorderThickness="1"
                                         ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                         Grid.Column="0">
@@ -282,7 +282,7 @@
                                     </DataGrid>
                                     <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Center" VerticalAlignment="Stretch"
                                                   ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
-                                                  Background="{StaticResource Brush.Border}" ShowsPreview="True" />
+                                                  Background="{DynamicResource Brush.Border}" ShowsPreview="True" />
                                     <charts:StockChart x:Name="HistoryChart" Grid.Column="2" Data="{Binding DisplayChart}"
                                                        ShowIndicators="False" InitialVisibleBars="61" />
                                 </Grid>
@@ -293,7 +293,7 @@
                                   <charts:StockChart x:Name="SimulationChart" Data="{Binding SimulationViewModel.SimulationChart}"
                                                      ShowIndicators="False" InitialVisibleBars="120">
                                       <charts:StockChart.Style>
-                                          <Style TargetType="charts:StockChart">
+                                          <Style TargetType="charts:StockChart" BasedOn="{StaticResource ThemedStockChart}">
                                               <Style.Triggers>
                                                   <Trigger Property="Data" Value="{x:Null}">
                                                       <Setter Property="Visibility" Value="Hidden" />

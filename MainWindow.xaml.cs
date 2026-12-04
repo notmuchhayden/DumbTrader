@@ -3,6 +3,9 @@ using System.Windows;
 using System.Windows.Controls;
 using AvalonDock.Layout;
 using DumbTrader.Views;
+using DumbTrader.ViewModels;
+using DumbTrader.Services;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace DumbTrader;
 
@@ -28,7 +31,10 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        if (App.ServiceProvider?.GetService<ApplicationTheme>() is { } theme)
+            ViewMenu.Items.Add(theme.CreateMenu());
         CacheLayoutReferences();
+        _logAnchorable?.Hide();
         InitializeViewMenu();
     }
 
@@ -93,6 +99,8 @@ public partial class MainWindow : Window
         UpdateMenuCheck("SidebarMenuItem", _sidebarAnchorable);
         UpdateMenuCheck("SummaryMenuItem", _summaryAnchorable);
         UpdateMenuCheck("LogMenuItem", _logAnchorable);
+        LogToggleButton.Content = _logAnchorable is { IsVisible: true, IsHidden: false }
+            ? "활동 로그 접기" : "활동 로그 펼치기";
 
         _isUpdatingViewMenu = false;
     }
@@ -119,13 +127,19 @@ public partial class MainWindow : Window
                 SetAnchorableVisible(_sidebarAnchorable, _sidebarPane, _rootLayoutPanel, menuItem.IsChecked, insertBeforePanel: _centerLayoutPanel);
                 break;
             case "SummaryMenuItem":
-                SetAnchorableVisible(_summaryAnchorable, _summaryPane, _centerLayoutPanel, menuItem.IsChecked, insertAtIndex: 0);
+                SetAnchorableVisible(_summaryAnchorable, _summaryPane, _rootLayoutPanel, menuItem.IsChecked);
                 break;
             case "LogMenuItem":
-                SetAnchorableVisible(_logAnchorable, _logPane, _centerLayoutPanel, menuItem.IsChecked, insertAtEnd: true);
+                SetLogVisible(menuItem.IsChecked);
                 break;
         }
     }
+
+    private void ToggleLog_Click(object sender, RoutedEventArgs e) =>
+        SetLogVisible(_logAnchorable is not { IsVisible: true, IsHidden: false });
+
+    private void SetLogVisible(bool visible) =>
+        SetAnchorableVisible(_logAnchorable, _logPane, _centerLayoutPanel, visible);
 
     /// <summary>
     /// Show or hide an anchorable, restoring its pane to the correct parent panel if needed.
@@ -135,9 +149,7 @@ public partial class MainWindow : Window
         LayoutAnchorablePane? pane,
         LayoutPanel? parentPanel,
         bool isVisible,
-        ILayoutPanelElement? insertBeforePanel = null,
-        int insertAtIndex = -1,
-        bool insertAtEnd = false)
+        ILayoutPanelElement? insertBeforePanel = null)
     {
         if (anchorable == null)
             return;
@@ -152,13 +164,9 @@ public partial class MainWindow : Window
                     int index = parentPanel.Children.IndexOf(insertBeforePanel);
                     parentPanel.Children.Insert(index >= 0 ? index : 0, pane);
                 }
-                else if (insertAtEnd)
+                else
                 {
                     parentPanel.Children.Add(pane);
-                }
-                else if (insertAtIndex >= 0)
-                {
-                    parentPanel.Children.Insert(insertAtIndex, pane);
                 }
             }
 
@@ -176,21 +184,10 @@ public partial class MainWindow : Window
         }
     }
 
-    private ResearchWindow? _researchWindow;
-
-    private void OpenPerformance_Click(object sender, RoutedEventArgs e)
+    protected override void OnClosed(EventArgs e)
     {
-        if (OwnedWindows.OfType<PerformanceWindow>().FirstOrDefault() is { } open) { open.Activate(); return; }
-        new PerformanceWindow { Owner = this }.Show();
-    }
-
-    private void OpenResearch_Click(object sender, RoutedEventArgs e)
-    {
-        if (_researchWindow is not null) { _researchWindow.Activate(); return; }
-        var window = new ResearchWindow { Owner = this };
-        _researchWindow = window;
-        window.Closed += (_, _) => _researchWindow = null;
-        window.Show();
+        (DataContext as MainViewModel)?.CloseActiveResearch();
+        base.OnClosed(e);
     }
 
     private void OpenSettings_Click(object sender, RoutedEventArgs e)

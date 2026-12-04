@@ -21,6 +21,9 @@ namespace DumbTrader
         protected override void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
+            var theme = new ApplicationTheme(this, Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DumbTrader", "ui-theme"));
+            theme.Load();
 
             // Ensure strategy folders exist: strategy/main, strategy/sell, strategy/buy
             try
@@ -42,6 +45,7 @@ namespace DumbTrader
 
             // Build DI container
             var services = new ServiceCollection();
+            services.AddSingleton(theme);
             
 
             var performanceOnly = e.Args.Contains("--performance", StringComparer.OrdinalIgnoreCase);
@@ -73,7 +77,7 @@ namespace DumbTrader
             services.AddSingleton(sp => new Services.AccountService(
                 sp.GetRequiredService<Services.DumbTraderDbContext>(),
                 sp.GetRequiredService<Services.LoggingService>(),
-                sp.GetRequiredService<Services.XingTrQuerySchedulerService>(),
+                sp.GetRequiredService<Services.XingQueryExecutor>(),
                 sp.GetRequiredService<Services.IXASessionService>(),
                 sp.GetRequiredService<Services.StockLiveOrderLedger>()));
             // 로그인 서비스 생성
@@ -81,9 +85,8 @@ namespace DumbTrader
             // Xing 접속 세션 서비스 생성
             services.AddSingleton<Services.IXASessionService, Services.XASessionService>();
             // 주식 데이터 조회 서비스 생성
-            services.AddSingleton(sp => new Services.StockDataService(
-                sp.GetRequiredService<Services.DumbTraderDbContext>(),
-                sp.GetRequiredService<Services.XingTrQuerySchedulerService>()));
+            services.AddSingleton<Services.XingQueryExecutor>();
+            services.AddSingleton<Services.StockDataService>();
             services.AddSingleton<Services.StockOrderService>();
             services.AddSingleton<Services.IStockOrderService>(sp => sp.GetRequiredService<Services.StockOrderService>());
             
@@ -106,7 +109,7 @@ namespace DumbTrader
             services.AddSingleton<Services.OFutureChartStoreService>();
             services.AddSingleton(sp => new Services.OFutureDataService(
                 sp.GetRequiredService<Services.DumbTraderDbContext>(),
-                sp.GetRequiredService<Services.XingTrQuerySchedulerService>()));
+                sp.GetRequiredService<Services.XingQueryExecutor>()));
             services.AddSingleton<Services.OFutureStrategyService>();
             services.AddSingleton<Services.OFutureSimulationService>();
             services.AddSingleton(_ => new Services.StrategyCandidateRepository());
@@ -125,10 +128,7 @@ namespace DumbTrader
                 sp.GetRequiredService<Services.IXASessionService>(),
                 sp.GetRequiredService<Services.LoggingService>(),
                 sp.GetRequiredService<Services.XingTrQuerySchedulerService>()));
-            services.AddSingleton(sp => new Services.OFutureBalanceService(
-                sp.GetRequiredService<Services.IXASessionService>(),
-                sp.GetRequiredService<Services.LoggingService>(),
-                sp.GetRequiredService<Services.XingTrQuerySchedulerService>()));
+            services.AddSingleton<Services.OFutureBalanceService>();
             // 전략 서비스 생성
             services.AddSingleton(sp => new Services.StrategyService(
                 sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<Services.DumbTraderDbContext>>(),
@@ -144,9 +144,7 @@ namespace DumbTrader
                 sp.GetRequiredService<Services.LoginService>()));
 
             // 메인 ViewModel 등록
-            services.AddTransient(sp => new ViewModels.MainViewModel(
-                sp.GetRequiredService<Services.IXASessionService>(),
-                sp.GetRequiredService<Services.AccountService>(), sp));
+            services.AddTransient<ViewModels.MainViewModel>();
             // 사이드바 ViewModel 등록
             services.AddTransient<ViewModels.SidebarViewModel>();
             // 요약 ViewModel 등록

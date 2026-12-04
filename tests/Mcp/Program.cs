@@ -8,6 +8,19 @@ using DumbTrader.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
+if (args.FirstOrDefault() == "--xing-demo-smoke")
+{
+    Environment.ExitCode = await XingDemoSmoke.RunAsync(args[1..]);
+    return;
+}
+
+if (args is ["--xing-queries"] or ["--xing-resource-load"])
+{
+    try { await XingQueryChecks.RunAsync(args is ["--xing-resource-load"]); }
+    catch (Exception error) { Console.Error.WriteLine(error); Environment.ExitCode = 1; }
+    return;
+}
+
 if (args is ["--stock-chart", _] or ["--strategy-worker"] or ["--performance-ui", _])
 {
     try
@@ -39,6 +52,11 @@ if (args.FirstOrDefault() == "exec")
     var prompt = await Console.In.ReadToEndAsync();
     var mode = args[Array.IndexOf(args, "--model") + 1];
     var answerPath = args[Array.IndexOf(args, "--output-last-message") + 1];
+    if (mode == "broker-research-fixture")
+    {
+        await File.WriteAllTextAsync(answerPath, JsonSerializer.Serialize(XingQueryChecks.ModelResponse(prompt)));
+        return;
+    }
     if (mode == "lab-fixture")
     {
         object result = prompt.StartsWith("동결된 시장 판단", StringComparison.Ordinal)
