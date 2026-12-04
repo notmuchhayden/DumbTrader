@@ -99,8 +99,6 @@ public partial class MainWindow : Window
         UpdateMenuCheck("SidebarMenuItem", _sidebarAnchorable);
         UpdateMenuCheck("SummaryMenuItem", _summaryAnchorable);
         UpdateMenuCheck("LogMenuItem", _logAnchorable);
-        LogToggleButton.Content = _logAnchorable is { IsVisible: true, IsHidden: false }
-            ? "활동 로그 접기" : "활동 로그 펼치기";
 
         _isUpdatingViewMenu = false;
     }
@@ -130,16 +128,10 @@ public partial class MainWindow : Window
                 SetAnchorableVisible(_summaryAnchorable, _summaryPane, _rootLayoutPanel, menuItem.IsChecked);
                 break;
             case "LogMenuItem":
-                SetLogVisible(menuItem.IsChecked);
+                SetAnchorableVisible(_logAnchorable, _logPane, _centerLayoutPanel, menuItem.IsChecked);
                 break;
         }
     }
-
-    private void ToggleLog_Click(object sender, RoutedEventArgs e) =>
-        SetLogVisible(_logAnchorable is not { IsVisible: true, IsHidden: false });
-
-    private void SetLogVisible(bool visible) =>
-        SetAnchorableVisible(_logAnchorable, _logPane, _centerLayoutPanel, visible);
 
     /// <summary>
     /// Show or hide an anchorable, restoring its pane to the correct parent panel if needed.

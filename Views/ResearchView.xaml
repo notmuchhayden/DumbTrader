@@ -30,7 +30,9 @@
                     </Grid.RowDefinitions>
                     <WrapPanel Margin="0,0,0,8">
                         <Button Style="{StaticResource ActionButton}" Content="새로 고침" Click="Refresh_Click" Margin="0,0,7,0" />
-                        <Button Style="{StaticResource ActionButton}" Content="선택 작업 취소" Click="Cancel_Click" />
+                        <Button Style="{StaticResource ActionButton}" Content="선택 작업 취소" Click="Cancel_Click" Margin="0,0,7,0" />
+                        <Button x:Name="RetryAnalysisButton" Style="{StaticResource ActionButton}" Content="선택 분석 다시 실행"
+                                Click="RetryAnalysis_Click" IsEnabled="False" />
                         <Button Style="{StaticResource ActionButton}" Content="선택 판단으로 전략 연구" Click="OpenStrategy_Click" Margin="7,0,0,0" />
                     </WrapPanel>
                     <DataGrid x:Name="Jobs" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single"

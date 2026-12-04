@@ -200,6 +200,7 @@ internal static class PerformanceWindowChecks
             while (!monitor.Text.Contains("연결 대기") && wait.Elapsed < TimeSpan.FromSeconds(6)) await Task.Delay(25);
             if (!monitor.Text.Contains("연결 대기")) throw new InvalidOperationException("Docked research monitor did not load.");
             SavePreview(window, Path.Combine(output, "05-사이드바-AI운용.png"));
+            await VerifyAnalysisRetry(research, services);
             var password = (PasswordBox)research.FindName("ReviewPassword");
             password.Password = "temporary-test-value";
 
@@ -238,6 +239,46 @@ internal static class PerformanceWindowChecks
             Console.WriteLine("Main sidebar navigation, central page hosting, research exit and performance tab retention passed.");
         }
         finally { window.Close(); }
+    }
+
+    private static async Task VerifyAnalysisRetry(ResearchView research, IServiceProvider services)
+    {
+        var store = services.GetRequiredService<ResearchStore>();
+        services.GetRequiredService<ResearchOptionsStore>().Save(new(Analyze: true));
+        var now = services.GetRequiredService<TimeProvider>().GetUtcNow();
+        var input = new ResearchAnalysisInput([new("Stock/KOSPI/005930", "", "1d", "stale", null, null, null, null, null, null)],
+            [], null, null, 1);
+        var job = store.Enqueue(new("ui/briefing/retry", "briefing", "관심 목록", now, now.AddMinutes(2), ResearchJson.Write(input),
+            Priority: 100), now)!;
+        var lease = store.LeaseNext(now, TimeSpan.FromMinutes(1), DailyResearchMemory.Start(DailyResearchMemory.KoreaDay(now)), 12)!;
+        if (lease.Job.Id != job.Id || !store.StartAttempt(lease, now, "fixture", null, "fixture", "fixture"))
+            throw new InvalidOperationException("The failed briefing fixture could not be created.");
+        store.Fail(lease, now, now, false, "시세 자료가 준비되지 않았습니다.");
+
+        var tabs = (TabControl)research.FindName("Sections");
+        tabs.SelectedItem = tabs.Items.OfType<TabItem>().Single(item => Equals(item.Header, "작업과 판단"));
+        var section = (Grid)((TabItem)tabs.SelectedItem).Content;
+        var refresh = section.Children.OfType<WrapPanel>().Single().Children.OfType<Button>()
+            .Single(button => Equals(button.Content, "새로 고침"));
+        var details = (TextBox)research.FindName("DecisionText");
+        var retry = (Button)research.FindName("RetryAnalysisButton");
+        var wait = System.Diagnostics.Stopwatch.StartNew();
+        while (!retry.IsEnabled && wait.Elapsed < TimeSpan.FromSeconds(6))
+        {
+            refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Task.Delay(50);
+        }
+        while (!details.Text.Contains("시세 자료가 준비되지 않았습니다.", StringComparison.Ordinal) &&
+            wait.Elapsed < TimeSpan.FromSeconds(6)) await Task.Delay(25);
+        if (!retry.IsEnabled || !details.Text.Contains("시세 자료 준비 0개 · Codex 호출 1회", StringComparison.Ordinal) ||
+            !details.Text.Contains("시세 자료가 준비되지 않았습니다.", StringComparison.Ordinal))
+            throw new InvalidOperationException("The failed analysis did not show progress, the reason and a retry action.");
+        retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        wait.Restart();
+        while (store.FindJob(job.Id)?.State != "queued" && wait.Elapsed < TimeSpan.FromSeconds(6)) await Task.Delay(25);
+        if (store.FindJob(job.Id)?.State != "queued")
+            throw new InvalidOperationException("The analysis retry action did not requeue the failed job.");
+        Console.WriteLine("Analysis progress, failed validation reason and retry button passed.");
     }
 
     private static async Task VerifyThemeSwitch(MainWindow window, PerformanceView performance,
@@ -402,7 +443,6 @@ internal static class PerformanceWindowChecks
         var summaryMenu = (MenuItem)window.FindName("SummaryMenuItem");
         var log = (LogView)window.FindName("ActivityLog");
         var logMenu = (MenuItem)window.FindName("LogMenuItem");
-        var logToggle = (Button)window.FindName("LogToggleButton");
         var stock = (Border)summary.FindName("StockSummaryCard");
         var future = (Border)summary.FindName("FutureSummaryCard");
         summary.DataContext = new SummaryFixture();
@@ -411,23 +451,25 @@ internal static class PerformanceWindowChecks
         bool SummaryOnRight() => summary.IsVisible && summary.TranslatePoint(new Point(), workspace).X >= workspace.ActualWidth - 1;
         if (!SummaryOnRight() || future.TranslatePoint(new Point(), stock).Y < stock.ActualHeight)
             throw new InvalidOperationException("Account summary did not show the stock and futures cards vertically on the right.");
-        if (log.IsVisible || logMenu.IsChecked || !Equals(logToggle.Content, "활동 로그 펼치기"))
+        if (window.FindName("LogToggleButton") is not null)
+            throw new InvalidOperationException("The bottom activity log button is still present.");
+        if (log.IsVisible || logMenu.IsChecked)
             throw new InvalidOperationException("Activity log was expanded at startup.");
 
         var fullHeight = workspace.ActualHeight;
-        logToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        logMenu.IsChecked = true;
+        logMenu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         window.UpdateLayout();
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         if (!log.IsVisible || !logMenu.IsChecked || workspace.ActualHeight >= fullHeight ||
             log.TranslatePoint(new Point(), workspace).Y < workspace.ActualHeight - 1)
-            throw new InvalidOperationException("The disclosure button did not expand the log below the central page.");
+            throw new InvalidOperationException("The View menu did not expand the log below the central page.");
 
         logMenu.IsChecked = false;
         logMenu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         window.UpdateLayout();
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-        if (log.IsVisible || Math.Abs(workspace.ActualHeight - fullHeight) > 1 ||
-            !Equals(logToggle.Content, "활동 로그 펼치기"))
+        if (log.IsVisible || logMenu.IsChecked || Math.Abs(workspace.ActualHeight - fullHeight) > 1)
             throw new InvalidOperationException("Closing the log did not return its height to the central page.");
 
         foreach (var visible in new[] { false, true })

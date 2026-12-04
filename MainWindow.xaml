@@ -36,12 +36,6 @@
             </MenuItem>
         </Menu>
 
-        <Border DockPanel.Dock="Bottom" Background="{DynamicResource Brush.Card}"
-                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,1,0,0">
-            <Button x:Name="LogToggleButton" Content="활동 로그 펼치기" Click="ToggleLog_Click"
-                    HorizontalAlignment="Left" Margin="6,2" Padding="10,2" MinHeight="23" />
-        </Border>
-
         <ad:DockingManager Theme="{DynamicResource Dock.Theme}">
             <al:LayoutRoot>
                 <al:LayoutPanel x:Name="RootLayoutPanel" Orientation="Horizontal">

@@ -160,6 +160,38 @@ internal sealed partial class ResearchStore
         return cmd.ExecuteNonQuery() == 1;
     }
 
+    internal bool RetryAnalysis(Guid id, DateTimeOffset now, int dailyBudget, bool brokerQueries)
+    {
+        using var db = Open();
+        using var cmd = Command(db, null, """
+            UPDATE Jobs SET State='queued',Available=$now
+            WHERE Id=$id AND State='failed' AND Kind IN ('briefing','signal')
+              AND Expires>$now AND Attempts<$max
+              AND (SELECT COUNT(*) FROM Jobs WHERE State IN ('queued','running') AND Expires>$now)<$capacity
+              AND (SELECT COUNT(*) FROM JobAttempts WHERE Started >= $day)
+                + (SELECT COUNT(*) FROM BrokerJobCalls WHERE Kind='model' AND Started >= $day) < $budget
+              AND ($broker=0 OR (SELECT COUNT(*) FROM JobAttempts WHERE JobId=$id)
+                + (SELECT COUNT(*) FROM BrokerJobCalls WHERE Kind='model' AND JobId=$id) < 6)
+            """, ("$id", Key(id)), ("$now", Ticks(now)), ("$max", MaximumAttempts), ("$capacity", PendingLimit),
+            ("$day", Ticks(BudgetDay(now))), ("$budget", dailyBudget), ("$broker", brokerQueries ? 1 : 0));
+        return cmd.ExecuteNonQuery() == 1;
+    }
+
+    internal (int Candidates, int Ready, int ModelCalls, int BrokerSends)? AnalysisProgress(Guid id)
+    {
+        using var db = Open();
+        using var cmd = Command(db, null, """
+            SELECT COALESCE(json_array_length(j.Payload,'$.instruments'),0),
+                (SELECT COUNT(*) FROM json_each(j.Payload,'$.instruments') c WHERE json_extract(c.value,'$.quality')='ready'),
+                (SELECT COUNT(*) FROM JobAttempts WHERE JobId=j.Id)
+                    + (SELECT COUNT(*) FROM BrokerJobCalls WHERE JobId=j.Id AND Kind='model'),
+                (SELECT COUNT(*) FROM BrokerJobCalls WHERE JobId=j.Id AND Kind='query')
+            FROM Jobs j WHERE j.Id=$id AND j.Kind IN ('briefing','signal')
+            """, ("$id", Key(id)));
+        using var row = cmd.ExecuteReader();
+        return row.Read() ? (row.GetInt32(0), row.GetInt32(1), row.GetInt32(2), row.GetInt32(3)) : null;
+    }
+
     internal ResearchJob[] Jobs(int limit = 40)
     {
         using var db = Open();

@@ -19,7 +19,7 @@ public partial class ResearchView : UserControl
     private bool _busy;
     private bool _closed;
 
-    private sealed record JobRow(Guid Id, string Kind, string Subject, string AsOf, string State, int Attempts, string? Error);
+    private sealed record JobRow(Guid Id, string Kind, string Subject, string AsOf, string State, int Attempts, string? Error, bool CanRetry);
     private sealed record SourceRow(string Id, string State, int Calls, string LastSuccess, string NextAttempt);
     private static readonly string[] Efforts = ["기본값", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
@@ -146,11 +146,15 @@ public partial class ResearchView : UserControl
             var result = await Task.Run(() => (_store.Jobs(), _store.Sources()));
             if (_closed) return;
             var id = (Jobs.SelectedItem as JobRow)?.Id;
+            var now = _services.GetRequiredService<TimeProvider>().GetUtcNow();
             var rows = result.Item1.Select(row => new JobRow(row.Id, row.Request.Kind switch
-                { "briefing" => "일일 브리핑", "backtest" => "과거 재생", _ => "전략 신호" },
-                row.Request.Subject, Korea(row.Request.AsOfUtc), JobState(row.State), row.Attempts, row.Error)).ToArray();
+                { "briefing" => "일일 브리핑", "backtest" or "auto_backtest" => "과거 재생",
+                    "auto_draft" => "전략 초안", "auto_review" => "코드 검토", _ => "전략 신호" },
+                row.Request.Subject, Korea(row.Request.AsOfUtc), JobState(row.State), row.Attempts, row.Error,
+                row.State == "failed" && row.Attempts < ResearchStore.MaximumAttempts &&
+                    row.Request.ExpiresAtUtc > now && row.Request.Kind is "briefing" or "signal")).ToArray();
             Jobs.ItemsSource = rows;
-            Jobs.SelectedItem = rows.FirstOrDefault(row => row.Id == id);
+            Jobs.SelectedItem = rows.FirstOrDefault(row => row.Id == id) ?? rows.FirstOrDefault();
             var options = _options.Load();
             Sources.ItemsSource = new[] { "ECOS", "DART", "FRED" }.Select(id =>
             {
@@ -178,16 +182,60 @@ public partial class ResearchView : UserControl
         catch (Exception ex) { if (!_closed) Status.Text = $"취소 실패 ({ex.GetType().Name})"; }
     }
 
+    private async void RetryAnalysis_Click(object sender, RoutedEventArgs e)
+    {
+        if (Jobs.SelectedItem is not JobRow { CanRetry: true } row) return;
+        try
+        {
+            var options = _options.Load();
+            if (!options.Analyze)
+            {
+                Status.Text = "공급원과 실행 설정에서 예약 브리핑과 신호 분석을 켜고 저장하세요.";
+                return;
+            }
+            var now = _services.GetRequiredService<TimeProvider>().GetUtcNow();
+            var queued = await Task.Run(() => _store.RetryAnalysis(row.Id, now, options.DailyAnalysisCalls, options.BrokerQueries));
+            if (_closed) return;
+            await RefreshAsync();
+            if (!_closed) Status.Text = queued ? "분석을 대기열에 넣었습니다."
+                : "분석을 다시 예약할 수 없습니다. 입력 기한, 호출 한도와 작업 상태를 확인하세요.";
+        }
+        catch (Exception ex) { if (!_closed) Status.Text = $"재실행 요청 실패 ({ex.GetType().Name})"; }
+    }
+
     private async void Job_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        RetryAnalysisButton.IsEnabled = Jobs.SelectedItem is JobRow { CanRetry: true };
         if (Jobs.SelectedItem is not JobRow row) { DecisionText.Clear(); return; }
         try
         {
-            var decision = await Task.Run(() => _store.DecisionForJob(row.Id));
-            if (_closed || (Jobs.SelectedItem as JobRow)?.Id != row.Id) return;
-            if (decision is null) { DecisionText.Text = row.Error ?? $"작업 {row.Id:D}"; return; }
+            var (decision, progress) = await Task.Run(() => (_store.DecisionForJob(row.Id), _store.AnalysisProgress(row.Id)));
+            if (_closed || !ReferenceEquals(Jobs.SelectedItem, row)) return;
+            var text = new StringBuilder();
+            if (progress is { } analysis)
+            {
+                text.AppendLine($"{row.Kind} · {row.State} · 관측 {row.AsOf} KST")
+                    .AppendLine($"후보 {analysis.Candidates}개 · 시세 자료 준비 {analysis.Ready}개 · Codex 호출 {analysis.ModelCalls}회 · 증권사 TR 전송 예약 {analysis.BrokerSends}회")
+                    .AppendLine();
+                if (decision is null)
+                {
+                    text.AppendLine(row.State switch
+                    {
+                        "대기" => "호출 한도와 작업 순서에 따라 분석이 시작됩니다.",
+                        "실행 중" => "앱이 Codex 분석 또는 증권사 조회를 처리 중입니다. 검증한 판단은 완료 후 표시됩니다.",
+                        _ => "이 작업에서 저장된 판단이 없습니다."
+                    });
+                }
+            }
+            if (decision is null)
+            {
+                if (row.Error is { } error) text.AppendLine($"{(row.State is "대기" or "실행 중" ? "이전 시도" : "사유")} · {error}");
+                if (text.Length == 0) text.AppendLine($"작업 {row.Id:D}");
+                DecisionText.Text = text.ToString();
+                return;
+            }
             var result = ResearchJson.Read<ResearchAnalysisResult>(decision.Body);
-            var text = new StringBuilder().AppendLine(result.Title).AppendLine(result.Summary)
+            text.AppendLine(result.Title).AppendLine(result.Summary)
                 .AppendLine($"결정 {decision.DecisionId:D}").AppendLine();
             foreach (var item in result.Judgments)
                 text.AppendLine($"{item.InstrumentId} · {item.Action} · {item.Thesis}\n무효 조건  {item.Invalidation}\n다음 점검  {item.NextTrigger}")

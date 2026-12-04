@@ -635,6 +635,41 @@ internal static class XingQueryChecks
             Check(sufficientLease.Job.Id == sufficient.Id, "sufficient-evidence fixture leased");
             await analysis.RunAsync(sufficientLease, options with { DailyAnalysisCalls = 8 }, token);
             Check(store.DecisionForJob(sufficient.Id) is not null && !sender.TryTake(), "sufficient initial evidence skips broker sends");
+            Check(store.AnalysisProgress(job.Id) == (1, 1, 4, 1), "job details report candidates, ready data, model rounds and broker sends");
+
+            var retryAt = clock.GetUtcNow();
+            var retryClock = new FixtureClock(retryAt);
+            var retryOptions = options with { DailyAnalysisCalls = 12 };
+            var stale = input with { Instruments = [input.Instruments[0] with { Quality = "stale" }] };
+            var retryRequest = request with { Cause = "fixture/reply-retry", Subject = "fixture-reply-retry", Priority = 40,
+                ExpiresAtUtc = retryAt.AddMinutes(2), InputJson = ResearchJson.Write(stale) };
+            var retry = store.Enqueue(retryRequest, retryAt)!;
+            var retryAnalysis = new ResearchAnalysis(store, repo, new CodexStrategyGenerator(repo), retryClock, new(executor, retryClock));
+            var rejected = store.LeaseNext(retryAt, TimeSpan.FromMinutes(1), day, retryOptions.DailyAnalysisCalls)!;
+            Check(rejected.Job.Id == retry.Id, "response retry fixture leased");
+            await retryAnalysis.RunAsync(rejected, retryOptions, token);
+            var waiting = store.FindJob(retry.Id)!;
+            Check(waiting.State == "queued" && waiting.Error?.Contains("시세 자료가 준비되지 않았습니다", StringComparison.Ordinal) == true
+                && store.DecisionForJob(retry.Id) is null, "invalid action produces a precise reason without committing a decision");
+            retryClock.Now = retryAt.AddSeconds(21);
+            var corrected = store.LeaseNext(retryClock.Now, TimeSpan.FromMinutes(1), day, retryOptions.DailyAnalysisCalls)!;
+            Check(corrected.Job.Id == retry.Id && corrected.Job.Attempts == 2, "corrective attempt retains the same job identity");
+            await retryAnalysis.RunAsync(corrected, retryOptions, token);
+            var correction = store.DecisionForJob(retry.Id);
+            Check(correction is not null && ResearchJson.Read<ResearchAnalysisResult>(correction.Body).Judgments.Single().Action == "defer"
+                && store.AnalysisProgress(retry.Id) == (1, 0, 2, 0) && !sender.TryTake(),
+                "retry feedback yields a valid deferral and retains the model budget");
+
+            var manual = store.Enqueue(retryRequest with { Cause = "fixture/manual-retry", Subject = "fixture-manual-retry" }, retryClock.Now)!;
+            var manualLease = store.LeaseNext(retryClock.Now, TimeSpan.FromMinutes(1), day, retryOptions.DailyAnalysisCalls)!;
+            Check(manualLease.Job.Id == manual.Id && store.StartAttempt(manualLease, retryClock.Now, model, null, "fixture", "hash"),
+                "manual retry fixture recorded a first attempt");
+            store.Fail(manualLease, retryClock.Now, retryClock.Now, false, "실패");
+            Check(!store.RetryAnalysis(manual.Id, retryClock.Now, 8, true)
+                && !store.RetryAnalysis(manual.Id, retryRequest.ExpiresAtUtc, 12, true)
+                && store.RetryAnalysis(manual.Id, retryClock.Now, 12, true)
+                && !store.RetryAnalysis(manual.Id, retryClock.Now, 12, true),
+                "manual retry honors daily limits and expiry and enqueues only once");
         }
         finally
         {
@@ -645,6 +680,13 @@ internal static class XingQueryChecks
 
     internal static object ModelResponse(string prompt)
     {
+        if (prompt.Contains("fixture-reply-retry", StringComparison.Ordinal))
+        {
+            var action = prompt.Contains("시세 자료가 준비되지 않았습니다", StringComparison.Ordinal) ? "defer" : "select";
+            var result = new ResearchAnalysisResult("Retry fixture", "Data readiness check", [new(Instrument, action, [], [],
+                "시세의 최신성을 확인했습니다.", "최신 시세 수신", ["최신 시세"], DateTimeOffset.UtcNow.AddMinutes(1), "다음 시세")], []);
+            return new ResearchAnalysis.BrokerStep("finish", null, null, null, null, null, null, null, null, result);
+        }
         if (prompt.Contains("fixture-sufficient-evidence", StringComparison.Ordinal))
         {
             var result = new ResearchAnalysisResult("Sufficient fixture", "No additional query needed", [new(Instrument, "defer", [], [],
