@@ -14,7 +14,6 @@ namespace DumbTrader.ViewModels
     public class StockDashboardViewModel : ViewModelBase
     {
         private readonly StrategyService _strategyService;
-        private readonly StrategyEvolutionRuntime _evolution;
         private readonly IDbContextFactory<DumbTraderDbContext> _dbFactory;
         private long _dailyLoadVersion;
         private readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
@@ -71,7 +70,7 @@ namespace DumbTrader.ViewModels
                 if (SetProperty(ref _selectedStockCard, value))
                 {
                     _latestSelectedRealData = value is not null ? _latestQuotes.GetValueOrDefault(value.shcode) : null;
-                    StrategySignalText = value is null ? string.Empty : _evolution.DescribeSignal("Stock", value.shcode);
+                    StrategySignalText = string.Empty;
                     _selectedChartData = [];
                     _ = LoadSelectedChartDataAsync();
                     _savedMinutes = [];
@@ -101,7 +100,7 @@ namespace DumbTrader.ViewModels
         public StockDashboardViewModel(StrategyService strategyService,
             IDbContextFactory<DumbTraderDbContext> dbFactory,
             StockRealDataService stockRealDataService,
-            LoggingService loggingService, StrategyEvolutionRuntime evolution, StockDataService stockDataService,
+            LoggingService loggingService, StockDataService stockDataService,
             StockMinuteBarStore minuteStore)
         {
             _strategyService = strategyService;
@@ -109,21 +108,10 @@ namespace DumbTrader.ViewModels
             _stockRealDataService = stockRealDataService;
             _loggingService = loggingService;
             _strategyWork = new(loggingService.Log);
-            _evolution = evolution;
             _minuteStore = minuteStore;
             _stockDataService = stockDataService;
             stockDataService.StockMinuteBarsUpdated += (_, bars) =>
                 _ = _dispatcher.InvokeAsync(() => ApplyServerMinuteBars(bars));
-            _evolution.StockChartEvent += (_, marker) =>
-            {
-                if (_dispatcher.CheckAccess()) AddSignal(marker);
-                else _ = _dispatcher.InvokeAsync(() => AddSignal(marker));
-            };
-            _evolution.StockChartTrace += (_, frame) =>
-            {
-                if (_dispatcher.CheckAccess()) AddTrace(frame);
-                else _ = _dispatcher.InvokeAsync(() => AddTrace(frame));
-            };
             var chartTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
             chartTimer.Tick += (_, _) =>
             {
@@ -260,7 +248,7 @@ namespace DumbTrader.ViewModels
             {
                 card.UpdateFromRealData(e);
 
-                if (_isReceivingRealData && !_evolution.HasActiveVersion("Stock", e.shcode)
+                if (_isReceivingRealData
                     && Watchlist.FirstOrDefault(item => item.Stock?.shcode == e.shcode) is { Strategy: { } strategy } item
                     && !string.IsNullOrWhiteSpace(strategy.MainStrategyPath))
                 {
@@ -279,7 +267,6 @@ namespace DumbTrader.ViewModels
             if (SelectedStockCard?.shcode == e.shcode)
             {
                 _latestSelectedRealData = e;
-                StrategySignalText = _evolution.DescribeSignal("Stock", e.shcode);
                 _chartDirty = true;
             }
         }
@@ -304,14 +291,17 @@ namespace DumbTrader.ViewModels
                 if (date != StockMinuteBarStore.MarketNow.Date || !IsCurrentStrategy(quote.shcode, generation, strategy)) return;
                 foreach (var frame in frames) AddTrace(frame);
                 if (isSignal)
+                {
+                    if (SelectedStockCard?.shcode == quote.shcode)
+                        StrategySignalText = $"{signal.Message} · {signal.Count} · 신호 전용";
                     AddSignal(new(Guid.NewGuid(), timestamp, quote.price, signal.Count,
                         signal.Message, OFutureChartEventKind.Signal, quote.shcode, strategy, "실시간", Detail: "전략 신호"));
+                }
             });
         }
 
         private bool IsCurrentStrategy(string symbol, long generation, string strategy) =>
             !_shuttingDown && _isReceivingRealData && generation == _strategyGeneration
-            && !_evolution.HasActiveVersion("Stock", symbol)
             && Watchlist.Any(item => item.Stock?.shcode == symbol && item.Strategy?.MainStrategyPath == strategy);
 
         private void SelectStock(object? parameter)
@@ -346,8 +336,7 @@ namespace DumbTrader.ViewModels
             var stock = assignment?.Stock;
             var instrument = StockChartDataAdapter.Instrument(card.shcode, card.hname, stock?.gubun, ChartPeriod);
             var guide = _levels.GetValueOrDefault(card.shcode);
-            var levels = !_evolution.HasActiveVersion("Stock", card.shcode)
-                && assignment?.Strategy.MainStrategyPath == guide.Strategy ? guide.Levels : null;
+            var levels = assignment?.Strategy.MainStrategyPath == guide.Strategy ? guide.Levels : null;
             DisplayChart = StockChartDataAdapter.Create(instrument, rows, _signals.ForSymbol(card.shcode), levels,
                 _traces.ForSymbol(card.shcode), guide.Strategy);
         }

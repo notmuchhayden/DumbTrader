@@ -155,8 +155,8 @@ internal sealed partial class ResearchStore
                 // The daily paper engine admits ticks only in a later regular session. Its observed
                 // fill identifies a real session even across exchange holidays.
                 var firstFill = history.FirstOrDefault(e => e.Kind == "fill");
-                eligible = firstFill is null ? null : DailyResearchMemory.Start(
-                    DailyResearchMemory.KoreaDay(firstFill.AtUtc)).AddHours(9);
+                eligible = firstFill is null ? null : MarketTime.KoreaStart(
+                    MarketTime.KoreaDay(firstFill.AtUtc)).AddHours(9);
                 if (eligible < submit.AtUtc) eligible = submit.AtUtc;
             }
             var book = eligible is { } at ? BookAt(instrument.Market, instrument.Symbol, at) : null;

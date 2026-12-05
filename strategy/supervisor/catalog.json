@@ -1,0 +1,7 @@
+[
+  {"id":"trend-long","file":"TrendLong.cs","label":"상승 추세 추종","regime":"상승","markets":["Stock","OFuture"],"intervalMinutes":10,"directions":["buy","hold"],"holdingSides":["long"]},
+  {"id":"breakout","file":"Breakout.cs","label":"상승 돌파","regime":"상승 돌파","markets":["Stock","OFuture"],"intervalMinutes":10,"directions":["buy","hold"],"holdingSides":["long"]},
+  {"id":"defensive","file":"Defensive.cs","label":"하락 방어","regime":"약세","markets":["Stock","OFuture"],"intervalMinutes":10,"directions":["sell","hold"],"holdingSides":["long","short"]},
+  {"id":"trend-short","file":"TrendShort.cs","label":"해외선물 하락 추세","regime":"하락","markets":["OFuture"],"intervalMinutes":10,"directions":["short","hold"],"holdingSides":["short"]},
+  {"id":"range","file":"Range.cs","label":"박스권 단기 매매","regime":"횡보","markets":["Stock","OFuture"],"intervalMinutes":10,"directions":["buy","hold"],"holdingSides":["long"]}
+]

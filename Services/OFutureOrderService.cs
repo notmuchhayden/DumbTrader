@@ -34,9 +34,9 @@ namespace DumbTrader.Services
         public Task<OFutureOrderResult> PlaceOrderAsync(OFutureOrderRequest request, CancellationToken cancellationToken = default) =>
             PlaceCoreAsync(request, null, null, cancellationToken);
 
-        internal Task<OFutureOrderResult> PlaceDemoReviewedOrderAsync(OFutureOrderRequest request,
-            Func<bool> stillValid, Action beforeSubmit, CancellationToken cancellationToken) =>
-            PlaceCoreAsync(request, () => DemoReviewAllowed(stillValid), beforeSubmit, cancellationToken);
+        internal Task<OFutureOrderResult> PlaceGuardedOrderAsync(OFutureOrderRequest request,
+            Func<bool> stillValid, Action beforeSubmit, CancellationToken token) =>
+            PlaceCoreAsync(request, stillValid, beforeSubmit, token);
 
         private Task<OFutureOrderResult> PlaceCoreAsync(OFutureOrderRequest request,
             Func<bool>? stillValid, Action? beforeSubmit, CancellationToken cancellationToken)
@@ -66,10 +66,6 @@ namespace DumbTrader.Services
 
         public Task<OFutureOrderResult> ModifyOrderAsync(OFutureOrderRequest request, CancellationToken cancellationToken = default) =>
             ModifyCoreAsync(request, null, null, cancellationToken);
-
-        internal Task<OFutureOrderResult> ModifyDemoReviewedOrderAsync(OFutureOrderRequest request,
-            Func<bool> stillValid, Action beforeSubmit, CancellationToken cancellationToken) =>
-            ModifyCoreAsync(request, () => DemoReviewAllowed(stillValid), beforeSubmit, cancellationToken);
 
         private Task<OFutureOrderResult> ModifyCoreAsync(OFutureOrderRequest request, Func<bool>? stillValid,
             Action? beforeSubmit, CancellationToken cancellationToken)
@@ -101,10 +97,6 @@ namespace DumbTrader.Services
         public Task<OFutureOrderResult> CancelOrderAsync(OFutureOrderRequest request, CancellationToken cancellationToken = default) =>
             CancelCoreAsync(request, null, null, cancellationToken);
 
-        internal Task<OFutureOrderResult> CancelDemoReviewedOrderAsync(OFutureOrderRequest request,
-            Func<bool> stillValid, Action beforeSubmit, CancellationToken cancellationToken) =>
-            CancelCoreAsync(request, () => DemoReviewAllowed(stillValid), beforeSubmit, cancellationToken);
-
         private Task<OFutureOrderResult> CancelCoreAsync(OFutureOrderRequest request,
             Func<bool>? stillValid, Action? beforeSubmit, CancellationToken cancellationToken)
         {
@@ -124,9 +116,6 @@ namespace DumbTrader.Services
                 Set(_cancelOrderQuery, "CIDBT01000InBlock1", "ExchCode", request.ExchangeCode);
             }, cancellationToken, stillValid, beforeSubmit);
         }
-
-        private bool DemoReviewAllowed(Func<bool> confirmed) => _sessionService is XASessionService session &&
-            XingReviewSession.IsDemoServer(session.ConnectedServer) && session.IsConnected && confirmed();
 
         private async Task<OFutureOrderResult> ExecuteAsync(string trCode, IXAQueryService query, Action populate,
             CancellationToken cancellationToken, Func<bool>? stillValid = null, Action? beforeSubmit = null)

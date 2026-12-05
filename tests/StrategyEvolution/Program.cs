@@ -88,14 +88,15 @@ static void VerifyWorkspaceTheme(string root)
             var detail = new DumbTrader.Views.OFutureDetailView();
             var detailTabs = (System.Windows.Controls.TabControl)detail.FindName("DetailTabs");
             var tabs = detailTabs.Items.Cast<System.Windows.Controls.TabItem>().ToArray();
-            Check(tabs.Select(tab => tab.Header).SequenceEqual(new[] { "과거 데이터", "시뮬레이션 차트", "거래별 원장" }) &&
+            Check(tabs.Select(tab => tab.Header).SequenceEqual(new[] { "과거 데이터", "시뮬레이션 차트", "거래별 원장", "AI 판단" }) &&
                 detail.FindName("MainStrategySelector") is System.Windows.Controls.ComboBox &&
                 detail.FindName("SellStrategySelector") is System.Windows.Controls.ComboBox &&
                 detail.FindName("BuyStrategySelector") is System.Windows.Controls.ComboBox &&
                 detail.FindName("HistoryChart") is DumbTrader.Charts.StockChart &&
                 detail.FindName("SimulationChart") is DumbTrader.Charts.StockChart &&
-                tabs[2].Content is DumbTrader.Views.PerformanceLedgerPanel { CurrentRunOnly: true },
-                "futures detail shows the three script selectors, replay chart and current run ledger");
+                tabs[2].Content is DumbTrader.Views.PerformanceLedgerPanel { CurrentRunOnly: true } &&
+                tabs[3].Content is DumbTrader.Views.SupervisorStatusPanel,
+                "futures detail shows script selectors, replay chart, current ledger and AI status");
             detail.DataContext = new FutureDetailThemeSample();
             detail.FontFamily = (System.Windows.Media.FontFamily)app.FindResource("AppFont");
             var details = (System.Windows.Controls.WrapPanel)detail.FindName("DetailSettings");

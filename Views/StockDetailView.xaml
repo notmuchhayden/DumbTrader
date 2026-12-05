@@ -272,7 +272,7 @@
                           <views:PerformanceLedgerPanel CurrentRunOnly="True" Report="{Binding SimulationViewModel.Report}"/>
                       </TabItem>
                       <TabItem Header="AI 판단">
-                          <views:InstrumentResearchPanel x:Name="ResearchDetails" />
+                          <views:SupervisorStatusPanel Instrument="{Binding SelectedWatchlist.Stock}" />
                       </TabItem>
                     </TabControl>
                 </Grid>

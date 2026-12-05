@@ -17,7 +17,6 @@ public sealed class MarketReadState
     private readonly DateTimeOffset _startedAtUtc;
     private readonly TimeProvider _clock;
     private DateTimeOffset _discardedThroughUtc;
-    internal event Action<ObservedSignal>? SignalRecorded;
     internal event Action<OperationTrade>? TradeObserved;
 
     public MarketReadState(TimeProvider clock)
@@ -99,7 +98,6 @@ public sealed class MarketReadState
                 if (old.ObservedAtUtc > _discardedThroughUtc) _discardedThroughUtc = old.ObservedAtUtc;
             }
         }
-        SignalRecorded?.Invoke(signal);
     }
 
     public (DateTimeOffset CoverageStart, ObservedSignal[] Signals) ReadSignals(string market, string symbol,

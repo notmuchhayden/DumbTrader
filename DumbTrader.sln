@@ -7,8 +7,6 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DumbTrader", "DumbTrader.cs
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DumbTrader.McpHost", "DumbTrader.McpHost\DumbTrader.McpHost.csproj", "{AE60C406-6B2C-44CC-AD6E-6A1A5ECA2CA2}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DumbTrader.StrategyWorker", "DumbTrader.StrategyWorker\DumbTrader.StrategyWorker.csproj", "{872E0C85-8A6B-4E67-A0E4-28D910564A73}"
-EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DumbTrader.Charts", "DumbTrader.Charts\DumbTrader.Charts.csproj", "{BE8C137D-3066-4B6A-ACA7-54DD7F8BEEF6}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DumbTrader.Charts.Demo", "DumbTrader.Charts.Demo\DumbTrader.Charts.Demo.csproj", "{7E63BF67-5989-430D-A1C7-D5592AB20D73}"
@@ -29,10 +27,6 @@ Global
 		{AE60C406-6B2C-44CC-AD6E-6A1A5ECA2CA2}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{AE60C406-6B2C-44CC-AD6E-6A1A5ECA2CA2}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{AE60C406-6B2C-44CC-AD6E-6A1A5ECA2CA2}.Release|Any CPU.Build.0 = Release|Any CPU
-		{872E0C85-8A6B-4E67-A0E4-28D910564A73}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
-		{872E0C85-8A6B-4E67-A0E4-28D910564A73}.Debug|Any CPU.Build.0 = Debug|Any CPU
-		{872E0C85-8A6B-4E67-A0E4-28D910564A73}.Release|Any CPU.ActiveCfg = Release|Any CPU
-		{872E0C85-8A6B-4E67-A0E4-28D910564A73}.Release|Any CPU.Build.0 = Release|Any CPU
 		{BE8C137D-3066-4B6A-ACA7-54DD7F8BEEF6}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{BE8C137D-3066-4B6A-ACA7-54DD7F8BEEF6}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{BE8C137D-3066-4B6A-ACA7-54DD7F8BEEF6}.Release|Any CPU.ActiveCfg = Release|Any CPU

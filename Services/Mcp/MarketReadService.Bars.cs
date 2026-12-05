@@ -1,33 +1,11 @@
 using Microsoft.EntityFrameworkCore;
 using System.Globalization;
-using DumbTrader.StrategyWorker;
 using Microsoft.Data.Sqlite;
 
 namespace DumbTrader.Services;
 
 public sealed partial class MarketReadService
 {
-    internal async Task<OperationCandle[]> ReadOperationBarsAsync(RunTarget target, DateTimeOffset asOf,
-        CancellationToken token)
-    {
-        await using var db = await factory.CreateDbContextAsync(token).ConfigureAwait(false);
-        db.Database.SetCommandTimeout(3);
-        await db.Database.OpenConnectionAsync(token).ConfigureAwait(false);
-        await using var read = ((SqliteConnection)db.Database.GetDbConnection()).BeginTransaction(deferred: true);
-        await db.Database.UseTransactionAsync(read, token).ConfigureAwait(false);
-        var instrument = await ResolveAsync(db, target.InstrumentId, token).ConfigureAwait(false);
-        if (instrument.Symbol != target.Instrument.Symbol || instrument.Market != target.Instrument.Market ||
-            !instrument.ReadableIntervals.Contains(target.Interval))
-            throw new MarketReadException("TARGET_CHANGED", "전략의 거래소·계약·봉 주기를 확인하세요.");
-        var start = target.Interval switch
-        {
-            "1d" => asOf.AddDays(-220), "10m" => asOf.AddDays(-3), _ => asOf.AddHours(-12)
-        };
-        var result = await ReadBarsAsync(db, instrument, target.Interval, start, asOf, asOf, token).ConfigureAwait(false);
-        return result.Bars.TakeLast(WorkerProtocol.MaximumHistory + 12).Select(bar => new OperationCandle(
-            new WorkerBar(bar.OpenUtc, bar.CloseUtc, bar.Open, bar.High, bar.Low, bar.Close, bar.Volume), bar.ReceivedAtUtc)).ToArray();
-    }
-
     private static async Task<BarsResult> ReadBarsAsync(DumbTraderDbContext db, Instrument instrument,
         string interval, DateTimeOffset from, DateTimeOffset to, DateTimeOffset asOf, CancellationToken token)
     {

@@ -13,10 +13,8 @@ public partial class SettingsWindow : Window
     private readonly ClientGrants _grants;
     private readonly MarketPipeBridge _bridge;
     private readonly ReadSnapshots _snapshots;
-    private readonly SnapshotAnalysisService _analysis;
     private readonly CancellationTokenSource _closing = new();
     private sealed record ClientRow(Guid Id, string Label);
-    private sealed record ExecutionChoice(ExecutionGrant Grant, string Label);
     private ClientRow? Selected => Clients.SelectedItem as ClientRow;
     private static string HostPath => Path.Combine(AppContext.BaseDirectory, "McpHost", "DumbTrader.McpHost.exe");
 
@@ -27,11 +25,9 @@ public partial class SettingsWindow : Window
         _grants = services.GetRequiredService<ClientGrants>();
         _bridge = services.GetRequiredService<MarketPipeBridge>();
         _snapshots = services.GetRequiredService<ReadSnapshots>();
-        _analysis = services.GetRequiredService<SnapshotAnalysisService>();
         var connection = services.GetRequiredService<DumbTraderDbContext>().Database.GetDbConnection();
         DatabasePath.Text = $"시세 DB  {Path.GetFullPath(connection.DataSource)}";
         Closed += (_, _) => _closing.Cancel();
-        Loaded += async (_, _) => await LoadExecutionAccountsAsync(services.GetRequiredService<ResearchStore>());
         RunSettings(() => Refresh());
     }
 
@@ -50,13 +46,8 @@ public partial class SettingsWindow : Window
         var scope = (StatusScope.IsChecked == true ? ReadScope.Status : ReadScope.None)
                     | (MarketScope.IsChecked == true ? ReadScope.Market : ReadScope.None)
                     | (SignalScope.IsChecked == true ? ReadScope.Signals : ReadScope.None)
-                    | (ResearchScope.IsChecked == true ? ReadScope.Research : ReadScope.None)
-                    | (BrokerQueryScope.IsChecked == true ? ReadScope.BrokerQueries : ReadScope.None)
-                    | (DraftScope.IsChecked == true ? ReadScope.Draft : ReadScope.None)
-                    | (BacktestScope.IsChecked == true ? ReadScope.Backtest : ReadScope.None)
-                    | (PaperScope.IsChecked == true ? ReadScope.Paper : ReadScope.None)
-                    | (ExecutionScope.IsChecked == true ? ReadScope.Execution : ReadScope.None);
-        var grant = _grants.Issue(ClientName.Text, scope, (ExecutionAccount.SelectedItem as ExecutionChoice)?.Grant);
+                    | (BrokerQueryScope.IsChecked == true ? ReadScope.BrokerQueries : ReadScope.None);
+        var grant = _grants.Issue(ClientName.Text, scope);
         Refresh(grant.Id);
         Feedback.Text = "자격을 발급했습니다. 등록 명령을 복사해 PowerShell에서 실행하세요.";
     });
@@ -111,32 +102,6 @@ public partial class SettingsWindow : Window
             : "현재 실행 중인 앱에서 해당 스냅숏을 찾을 수 없습니다.";
     }
 
-    private async void Analyze_Click(object sender, RoutedEventArgs e)
-    {
-        if (!Guid.TryParse(SnapshotId.Text, out var id) || _snapshots.FindEvidence(id) is null)
-        {
-            AnalysisResult.Text = "완성봉이 있는 스냅숏 ID를 입력하세요.";
-            return;
-        }
-        var token = _closing.Token;
-        AnalyzeButton.IsEnabled = false;
-        AnalysisResult.Text = "Codex 응답을 기다리는 중입니다.";
-        try
-        {
-            var decision = await Task.Run(() => _analysis.AnalyzeAsync(id, token), token);
-            var result = decision.Response;
-            var conclusion = result.Conclusion == "observe" ? "관찰" : "보류";
-            var validUntilKorea = TimeZoneInfo.ConvertTime(result.ValidUntilUtc, MarketTime.Seoul);
-            AnalysisResult.Text = $"{conclusion} · 유효 {validUntilKorea:g} KST · 결정 ID {decision.DecisionId:D}\n" +
-                $"{result.Rationale}\n무효 조건  {result.Invalidation}\n누락 자료  {result.MissingInputs}\n다음 점검  {result.NextCheck}";
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (InvalidOperationException ex) { AnalysisResult.Text = ex.Message; }
-        catch (TimeoutException ex) { AnalysisResult.Text = ex.Message; }
-        catch (Exception ex) { AnalysisResult.Text = $"분석 실패 ({ex.GetType().Name})"; }
-        finally { if (!token.IsCancellationRequested) AnalyzeButton.IsEnabled = true; }
-    }
-
     private void Refresh(Guid? selected = null)
     {
         var settings = _grants.Current;
@@ -155,30 +120,7 @@ public partial class SettingsWindow : Window
         if (scope.HasFlag(ReadScope.Market)) labels.Add("시세");
         if (scope.HasFlag(ReadScope.BrokerQueries)) labels.Add("증권사 시장 조회");
         if (scope.HasFlag(ReadScope.Signals)) labels.Add("신호");
-        if (scope.HasFlag(ReadScope.Research)) labels.Add("연구 기록");
-        if (scope.HasFlag(ReadScope.Draft)) labels.Add("초안 제출");
-        if (scope.HasFlag(ReadScope.Backtest)) labels.Add("과거 재생");
-        if (scope.HasFlag(ReadScope.Paper)) labels.Add("그림자·모의 운용");
-        if (scope.HasFlag(ReadScope.Execution)) labels.Add("주문 대사 조회");
         return string.Join(", ", labels);
-    }
-
-    private async Task LoadExecutionAccountsAsync(ResearchStore store)
-    {
-        var token = _closing.Token;
-        try
-        {
-            var rows = await Task.Run(() => store.ReviewedOrders().Select(record => record.Proposal)
-                .DistinctBy(record => record.AccountKey)
-                .Select(record => new ExecutionChoice(new(record.AccountKey, record.AccountAlias),
-                    $"{record.AccountAlias} · {record.Target.Instrument.Market} · {record.AccountKey[..6]}")).ToArray(), token);
-            if (token.IsCancellationRequested) return;
-            ExecutionAccount.ItemsSource = rows;
-            ExecutionScope.IsEnabled = rows.Length > 0;
-            ExecutionAccount.SelectedIndex = rows.Length == 1 ? 0 : -1;
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception ex) { Feedback.Text = $"주문 조회 권한의 계좌 목록 실패 ({ex.GetType().Name})"; }
     }
 
     private void Clients_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateButtons();

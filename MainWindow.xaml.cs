@@ -178,7 +178,6 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        (DataContext as MainViewModel)?.CloseActiveResearch();
         base.OnClosed(e);
     }
 

@@ -8,12 +8,6 @@ using DumbTrader.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
-if (args.FirstOrDefault() == "--xing-demo-smoke")
-{
-    Environment.ExitCode = await XingDemoSmoke.RunAsync(args[1..]);
-    return;
-}
-
 if (args is ["--xing-queries"] or ["--xing-resource-load"])
 {
     try { await XingQueryChecks.RunAsync(args is ["--xing-resource-load"]); }
@@ -21,22 +15,10 @@ if (args is ["--xing-queries"] or ["--xing-resource-load"])
     return;
 }
 
-if (args is ["--stock-chart", _] or ["--strategy-worker"] or ["--performance-ui", _])
+if (args is ["--stock-chart", var historyPath])
 {
-    try
-    {
-        if (args is ["--performance-ui", var output])
-            await PerformanceWindowChecks.RenderAsync(Path.GetFullPath(output));
-        else if (args is ["--stock-chart", var historyPath])
-            await StockDashboardChartChecks.RunAsync(Path.GetFullPath(historyPath));
-        else
-            await StrategyResearchChecks.VerifyWorkerAsync();
-    }
-    catch (Exception error)
-    {
-        Console.Error.WriteLine(error);
-        Environment.ExitCode = 1;
-    }
+    try { await StockDashboardChartChecks.RunAsync(Path.GetFullPath(historyPath)); }
+    catch (Exception error) { Console.Error.WriteLine(error); Environment.ExitCode = 1; }
     return;
 }
 
@@ -46,40 +28,10 @@ if (args is ["--stdio", var clientId, var grantsPath, var pipeName])
     return;
 }
 
-if (args.FirstOrDefault() == "exec")
+if (args.FirstOrDefault() == "exec" && args.Contains("supervisor-fixture"))
 {
     Console.InputEncoding = System.Text.Encoding.UTF8;
-    var prompt = await Console.In.ReadToEndAsync();
-    var mode = args[Array.IndexOf(args, "--model") + 1];
-    var answerPath = args[Array.IndexOf(args, "--output-last-message") + 1];
-    if (mode == "broker-research-fixture")
-    {
-        await File.WriteAllTextAsync(answerPath, JsonSerializer.Serialize(XingQueryChecks.ModelResponse(prompt)));
-        return;
-    }
-    if (mode == "lab-fixture")
-    {
-        object result = prompt.StartsWith("동결된 시장 판단", StringComparison.Ordinal)
-            ? new ResearchDraftPlan(new("조건 충족", "반대 조건", 0, "1주", "조건 무효"),
-                StrategyResearchChecks.StrategyFixtureSource, "가상 초안")
-            : new StrategyCodeFindings([]);
-        await File.WriteAllTextAsync(answerPath, JsonSerializer.Serialize(result));
-        return;
-    }
-    var input = prompt[(prompt.LastIndexOf("\n\n", StringComparison.Ordinal) + 2)..];
-    using var json = JsonDocument.Parse(input);
-    var data = json.RootElement;
-    if (mode == "research-fixture")
-    {
-        var result = new ResearchAnalysisResult("Fixture briefing", "Known data only", [], []);
-        await File.WriteAllTextAsync(answerPath, JsonSerializer.Serialize(result));
-        return;
-    }
-    var evidenceId = mode == "wrong-evidence" ? Guid.NewGuid() : data.GetProperty("snapshotId").GetGuid();
-    var response = new SnapshotAnalysisResponse(data.GetProperty("instrumentId").GetString()!,
-        evidenceId.ToString(), "observe", "가격 변화를 관찰합니다.", "종가가 이전 저점 미만", "정규장 일정", "다음 완성봉",
-        data.GetProperty("expiresAtUtc").GetDateTimeOffset());
-    await File.WriteAllTextAsync(answerPath, JsonSerializer.Serialize(response));
+    await SupervisorChecks.RespondAsync(args, await Console.In.ReadToEndAsync());
     return;
 }
 
@@ -134,26 +86,14 @@ var folder = Path.Combine(Path.GetTempPath(), "DumbTrader.Mcp.Tests." + Guid.New
 Directory.CreateDirectory(folder);
 try
 {
-    if (args is ["--execution-ledger"])
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-        await StrategyResearchChecks.VerifyExecutionLedgerAsync(folder, timeout.Token);
-        return;
-    }
     if (args is ["--performance-filters"])
     {
         PerformanceFilterChecks.Run(folder);
         return;
     }
     PerformanceFilterChecks.Run(folder);
-    using var researchTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
     await RunAsync(folder);
-    await ResearchChecks.RunAsync(folder, researchTimeout.Token);
-    await StrategyResearchChecks.VerifyLabAsync(folder, researchTimeout.Token);
-    await StrategyResearchChecks.VerifyAutomationAsync(folder, researchTimeout.Token);
-    await StrategyResearchChecks.VerifyReviewedStockOrdersAsync(folder, researchTimeout.Token);
-    using (var ledgerTimeout = new CancellationTokenSource(TimeSpan.FromMinutes(2)))
-        await StrategyResearchChecks.VerifyExecutionLedgerAsync(folder, ledgerTimeout.Token);
+    await SupervisorChecks.RunAsync(folder);
 }
 catch (Exception error)
 {
@@ -298,27 +238,6 @@ static async Task RunAsync(string folder)
         Check(page.GetProperty("snapshotId").GetGuid() == snapshotId &&
               page.GetProperty("bars")[0].GetProperty("close").GetDouble() == 103 &&
               page.GetProperty("nextCursor").ValueKind == JsonValueKind.Null, "paged snapshot survives a stored correction");
-
-        var repository = new StrategyCandidateRepository(Path.Combine(folder, "research"));
-        var options = new StrategyEvolutionOptions { CliPath = Path.Combine(AppContext.BaseDirectory, "MarketRead.Tests.exe"),
-            Model = "observation-fixture", TimeoutSeconds = 10 };
-        repository.SaveOptions(options);
-        var analysis = new SnapshotAnalysisService(snapshots, new CodexStrategyGenerator(repository), repository, clock);
-        var decision = await analysis.AnalyzeAsync(snapshotId, token);
-        Check(decision.SnapshotId == snapshotId && decision.Response.Conclusion == "observe" &&
-              repository.ReadArtifact(decision.DecisionId, "market-analysis-prompt.txt").Contains("\"close\":103") &&
-              repository.ReadArtifact(decision.DecisionId, "market-analysis-decision.json").Contains(decision.PromptHash),
-            "reverse Codex call uses the frozen snapshot and persists the decision");
-        repository.SaveOptions(options with { Model = "wrong-evidence" });
-        try
-        {
-            await analysis.AnalyzeAsync(snapshotId, token);
-            throw new Exception("Expected rejection for a different evidence ID.");
-        }
-        catch (InvalidOperationException exception)
-        {
-            Check(exception.Message.Contains("응답이 요청한 형식"), "analysis rejects a mismatched evidence ID");
-        }
 
         var signal = await Call(first, 8, "get_signals", new { instrumentId = "OFuture/CME/DEMOZ26@2026-12", mode = "paper" });
         Check(signal.GetProperty("signals").EnumerateArray().Single().GetProperty("strategyVersion").GetString() ==

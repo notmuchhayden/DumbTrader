@@ -38,7 +38,6 @@ internal sealed record StrategyRun(StrategyRunDefinition Definition, int Revisio
 internal sealed record OperationTrade(string Market, string Symbol, DateTimeOffset TradeAtUtc, DateTimeOffset ReceivedAtUtc,
     double Price, long Size, string EventKey, string? ExchangeDate = null, string? ExchangeTime = null,
     long CumulativeVolume = 0);
-internal sealed record OperationCandle(WorkerBar Bar, DateTimeOffset? ReceivedAtUtc);
 internal sealed record OperationAudit(Guid Id, string Key, string Kind, DateTimeOffset AtUtc, DateTimeOffset? BarAtUtc,
     string? Action, string Status, long Quantity = 0, double? Price = null, double? Cost = null, double? Realized = null,
     long? PositionAfter = null, Guid? OrderId = null, string? Detail = null, DateTimeOffset? ObservedAtUtc = null,
@@ -53,19 +52,4 @@ internal sealed record OperationAudit(Guid Id, string Key, string Kind, DateTime
     public WorkerTrace[]? Traces { get; init; }
     public Guid? OriginId { get; init; }
     public DateTimeOffset? DecisionCompletedUtc { get; init; }
-}
-
-internal sealed record PaperAccountFunds(string Alias, string Currency, double Capital, double Realized,
-    double Unrealized, double Locked, double Reserved)
-{
-    public double Available => Capital + Realized - Locked - Reserved;
-    public double Equity => Capital + Realized + Unrealized;
-}
-
-internal sealed record StrategyRunReport(StrategyRun Run, int Fills, OperationAudit[] Events, PaperAccountFunds? Account = null)
-{
-    internal bool ShadowQualified => Run.Definition.Mode == "shadow" &&
-        Run.Checkpoint.Bars >= 10 && Run.Checkpoint.Signals >= 2 && Run.Checkpoint.Differences == 0 &&
-        Run.Checkpoint.Gaps == 0 && Run.Checkpoint.Agreement == Run.Checkpoint.Bars &&
-        Run.Checkpoint.UpdatedAtUtc - Run.Definition.StartedAtUtc >= TimeSpan.FromHours(24);
 }

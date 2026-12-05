@@ -26,7 +26,7 @@ internal sealed partial class ResearchStore
         using (var wal = Command(db, null, "PRAGMA journal_mode = WAL")) wal.ExecuteScalar();
         using var tx = db.BeginTransaction(deferred: false);
         var version = Convert.ToInt32(Command(db, tx, "PRAGMA user_version").ExecuteScalar(), CultureInfo.InvariantCulture);
-        if (version > 13) throw new InvalidOperationException("지원하지 않는 AI 운용 DB 버전입니다.");
+        if (version > 13) throw new InvalidOperationException("지원하지 않는 성과 기록 DB 버전입니다.");
         if (version == 0)
         {
             using var schema = Command(db, tx, """
@@ -216,7 +216,6 @@ internal sealed partial class ResearchStore
         if (version < 11)
         {
             CreateExecutionLedgerSchema(db, tx);
-            CreatePairSchema(db, tx);
             InitializePortfolioSql(db, tx);
             CreateFilterSchema(db, tx);
             using var migrated = Command(db, tx, "PRAGMA user_version = 11");
@@ -278,110 +277,5 @@ internal sealed partial class ResearchStore
         command.CommandText = sql;
         foreach (var (name, value) in parameters) command.Parameters.AddWithValue(name, DbValue(value));
         return command;
-    }
-
-    internal ResearchObservation? FindEvidence(string id)
-    {
-        using var db = Open();
-        using var cmd = Command(db, null, "SELECT Body FROM Evidence WHERE EvidenceId=$id", ("$id", id));
-        return cmd.ExecuteScalar() is string json ? ResearchJson.Read<ResearchObservation>(json) : null;
-    }
-
-    internal IReadOnlyList<ResearchObservation> EvidenceAsOf(DateTimeOffset cutoff, DateTimeOffset since,
-        bool requireExactPublication, string? subject = null, int limit = 100)
-    {
-        using var db = Open();
-        using var cmd = Command(db, null, """
-            SELECT Body FROM (
-                SELECT Body, Received, ROW_NUMBER() OVER
-                    (PARTITION BY SourceId, ExternalId ORDER BY Received DESC, Revision DESC) AS Rank
-                FROM Evidence
-                WHERE Received >= $since AND Received <= $at
-                  AND (Published IS NULL OR Published <= $at)
-                  AND ($exact = 0 OR Published IS NOT NULL)
-                  AND ($subject IS NULL OR Subject = $subject OR Subject LIKE 'Macro/%')
-            ) WHERE Rank=1 ORDER BY Received DESC, Body LIMIT $limit
-            """, ("$since", Ticks(since)), ("$at", Ticks(cutoff)), ("$exact", requireExactPublication ? 1 : 0),
-            ("$subject", subject), ("$limit", Math.Clamp(limit, 1, 500)));
-        using var rows = cmd.ExecuteReader();
-        var result = new List<ResearchObservation>();
-        while (rows.Read()) result.Add(ResearchJson.Read<ResearchObservation>(rows.GetString(0)));
-        return result;
-    }
-
-    internal Guid? ClaimSource(string id, DateOnly day, DateTimeOffset now, TimeSpan lease, int requestBudget, int plannedCalls = 1)
-    {
-        using var db = Open();
-        using var tx = db.BeginTransaction(deferred: false);
-        using (var insert = Command(db, tx, """
-            INSERT OR IGNORE INTO SourceState VALUES($id, 'waiting', $day, 0, 0, NULL, 0, NULL)
-            """, ("$id", id), ("$day", DayKey(day)))) insert.ExecuteNonQuery();
-        var token = Guid.NewGuid();
-        using var claim = Command(db, tx, """
-            UPDATE SourceState SET State='running', Calls=CASE WHEN LocalDay=$day THEN Calls+$calls ELSE $calls END,
-                LocalDay=$day, NextAttempt=$until, Lease=$token
-            WHERE Id=$id AND NextAttempt<=$now AND (CASE WHEN LocalDay=$day THEN Calls ELSE 0 END)+$calls<=$budget
-            """, ("$id", id), ("$day", DayKey(day)), ("$now", Ticks(now)), ("$until", Ticks(now + lease)),
-            ("$token", Key(token)), ("$budget", requestBudget), ("$calls", plannedCalls));
-        var found = claim.ExecuteNonQuery() == 1;
-        tx.Commit();
-        return found ? token : null;
-    }
-
-    internal int FinishSource(string sourceId, Guid token, DateTimeOffset received, DateTimeOffset next,
-        string state, IReadOnlyList<ObservationInput> observations)
-    {
-        using var db = Open();
-        using var tx = db.BeginTransaction(deferred: false);
-        using var finish = Command(db, tx, """
-            UPDATE SourceState SET State=$state, Lease=NULL, NextAttempt=$next,
-                Failures=CASE WHEN $state='ok' THEN 0 ELSE Failures+1 END,
-                LastSuccess=CASE WHEN $state='ok' THEN $at ELSE LastSuccess END
-            WHERE Id=$id AND Lease=$token
-            """, ("$state", state), ("$next", Ticks(next)), ("$at", Ticks(received)), ("$id", sourceId), ("$token", Key(token)));
-        if (finish.ExecuteNonQuery() != 1) return 0;
-        var inserted = 0;
-        foreach (var input in observations)
-        {
-            var digest = RoslynScriptRunner.ComputeHash(ResearchJson.Write(input));
-            int revision;
-            using (var previous = Command(db, tx, """
-                   SELECT Revision, Digest FROM Evidence WHERE SourceId=$source AND ExternalId=$external
-                   ORDER BY Revision DESC LIMIT 1
-                   """, ("$source", sourceId), ("$external", input.ExternalId)))
-            using (var row = previous.ExecuteReader())
-            {
-                if (row.Read())
-                {
-                    if (row.GetString(1) == digest) continue;
-                    revision = row.GetInt32(0) + 1;
-                }
-                else revision = 1;
-            }
-
-            var evidence = new ResearchObservation(Key(Guid.NewGuid()), sourceId, input.ExternalId, input.Subject,
-                input.Period, input.PublicationDate, input.PublishedAtUtc, received, revision,
-                input.Value, input.Unit, input.Title, input.SourceUrl, input.Quality);
-            using var add = Command(db, tx, """
-                INSERT INTO Evidence VALUES($id,$source,$external,$subject,$received,$published,$revision,$digest,$body)
-                """, ("$id", evidence.EvidenceId), ("$source", sourceId), ("$external", input.ExternalId),
-                ("$subject", input.Subject), ("$received", Ticks(received)), ("$published", input.PublishedAtUtc?.UtcTicks),
-                ("$revision", revision), ("$digest", digest), ("$body", ResearchJson.Write(evidence)));
-            inserted += add.ExecuteNonQuery();
-        }
-        tx.Commit();
-        return inserted;
-    }
-
-    internal SourceHealth[] Sources()
-    {
-        using var db = Open();
-        using var cmd = Command(db, null, "SELECT Id,State,Calls,Failures,LastSuccess,NextAttempt FROM SourceState ORDER BY Id");
-        using var reader = cmd.ExecuteReader();
-        var rows = new List<SourceHealth>();
-        while (reader.Read())
-            rows.Add(new(reader.GetString(0), reader.GetString(1), reader.GetInt32(2), reader.GetInt32(3),
-                reader.IsDBNull(4) ? null : At(reader.GetInt64(4)), At(reader.GetInt64(5))));
-        return rows.ToArray();
     }
 }

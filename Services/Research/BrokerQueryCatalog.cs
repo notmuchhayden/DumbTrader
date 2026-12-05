@@ -244,7 +244,7 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
         };
         if (definition.Parameters.Contains("startDate"))
         {
-            var today = DailyResearchMemory.KoreaDay(clock.GetUtcNow());
+            var today = MarketTime.KoreaDay(clock.GetUtcNow());
             if (!DateOnly.TryParseExact(input.StartDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var start)
                 || !DateOnly.TryParseExact(input.EndDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var end)
                 || start > end || end > today || start < today.AddDays(-31))

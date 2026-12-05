@@ -7,8 +7,6 @@ using System.Text.Json;
 namespace DumbTrader.Services;
 
 internal sealed class MarketPipeBridge(ClientGrants grants, MarketReadService market, LoggingService logging,
-    ResearchReadService? research = null, StrategyResearchCommands? commands = null,
-    StrategyOperationCommands? operations = null, ExecutionReadService? execution = null,
     BrokerQueryMcpService? brokerQueries = null) : IDisposable
 {
     private readonly object _gate = new();
@@ -116,10 +114,6 @@ internal sealed class MarketPipeBridge(ClientGrants grants, MarketReadService ma
         object data;
         bool Available(MarketTool item) => item.Scope switch
         {
-            ReadScope.Research => research is not null,
-            ReadScope.Draft or ReadScope.Backtest => commands is not null,
-            ReadScope.Paper => operations is not null,
-            ReadScope.Execution => execution is not null && grant.Execution is not null,
             ReadScope.BrokerQueries => brokerQueries is not null,
             _ => true
         };
@@ -127,14 +121,6 @@ internal sealed class MarketPipeBridge(ClientGrants grants, MarketReadService ma
             data = MarketTools.All.Where(item => MarketTools.Allows(grant.Scope, item) && Available(item)).ToArray();
         else if (tool is null || !MarketTools.Allows(grant.Scope, tool) || !Available(tool))
             return BridgeProtocol.Failure(request.TraceId, "FORBIDDEN", "The tool is outside this client's grant.");
-        else if (tool.Scope == ReadScope.Research)
-            data = research!.Read(tool, request.Arguments);
-        else if (tool.Scope is ReadScope.Draft or ReadScope.Backtest)
-            data = await commands!.ExecuteAsync(grant.Id, tool, request.Arguments, token).ConfigureAwait(false);
-        else if (tool.Scope == ReadScope.Paper)
-            data = operations!.Execute(grant.Id, tool, request.Arguments);
-        else if (tool.Scope == ReadScope.Execution)
-            data = execution!.Read(grant.Execution!, tool, request.Arguments);
         else if (tool.Scope == ReadScope.BrokerQueries)
             data = brokerQueries!.Execute(grant.Id, tool, request.Arguments,
                 () => grants.Authenticate(request.ClientId, request.Credential)?.Scope.HasFlag(ReadScope.BrokerQueries) == true);

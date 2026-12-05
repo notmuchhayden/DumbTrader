@@ -66,8 +66,8 @@ internal static class XingQueryChecks
             await BalanceAccountScopeAsync(dispatcher, executor, session, sender, token);
             await SummaryBalancesAsync(dispatcher, executor, session, sender, token);
             await StockMappingAsync(dispatcher, executor, sender, token);
-            await AnalysisAsync(dispatcher, executor, sender, token);
-            Console.WriteLine("Xing TR checks passed (inventory, coalescing and cache, rate limits, MCP grants and continuation, reconnect, account scope, stock storage, analysis evidence).");
+            await SupervisorChecks.CheckAnalystAsync(executor, token);
+            Console.WriteLine("Xing TR checks passed (inventory, coalescing and cache, rate limits, MCP grants, reconnect, account scope, stock storage, supervisor evidence).");
         }
         finally
         {
@@ -78,7 +78,8 @@ internal static class XingQueryChecks
     }
 
     private static readonly string[] Resources = ["t1101", "t8407", "t1302", "t8410", "t8430", "o3101", "o3103", "o3104",
-        "o3105", "o3106", "o3107", "o3108", "CSPAQ12300", "CFOBQ10500", "CIDBQ03000", "FOCCQ33600", "t1702", "t1901", "t1405"];
+        "o3105", "o3106", "o3107", "o3108", "CSPAQ12300", "CFOBQ10500", "CIDBQ03000", "FOCCQ33600", "t1702", "t1901", "t1405",
+        "t1452", "t8412", "t0425", "CIDBQ01500", "CIDBQ01800", "CSPAT00600", "CIDBT00100"];
 
     private static void VerifyResourceDirectory()
     {
@@ -324,7 +325,7 @@ internal static class XingQueryChecks
             throw new InvalidOperationException("revoked caller received cached data");
         }
         catch (XingQueryException error) when (error.Code == "not_entitled") { }
-        var now = DailyResearchMemory.KoreaDay(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd");
+        var now = MarketTime.KoreaDay(DateTimeOffset.UtcNow).ToString("yyyy-MM-dd");
         const string bars = "stock.daily_bars";
         var daily = catalog.RunAsync(bars, CatalogVersion(catalog, bars), input with { StartDate = now, EndDate = now },
             Reserve, token);
@@ -659,127 +660,6 @@ internal static class XingQueryChecks
     private static Dictionary<string, string> ZeroRow(string code, string block) =>
         XingTrResource.Load(code).Blocks.Single(item => item.Name == block).Fields
             .Select(field => field.Name).Distinct().ToDictionary(name => name, _ => "0");
-
-    private static async Task AnalysisAsync(Dispatcher dispatcher, XingQueryExecutor executor, FakeBroker sender, CancellationToken token)
-    {
-        var directory = Directory.CreateTempSubdirectory("dumbtrader-xing-test-");
-        try
-        {
-            var clock = TimeProvider.System;
-            var store = new ResearchStore(Path.Combine(directory.FullName, "research.db"));
-            var repo = new StrategyCandidateRepository(Path.Combine(directory.FullName, "codex"));
-            const string model = "broker-research-fixture";
-            repo.SaveOptions(new() { CliPath = Path.Combine(AppContext.BaseDirectory, "MarketRead.Tests.exe"), Model = model, TimeoutSeconds = 10 });
-            var options = new ResearchOptions(Analyze: true, DailyAnalysisCalls: 4, Model: model, BrokerQueries: true);
-            var now = clock.GetUtcNow();
-            var input = new ResearchAnalysisInput([new(Instrument, "base", "1d", "ready", null, null, null, null, null, null)], [], null, null, 1);
-            var request = new ResearchJobRequest("fixture/broker", "briefing", "Watchlist", now, now.AddMinutes(2), ResearchJson.Write(input));
-            var job = store.Enqueue(request, now)!;
-            var day = DailyResearchMemory.Start(DailyResearchMemory.KoreaDay(now));
-            var lease = store.LeaseNext(now, TimeSpan.FromMinutes(1), day, options.DailyAnalysisCalls)!;
-            var analysis = new ResearchAnalysis(store, repo, new CodexStrategyGenerator(repo), clock, new(executor, clock));
-            var running = analysis.RunAsync(lease, options, token);
-            var sending = sender.NextAsync(token);
-            await Task.WhenAny(running, sending);
-            Check(!running.IsCompleted, "model used search and detail before a broker call, state=" + store.Jobs().Single().State
-                + ", error=" + store.Jobs().Single().Error);
-            var send = await sending;
-            Check(send.Code == "t1901" && send.Input["shcode"] == "069500", "model chose the candidate's ETF query");
-            await dispatcher.InvokeAsync(() => send.Query.Respond("t1901OutBlock",
-                new() { ["shcode"] = "069500", ["price"] = "32000", ["nav"] = "31912.5" })).Task;
-            await running.WaitAsync(token);
-            var decision = store.DecisionForJob(job.Id) ?? throw new InvalidOperationException("No brokerage evidence decision: " + store.Jobs().Single().Error);
-            var id = ResearchJson.Read<ResearchAnalysisResult>(decision.Body).Judgments.Single().EvidenceIds.Single();
-            Check(store.FindBrokerQueryEvidence(id)?.Result.Rows.Single()["nav"]?.ToString() == "31912.5", "stored evidence equals model's broker result");
-            var tool = MarketTools.All.Single(item => item.Name == "get_evidence");
-            var read = new ResearchReadService(store).Read(tool, JsonSerializer.SerializeToElement(new { evidenceId = id }));
-            Check(ResearchJson.Write(read).Contains("t1901", StringComparison.Ordinal), "original broker evidence can be read by its ID");
-            var memory = new DailyResearchMemory(store, Path.Combine(directory.FullName, "memory")).Synchronize(clock.GetUtcNow());
-            Check(memory.Body.Contains(id, StringComparison.Ordinal), "daily handoff retains cited broker evidence IDs");
-            var next = clock.GetUtcNow();
-            store.Enqueue(request with { Cause = "fixture/other" }, next);
-            Check(store.LeaseNext(next, TimeSpan.FromMinutes(1), day, options.DailyAnalysisCalls) is null, "all four model rounds use daily budget");
-            var sufficient = store.Enqueue(request with { Cause = "fixture/sufficient", Subject = "fixture-sufficient-evidence", Priority = 30 }, next)!;
-            var sufficientLease = store.LeaseNext(next, TimeSpan.FromMinutes(1), day, 8)!;
-            Check(sufficientLease.Job.Id == sufficient.Id, "sufficient-evidence fixture leased");
-            await analysis.RunAsync(sufficientLease, options with { DailyAnalysisCalls = 8 }, token);
-            Check(store.DecisionForJob(sufficient.Id) is not null && !sender.TryTake(), "sufficient initial evidence skips broker sends");
-            Check(store.AnalysisProgress(job.Id) == (1, 1, 4, 1), "job details report candidates, ready data, model rounds and broker sends");
-
-            var retryAt = clock.GetUtcNow();
-            var retryClock = new FixtureClock(retryAt);
-            var retryOptions = options with { DailyAnalysisCalls = 12 };
-            var stale = input with { Instruments = [input.Instruments[0] with { Quality = "stale" }] };
-            var retryRequest = request with { Cause = "fixture/reply-retry", Subject = "fixture-reply-retry", Priority = 40,
-                ExpiresAtUtc = retryAt.AddMinutes(2), InputJson = ResearchJson.Write(stale) };
-            var retry = store.Enqueue(retryRequest, retryAt)!;
-            var retryAnalysis = new ResearchAnalysis(store, repo, new CodexStrategyGenerator(repo), retryClock, new(executor, retryClock));
-            var rejected = store.LeaseNext(retryAt, TimeSpan.FromMinutes(1), day, retryOptions.DailyAnalysisCalls)!;
-            Check(rejected.Job.Id == retry.Id, "response retry fixture leased");
-            await retryAnalysis.RunAsync(rejected, retryOptions, token);
-            var waiting = store.FindJob(retry.Id)!;
-            Check(waiting.State == "queued" && waiting.Error?.Contains("시세 자료가 준비되지 않았습니다", StringComparison.Ordinal) == true
-                && store.DecisionForJob(retry.Id) is null, "invalid action produces a precise reason without committing a decision");
-            retryClock.Now = retryAt.AddSeconds(21);
-            var corrected = store.LeaseNext(retryClock.Now, TimeSpan.FromMinutes(1), day, retryOptions.DailyAnalysisCalls)!;
-            Check(corrected.Job.Id == retry.Id && corrected.Job.Attempts == 2, "corrective attempt retains the same job identity");
-            await retryAnalysis.RunAsync(corrected, retryOptions, token);
-            var correction = store.DecisionForJob(retry.Id);
-            Check(correction is not null && ResearchJson.Read<ResearchAnalysisResult>(correction.Body).Judgments.Single().Action == "defer"
-                && store.AnalysisProgress(retry.Id) == (1, 0, 2, 0) && !sender.TryTake(),
-                "retry feedback yields a valid deferral and retains the model budget");
-
-            var manual = store.Enqueue(retryRequest with { Cause = "fixture/manual-retry", Subject = "fixture-manual-retry" }, retryClock.Now)!;
-            var manualLease = store.LeaseNext(retryClock.Now, TimeSpan.FromMinutes(1), day, retryOptions.DailyAnalysisCalls)!;
-            Check(manualLease.Job.Id == manual.Id && store.StartAttempt(manualLease, retryClock.Now, model, null, "fixture", "hash"),
-                "manual retry fixture recorded a first attempt");
-            store.Fail(manualLease, retryClock.Now, retryClock.Now, false, "실패");
-            Check(!store.RetryAnalysis(manual.Id, retryClock.Now, 8, true)
-                && !store.RetryAnalysis(manual.Id, retryRequest.ExpiresAtUtc, 12, true)
-                && store.RetryAnalysis(manual.Id, retryClock.Now, 12, true)
-                && !store.RetryAnalysis(manual.Id, retryClock.Now, 12, true),
-                "manual retry honors daily limits and expiry and enqueues only once");
-        }
-        finally
-        {
-            SqliteConnection.ClearAllPools();
-            directory.Delete(recursive: true);
-        }
-    }
-
-    internal static object ModelResponse(string prompt)
-    {
-        if (prompt.Contains("fixture-reply-retry", StringComparison.Ordinal))
-        {
-            var action = prompt.Contains("시세 자료가 준비되지 않았습니다", StringComparison.Ordinal) ? "defer" : "select";
-            var result = new ResearchAnalysisResult("Retry fixture", "Data readiness check", [new(Instrument, action, [], [],
-                "시세의 최신성을 확인했습니다.", "최신 시세 수신", ["최신 시세"], DateTimeOffset.UtcNow.AddMinutes(1), "다음 시세")], []);
-            return new ResearchAnalysis.BrokerStep("finish", null, null, null, null, null, null, null, null, result);
-        }
-        if (prompt.Contains("fixture-sufficient-evidence", StringComparison.Ordinal))
-        {
-            var result = new ResearchAnalysisResult("Sufficient fixture", "No additional query needed", [new(Instrument, "defer", [], [],
-                "기본 자료로 확인을 마쳤습니다.", "시세 정정", [], DateTimeOffset.UtcNow.AddMinutes(1), "다음 시세")], []);
-            return new ResearchAnalysis.BrokerStep("finish", null, null, null, null, null, null, null, null, result);
-        }
-        if (prompt.Contains("\"action\":\"run_broker_query\"", StringComparison.Ordinal))
-        {
-            var id = Regex.Matches(prompt, "\"evidenceId\":\"([0-9a-f]{32})\"")[^1].Groups[1].Value;
-            var result = new ResearchAnalysisResult("ETF fixture", "Price and NAV observed", [new(Instrument, "defer", [id], [],
-                "현재가와 NAV를 확인했습니다.", "시세 정정", [], DateTimeOffset.UtcNow.AddMinutes(1), "다음 장중 시세")], []);
-            return prompt.EndsWith("보류에 반영하라.", StringComparison.Ordinal) ? result
-                : new ResearchAnalysis.BrokerStep("finish", null, null, null, null, null, null, null, null, result);
-        }
-        if (prompt.Contains("\"action\":\"describe_broker_query\"", StringComparison.Ordinal))
-        {
-            var version = Regex.Match(prompt, "\"catalogVersion\":\"([A-F0-9]+)\"").Groups[1].Value;
-            return new ResearchAnalysis.BrokerStep("run_broker_query", null, "stock.etf_nav", version, Instrument, null, null, null,
-                "ETF 가격과 NAV 차이를 확인합니다.", null);
-        }
-        if (prompt.Contains("\"action\":\"search_broker_queries\"", StringComparison.Ordinal))
-            return new ResearchAnalysis.BrokerStep("describe_broker_query", null, "stock.etf_nav", null, null, null, null, null, null, null);
-        return new ResearchAnalysis.BrokerStep("search_broker_queries", "ETF NAV", null, null, null, null, null, null, null, null);
-    }
 
     private static void Check(bool condition, string name)
     {

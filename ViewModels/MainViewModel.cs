@@ -64,17 +64,11 @@ namespace DumbTrader.ViewModels
                 4 => new OFutureDashboardView { DataContext = _serviceProvider.GetRequiredService<OFutureDashboardViewModel>() },
                 5 => new OFutureWatchlistView { DataContext = _serviceProvider.GetRequiredService<OFutureWatchlistViewModel>() },
                 6 => new OFutureDetailView { DataContext = _serviceProvider.GetRequiredService<OFutureDetailViewModel>() },
-                7 => new ResearchView(_serviceProvider),
+                7 => new MarketSupervisorView(_serviceProvider),
                 8 => _performanceView ??= new PerformanceView(),
                 _ => null
             };
-            CloseActiveResearch();
             CurrentView = view;
-        }
-
-        internal void CloseActiveResearch()
-        {
-            (CurrentView as ResearchView)?.EndSession();
         }
 
         private void ExecuteExit(object? parameter)

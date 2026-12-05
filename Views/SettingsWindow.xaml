@@ -23,17 +23,7 @@
                         <CheckBox x:Name="StatusScope" Content="상태" IsChecked="True" Margin="0,0,14,0" />
                         <CheckBox x:Name="MarketScope" Content="시세" IsChecked="True" Margin="0,0,14,0" />
                         <CheckBox x:Name="SignalScope" Content="신호" Margin="0,0,14,0" />
-                        <CheckBox x:Name="ResearchScope" Content="연구 기록" />
                         <CheckBox x:Name="BrokerQueryScope" Content="증권사 시장 조회" Margin="14,0,0,0" />
-                        <CheckBox x:Name="DraftScope" Content="초안 제출" Margin="14,0,0,0" />
-                        <CheckBox x:Name="BacktestScope" Content="과거 재생 작업" Margin="14,0,0,0" />
-                        <CheckBox x:Name="PaperScope" Content="그림자·모의 운용" Margin="14,0,0,0" />
-                    </WrapPanel>
-                    <WrapPanel Margin="0,0,0,8">
-                        <CheckBox x:Name="ExecutionScope" Content="주문 대사 조회" VerticalAlignment="Center" Margin="0,0,7,0" />
-                        <ComboBox x:Name="ExecutionAccount" Width="190" DisplayMemberPath="Label"
-                                  IsEnabled="{Binding ElementName=ExecutionScope, Path=IsChecked}"
-                                  AutomationProperties.Name="주문 조회를 허용할 계좌" />
                     </WrapPanel>
                     <WrapPanel>
                         <Button Style="{StaticResource ActionButton}" Content="자격 발급" Click="Issue_Click" Margin="0,0,6,5"/>
@@ -55,10 +45,6 @@
                                  VerticalContentAlignment="Center" />
                     </DockPanel>
                     <TextBlock x:Name="SnapshotResult" TextWrapping="Wrap" Margin="0,6,0,0"/>
-                    <Button x:Name="AnalyzeButton" Style="{StaticResource ActionButton}" Content="Codex에 관찰 분석 요청"
-                            ToolTip="스냅숏의 최근 완성봉과 기록된 신호를 Codex에 보냅니다."
-                            HorizontalAlignment="Left" Margin="0,6,0,0" Click="Analyze_Click" />
-                    <TextBlock x:Name="AnalysisResult" TextWrapping="Wrap" Margin="0,6,0,0" />
                 </StackPanel>
             </Border>
             <TextBlock x:Name="Feedback" TextWrapping="Wrap" Margin="0,10,0,4"

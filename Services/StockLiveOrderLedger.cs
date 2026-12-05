@@ -46,49 +46,6 @@ public sealed class StockLiveOrderLedger(IDbContextFactory<DumbTraderDbContext> 
         finally { _gate.Release(); }
     }
 
-    internal async Task MarkNotSentAsync(Guid id)
-    {
-        await _gate.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            await using var db = await factory.CreateDbContextAsync().ConfigureAwait(false);
-            var order = await db.StockLiveOrders.FindAsync(id).ConfigureAwait(false);
-            if (order is not { State: StockLiveOrderState.Submitting }) return;
-            order.State = StockLiveOrderState.Rejected;
-            await db.SaveChangesAsync().ConfigureAwait(false);
-        }
-        finally { _gate.Release(); }
-    }
-
-    internal async Task ApplyReconciledOrderAsync(Guid id, LiveBrokerOrder observed)
-    {
-        await _gate.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            await using var db = await factory.CreateDbContextAsync().ConfigureAwait(false);
-            var order = await db.StockLiveOrders.FindAsync(id).ConfigureAwait(false);
-            if (order is null || order.Symbol != observed.Symbol || order.Quantity != observed.Quantity ||
-                order.OrderNumber is { } known && known != observed.Number || observed.Filled < order.FilledQuantity) return;
-            order.OrderNumber = observed.Number;
-            if (observed.AveragePrice is { } average) order.AverageFillPrice = average;
-            else if (observed.Filled != order.FilledQuantity) order.AverageFillPrice = 0;
-            order.FilledQuantity = observed.Filled;
-            order.CancelledQuantity = observed.State == "rejected" ? 0 : observed.Quantity - observed.Filled - observed.Remaining;
-            order.State = observed.State switch
-            {
-                "accepted" => StockLiveOrderState.Accepted,
-                "partially_filled" => StockLiveOrderState.PartiallyFilled,
-                "filled" => StockLiveOrderState.Filled,
-                "cancelled" => StockLiveOrderState.Cancelled,
-                "rejected" => StockLiveOrderState.Rejected,
-                _ => StockLiveOrderState.NeedsReview
-            };
-            await RebuildOrderAsync(db, order).ConfigureAwait(false);
-            await db.SaveChangesAsync().ConfigureAwait(false);
-        }
-        finally { _gate.Release(); }
-    }
-
     public async Task<bool> RecordBrokerEventAsync(StockBrokerOrderEvent update)
     {
         if (update.OrderNumber <= 0 || string.IsNullOrWhiteSpace(update.Account)

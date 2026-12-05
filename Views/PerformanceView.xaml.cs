@@ -5,7 +5,7 @@ namespace DumbTrader.Views;
 
 public partial class PerformanceView : UserControl
 {
-    private readonly UserControl?[] _panels = new UserControl?[4];
+    private readonly UserControl?[] _panels = new UserControl?[3];
     public PerformanceView()
     {
         InitializeComponent();
@@ -24,8 +24,7 @@ public partial class PerformanceView : UserControl
         Pane.Content = _panels[index] ??= index switch
         {
             0 => new PerformanceLedgerPanel(),
-            1 => new PerformancePairPanel(),
-            2 => new PerformanceFilterPanel(),
+            1 => new PerformanceFilterPanel(),
             _ => new PerformanceRiskPanel()
         };
     }

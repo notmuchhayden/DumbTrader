@@ -1,6 +1,4 @@
 using System.Windows.Controls;
-using System.Windows.Data;
-using DumbTrader.ViewModels;
 
 namespace DumbTrader.Views
 {
@@ -9,8 +7,6 @@ namespace DumbTrader.Views
         public StockDetailView()
         {
             InitializeComponent();
-            ResearchDetails.SetBinding(InstrumentResearchPanel.InstrumentProperty,
-                new Binding($"DataContext.{nameof(StockDetailViewModel.SelectedWatchlist)}.Stock") { Source = this });
         }
     }
 }

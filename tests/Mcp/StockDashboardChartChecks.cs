@@ -118,8 +118,10 @@ internal static class StockDashboardChartChecks
                 tabs.SelectedIndex = 0;
                 ArrangeView(futuresDetail);
                 AssertBinding(futuresDetail, "HistoryChart", futures.DisplayChart);
-                if (tabs.Items.Count != 1 || !Equals(((TabItem)tabs.Items[0]).Header, "과거 데이터"))
-                    throw new InvalidOperationException("Futures detail should expose only the history tab.");
+                Check(tabs.Items.OfType<TabItem>().Select(tab => tab.Header).SequenceEqual(
+                    new[] { "과거 데이터", "시뮬레이션 차트", "거래별 원장", "AI 판단" }), "Futures detail history, simulation, ledger, and AI tabs.");
+                Check(stockTabs.Items.OfType<TabItem>().Last().Content is SupervisorStatusPanel &&
+                    tabs.Items.OfType<TabItem>().Last().Content is SupervisorStatusPanel, "Both detail views use the new AI status panel.");
                 completed.SetResult();
             }
             catch (Exception error) { completed.SetException(error); }

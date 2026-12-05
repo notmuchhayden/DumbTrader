@@ -63,8 +63,14 @@ namespace DumbTrader
                 sp.GetRequiredService<TimeProvider>()));
             services.AddSingleton<MarketPipeBridge>();
             services.AddSingleton<MarketFeedObserver>();
-            services.AddSingleton<SnapshotAnalysisService>();
             services.AddMarketResearch();
+            var supervisorRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DumbTrader", "supervisor");
+            services.AddSingleton(_ => new SupervisorStore(Path.Combine(supervisorRoot, "supervisor.db")));
+            services.AddSingleton(_ => new SupervisorCatalog(Path.Combine(AppContext.BaseDirectory, "strategy", "supervisor")));
+            services.AddSingleton<ISupervisorNews, SupervisorNews>();
+            services.AddSingleton<ISupervisorBroker, XingSupervisorBroker>();
+            services.AddSingleton<ISupervisorAnalyst, CodexSupervisorAnalyst>();
+            services.AddSingleton<MarketSupervisor>();
 
             // 서비스 생성 ========================================
             // NOTE : 서비스는 생성 순서의 의존성이 있으므로, 아래 순서를 변경할 때는 의존성 관계를 반드시 확인해야 합니다.
@@ -114,11 +120,6 @@ namespace DumbTrader
             services.AddSingleton<Services.StrategyEvaluationService>();
             services.AddSingleton<Services.MarketSnapshotBuilder>();
             services.AddSingleton<Services.CodexStrategyGenerator>();
-            services.AddSingleton<Services.ICodexStrategyGenerator>(sp => sp.GetRequiredService<Services.CodexStrategyGenerator>());
-            services.AddSingleton<Services.StrategyEvolutionCoordinator>();
-            services.AddSingleton<Services.RiskGate>();
-            services.AddSingleton<Services.PaperTradingService>();
-            services.AddSingleton<Services.StrategyEvolutionRuntime>();
             services.AddSingleton<Services.OFutureRealDataService>();
             services.AddSingleton(sp => new Services.OFutureOrderService(
                 sp.GetRequiredService<Services.IXASessionService>(),
@@ -158,7 +159,6 @@ namespace DumbTrader
                 sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<Services.DumbTraderDbContext>>(),
                 sp.GetRequiredService<Services.StockRealDataService>(),
                 sp.GetRequiredService<Services.LoggingService>(),
-                sp.GetRequiredService<Services.StrategyEvolutionRuntime>(),
                 sp.GetRequiredService<Services.StockDataService>(),
                 sp.GetRequiredService<Services.StockMinuteBarStore>()
             ));
@@ -170,7 +170,6 @@ namespace DumbTrader
                 sp.GetRequiredService<Services.OFutureChartStoreService>(),
                 sp.GetRequiredService<Services.IXASessionService>(),
                 sp.GetRequiredService<Services.OFutureStrategyService>(),
-                sp.GetRequiredService<Services.StrategyEvolutionRuntime>(),
                 sp.GetRequiredService<OFutureLiveBarStore>()
             ));
             // 계정관리 ViewModel 등록
@@ -246,9 +245,7 @@ namespace DumbTrader
                 {
                     _marketFeed = _serviceProvider.GetRequiredService<MarketFeedObserver>();
                     _serviceProvider.GetRequiredService<OFutureLiveBarStore>();
-                    _serviceProvider.GetRequiredService<StrategyOperationRuntime>().Start();
-                    _serviceProvider.GetRequiredService<ResearchRuntime>().Start();
-                    _serviceProvider.GetRequiredService<Services.StrategyEvolutionRuntime>();
+                    _serviceProvider.GetRequiredService<MarketSupervisor>().Start();
                     // Ensure we don't create a second MainWindow if one already exists
                     var existing = Current?.Windows.OfType<MainWindow>().FirstOrDefault();
                     if (existing != null)

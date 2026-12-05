@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <PlatformTarget>x86</PlatformTarget>
-    <DefaultItemExcludes>$(DefaultItemExcludes);DumbTrader.McpHost\**;DumbTrader.StrategyWorker\**;DumbTrader.Charts\**;DumbTrader.Charts.Demo\**;DumbTrader.TrInventory\**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);**\obj\**;**\bin\**;DumbTrader.McpHost\**;DumbTrader.Charts\**;DumbTrader.Charts.Demo\**;DumbTrader.TrInventory\**</DefaultItemExcludes>
     <TrInventoryOutput>$(BaseIntermediateOutputPath)$(Configuration)\$(TargetFramework)\broker-tr-inventory.json</TrInventoryOutput>
   </PropertyGroup>
 
@@ -50,12 +50,6 @@
              CopyToPublishDirectory="PreserveNewest" />
     <ProjectReference Include="DumbTrader.McpHost\DumbTrader.McpHost.csproj" ReferenceOutputAssembly="false"
                       GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PlatformTarget;OutDir" />
-    <StrategyWorkerFile Include="DumbTrader.StrategyWorker.exe;DumbTrader.StrategyWorker.dll;DumbTrader.StrategyWorker.deps.json;DumbTrader.StrategyWorker.runtimeconfig.json;Microsoft.CodeAnalysis.dll;Microsoft.CodeAnalysis.CSharp.dll" />
-    <Content Include="@(StrategyWorkerFile->'DumbTrader.StrategyWorker\bin\$(Configuration)\net9.0-windows\%(Identity)')"
-             Link="StrategyWorker\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
-             CopyToPublishDirectory="PreserveNewest" />
-    <ProjectReference Include="DumbTrader.StrategyWorker\DumbTrader.StrategyWorker.csproj" ReferenceOutputAssembly="false"
-                      GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PlatformTarget;OutDir" />
   </ItemGroup>
 
   <ItemGroup>
@@ -89,6 +83,7 @@
     <Content Include="strategy\**\*.cs">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <Content Include="strategy\supervisor\catalog.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

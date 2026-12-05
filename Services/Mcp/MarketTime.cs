@@ -8,6 +8,15 @@ internal static class MarketTime
 
     public static string DateKey(DateTime value) => value.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
 
+    internal static DateOnly KoreaDay(DateTimeOffset utc) =>
+        DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(utc, Seoul).Date);
+
+    internal static DateTimeOffset KoreaStart(DateOnly day)
+    {
+        var local = day.ToDateTime(TimeOnly.MinValue);
+        return new DateTimeOffset(local, Seoul.GetUtcOffset(local));
+    }
+
     public static bool TryTime(string date, string time, out DateTime local) =>
         DateTime.TryParseExact(date + time, "yyyyMMddHHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out local);
 
