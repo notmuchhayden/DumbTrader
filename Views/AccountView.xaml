@@ -24,7 +24,7 @@
                     <DataGridTextColumn Header="계좌번호" Binding="{Binding AccountNumber}" Width="*"/>
                     <DataGridTextColumn Header="계좌명" Binding="{Binding AccountName}" Width="*"/>
                     <DataGridTextColumn Header="상세명" Binding="{Binding AccountDetailName}" Width="*"/>
-                    <DataGridTextColumn Header="별명" Binding="{Binding Nickname}" Width="*"/>
+                    <DataGridTextColumn Header="별명" Binding="{Binding AccountNickname}" Width="*"/>
                 </DataGrid.Columns>
             </DataGrid>
         </GroupBox>

@@ -23,6 +23,7 @@ namespace DumbTrader.Views
             {
                 UserPasswordBox.Password = viewModel.Password;
             }
+            Closed += (_, _) => UserPasswordBox.Clear();
         }
 
         private void PasswordBox_PasswordChanged(object sender, RoutedEventArgs e)

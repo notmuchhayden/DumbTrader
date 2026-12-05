@@ -184,6 +184,43 @@
         <Setter Property="Foreground" Value="{DynamicResource Brush.Red}" />
     </Style>
 
+    <!-- Contract and stock details -->
+    <Style x:Key="DetailSection" TargetType="GroupBox">
+        <Setter Property="Margin" Value="0,0,4,4"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="GroupBox">
+                    <Border Style="{StaticResource PanelSurface}" Background="{DynamicResource Brush.CardAlt}"
+                            CornerRadius="4" Padding="8,3">
+                        <StackPanel>
+                            <ContentPresenter ContentSource="Header" Margin="0,0,0,3"
+                                              TextElement.FontWeight="SemiBold"
+                                              TextElement.Foreground="{DynamicResource Brush.TextPrimary}"/>
+                            <ContentPresenter ContentSource="Content"/>
+                        </StackPanel>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="DetailLabel" TargetType="TextBlock" BasedOn="{StaticResource LabelText}">
+        <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style x:Key="DetailValue" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+        <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+    </Style>
+    <Style x:Key="ResultValue" TargetType="TextBlock" BasedOn="{StaticResource DetailValue}">
+        <Setter Property="TextAlignment" Value="Right"/>
+    </Style>
+    <Style x:Key="DetailButton" TargetType="Button" BasedOn="{StaticResource ActionButton}">
+        <Setter Property="MinHeight" Value="23"/>
+        <Setter Property="Padding" Value="7,2"/>
+    </Style>
+
     <!-- Sidebar navigation (ListBox) -->
     <Style x:Key="NavListBox" TargetType="ListBox">
         <Setter Property="Background" Value="Transparent" />

@@ -401,7 +401,7 @@ internal static class PerformanceWindowChecks
             {
                 new AccountView(), new StockDashboardView(), new StockWatchlistView(), new StockDetailView(),
                 new OFutureDashboardView(), new OFutureWatchlistView(), new OFutureDetailView(),
-                new SummaryView { DataContext = new SummaryFixture() }, new LogView(), new StrategyEvolutionView()
+                new SummaryView { DataContext = new SummaryFixture() }, new LogView()
             })
             {
                 testHost.Content = page;
@@ -418,8 +418,7 @@ internal static class PerformanceWindowChecks
         foreach (var owned in new Window[]
         {
             new LoginView(), new SettingsWindow(), new AboutWindow(), new SplashView(),
-            new FilterRegistrationWindow(store, services), new ExecutionFeeWindow(new ExecutionLedgerArchive(store), null),
-            new EvolutionReplayWindow(services.GetRequiredService<StrategyCandidateRepository>(), new("TEST", "KRW", 1, 1, 1, "Stock"))
+            new FilterRegistrationWindow(store, services), new ExecutionFeeWindow(new ExecutionLedgerArchive(store), null)
         })
         {
             owned.Left = owned.Top = -30000;
@@ -443,14 +442,16 @@ internal static class PerformanceWindowChecks
         var summaryMenu = (MenuItem)window.FindName("SummaryMenuItem");
         var log = (LogView)window.FindName("ActivityLog");
         var logMenu = (MenuItem)window.FindName("LogMenuItem");
-        var stock = (Border)summary.FindName("StockSummaryCard");
-        var future = (Border)summary.FindName("FutureSummaryCard");
+        var cards = (ItemsControl)summary.FindName("AccountCards");
         summary.DataContext = new SummaryFixture();
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        summary.UpdateLayout();
 
         bool SummaryOnRight() => summary.IsVisible && summary.TranslatePoint(new Point(), workspace).X >= workspace.ActualWidth - 1;
-        if (!SummaryOnRight() || future.TranslatePoint(new Point(), stock).Y < stock.ActualHeight)
-            throw new InvalidOperationException("Account summary did not show the stock and futures cards vertically on the right.");
+        var first = (FrameworkElement)cards.ItemContainerGenerator.ContainerFromIndex(0);
+        var last = (FrameworkElement)cards.ItemContainerGenerator.ContainerFromIndex(2);
+        if (!SummaryOnRight() || cards.Items.Count != 3 || last.TranslatePoint(new Point(), first).Y < first.ActualHeight)
+            throw new InvalidOperationException("Account summary did not show the session account cards vertically on the right.");
         if (window.FindName("LogToggleButton") is not null)
             throw new InvalidOperationException("The bottom activity log button is still present.");
         if (log.IsVisible || logMenu.IsChecked)
@@ -486,29 +487,20 @@ internal static class PerformanceWindowChecks
 
     private sealed class SummaryFixture
     {
-        public string AccountNumber => "모의 계좌";
-        public long Dps => 12_500_000;
-        public long BalanceValue => 17_280_000;
-        public decimal PnlRat => 3.72m;
-        public long InvstOrgAmt => 4_600_000;
-        public long InvstPlAmt => 180_000;
-        public string StockBalanceStatus => "";
-        public string StockReturnText => "기간 수익률 3.72% · 투자손익 180,000원";
-        public string FutureStatus => "";
-        public SummaryFutureFixture[] FutureRows { get; } = [new()];
-        public SummaryFutureFixture? SelectedFutureBalance { get; set; }
-
-        public SummaryFixture() => SelectedFutureBalance = FutureRows[0];
+        public string Status => "";
+        public SummaryRowFixture[] Rows { get; } =
+        [
+            new("국내주식 계좌", "종합매매", "0001", [new("KRW", [new("예수금", "12,500,000")])]),
+            new("국내선물 계좌", "선물옵션", "0002", [new("KRW", [new("증거금", "5,000,000")])]),
+            new("해외선물 계좌", "해외선물", "0003", [new("USD", [new("예수금", "8,650.50")])])
+        ];
     }
 
-    private sealed class SummaryFutureFixture
+    private sealed record SummaryRowFixture(string Title, string Type, string Number, AccountBalanceSection[] Sections)
     {
-        public string CurrencyCode => "USD";
-        public string Deposit => "8,650.50";
-        public string EvaluationAsset => "8,810.50";
-        public string EvaluationPnl => "+160.00";
-        public string LiquidationPnl => "+50.00";
-        public string OrderableAmount => "6,000.00";
+        public AccountInfo Account { get; } = new() { AccountNumber = Number, AccountDetailName = Type };
+        public bool IsStock => Type == "종합매매";
+        public string Status => "";
     }
 
     private static void SavePreview(Window window, string file)

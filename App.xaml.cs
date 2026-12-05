@@ -74,12 +74,9 @@ namespace DumbTrader
             services.AddSingleton<Services.LoggingService>();
             services.AddSingleton<Services.StockLiveOrderLedger>();
             // 계정 서비스 생성
-            services.AddSingleton(sp => new Services.AccountService(
-                sp.GetRequiredService<Services.DumbTraderDbContext>(),
-                sp.GetRequiredService<Services.LoggingService>(),
-                sp.GetRequiredService<Services.XingQueryExecutor>(),
-                sp.GetRequiredService<Services.IXASessionService>(),
-                sp.GetRequiredService<Services.StockLiveOrderLedger>()));
+            services.AddSingleton<Services.AccountService>();
+            services.AddSingleton<AccountQuerySession>();
+            services.AddSingleton<AccountBalanceService>();
             // 로그인 서비스 생성
             services.AddSingleton<Services.LoginService>();
             // Xing 접속 세션 서비스 생성
@@ -118,7 +115,6 @@ namespace DumbTrader
             services.AddSingleton<Services.MarketSnapshotBuilder>();
             services.AddSingleton<Services.CodexStrategyGenerator>();
             services.AddSingleton<Services.ICodexStrategyGenerator>(sp => sp.GetRequiredService<Services.CodexStrategyGenerator>());
-            services.AddSingleton<Services.StrategyAuthoringService>();
             services.AddSingleton<Services.StrategyEvolutionCoordinator>();
             services.AddSingleton<Services.RiskGate>();
             services.AddSingleton<Services.PaperTradingService>();
@@ -141,7 +137,7 @@ namespace DumbTrader
             // 로그인 ViewModel 등록
             services.AddTransient(sp => new ViewModels.LoginViewModel(
                 sp.GetRequiredService<Services.IXASessionService>(),
-                sp.GetRequiredService<Services.LoginService>()));
+                sp.GetRequiredService<Services.LoginService>(), sp.GetRequiredService<AccountQuerySession>()));
 
             // 메인 ViewModel 등록
             services.AddTransient<ViewModels.MainViewModel>();
@@ -150,7 +146,7 @@ namespace DumbTrader
             // 요약 ViewModel 등록
             services.AddSingleton(sp => new ViewModels.SummaryViewModel(
                 sp.GetRequiredService<Services.AccountService>(),
-                sp.GetRequiredService<Services.OFutureBalanceService>()));
+                sp.GetRequiredService<AccountBalanceService>(), sp.GetRequiredService<AccountQuerySession>()));
             // 로그 ViewModel 등록
             services.AddSingleton(sp => new ViewModels.LogViewModel(
                 sp.GetRequiredService<Services.LoggingService>()
@@ -178,10 +174,7 @@ namespace DumbTrader
                 sp.GetRequiredService<OFutureLiveBarStore>()
             ));
             // 계정관리 ViewModel 등록
-            services.AddTransient(sp => new ViewModels.AccountViewModel(
-                sp.GetRequiredService<Services.IXASessionService>(),
-                sp.GetRequiredService<Services.AccountService>(),
-                sp.GetRequiredService<Services.LoggingService>()));
+            services.AddTransient<ViewModels.AccountViewModel>();
             // 관심종목관리 ViewModel 등록
             services.AddTransient(sp => new ViewModels.StockWatchlistViewModel(
                 sp.GetRequiredService<Services.StockDataService>(),
@@ -238,7 +231,6 @@ namespace DumbTrader
 
             // Resolve and show login
             var loginView = new LoginView();
-            loginView.DataContext = _serviceProvider.GetRequiredService<ViewModels.LoginViewModel>();
 
             var result = loginView.ShowDialog();
             if (result == true)

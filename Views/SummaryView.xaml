@@ -1,198 +1,80 @@
 <UserControl x:Class="DumbTrader.Views.SummaryView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-             mc:Ignorable="d">
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <UserControl.Resources>
-        <BooleanToVisibilityConverter x:Key="ShowIfTrue" />
+        <BooleanToVisibilityConverter x:Key="ShowIfTrue"/>
         <Style x:Key="SummaryStatus" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="{DynamicResource Brush.TextSecondary}" />
-            <Setter Property="TextWrapping" Value="Wrap" />
-            <Setter Property="Margin" Value="0,8,0,0" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextSecondary}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,4,0,0"/>
             <Style.Triggers>
-                <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed" /></Trigger>
+                <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
             </Style.Triggers>
         </Style>
-        <Style x:Key="MetricLabel" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="{DynamicResource Brush.TextSecondary}" />
-            <Setter Property="Margin" Value="0,3,8,3" />
-        </Style>
-        <Style x:Key="MetricValue" TargetType="TextBlock">
-            <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="TextAlignment" Value="Right" />
-            <Setter Property="TextWrapping" Value="Wrap" />
-            <Setter Property="Margin" Value="0,3" />
-        </Style>
     </UserControl.Resources>
-
-    <ScrollViewer Background="{DynamicResource Brush.Background}" VerticalScrollBarVisibility="Auto"
-                  HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="8">
-            <Border x:Name="StockSummaryCard" Style="{StaticResource PanelSurface}" Margin="0,0,0,8">
-                <StackPanel>
-                    <TextBlock Text="국내주식" Style="{StaticResource ValueText}" />
-                    <TextBlock Style="{StaticResource SummaryStatus}" Margin="0,4,0,0">
-                        <TextBlock.Text>
-                            <MultiBinding StringFormat="{}{0} {1} {2}">
-                                <Binding Path="AccountNumber" />
-                                <Binding Path="AccountName" />
-                                <Binding Path="AccountDetailName" />
-                            </MultiBinding>
-                        </TextBlock.Text>
-                    </TextBlock>
-                    <ToggleButton x:Name="StockReturnToggle" Content="잔고·수익률 조회" Margin="0,8,0,0" MinHeight="27" />
-                    <Grid Margin="0,6,0,0">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-                        <TextBlock Grid.Row="0" Style="{StaticResource MetricLabel}" Text="예수금" />
-                        <TextBlock Grid.Row="0" Grid.Column="1" Style="{StaticResource MetricValue}"
-                                   Text="{Binding Dps, TargetNullValue=—, StringFormat=N0}" />
-                        <TextBlock Grid.Row="1" Style="{StaticResource MetricLabel}" Text="잔고 평가액" />
-                        <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource MetricValue}"
-                                   Text="{Binding BalanceValue, TargetNullValue=—, StringFormat=N0}" />
-                        <TextBlock Grid.Row="2" Style="{StaticResource MetricLabel}" Text="잔고 손익률" />
-                        <TextBlock Grid.Row="2" Grid.Column="1" Style="{StaticResource MetricValue}"
-                                   Text="{Binding PnlRat, TargetNullValue=—, StringFormat={}{0:N2}%}" />
-                        <TextBlock Grid.Row="3" Style="{StaticResource MetricLabel}" Text="투자원금" />
-                        <TextBlock Grid.Row="3" Grid.Column="1" Style="{StaticResource MetricValue}"
-                                   Text="{Binding InvstOrgAmt, TargetNullValue=—, StringFormat=N0}" />
-                        <TextBlock Grid.Row="4" Style="{StaticResource MetricLabel}" Text="투자손익" />
-                        <TextBlock Grid.Row="4" Grid.Column="1" Style="{StaticResource MetricValue}"
-                                   Text="{Binding InvstPlAmt, TargetNullValue=—, StringFormat=N0}" />
-                    </Grid>
-                    <TextBlock Text="{Binding StockBalanceStatus}" Style="{StaticResource SummaryStatus}" />
-                    <TextBlock Text="{Binding StockReturnText}" Style="{StaticResource SummaryStatus}" />
-
-                    <Popup Placement="Left" PlacementTarget="{Binding ElementName=StockReturnToggle}"
-                           IsOpen="{Binding IsChecked, ElementName=StockReturnToggle}"
-                           AllowsTransparency="True" PreviewKeyDown="StockReturnPopup_PreviewKeyDown">
-                        <Border Style="{StaticResource PanelSurface}">
-                            <StackPanel Orientation="Horizontal">
-                                <StackPanel Margin="0,0,8,0">
-                                    <Label Content="시작일" Target="{Binding ElementName=StockReturnStart}" Padding="0" />
-                                    <DatePicker x:Name="StockReturnStart" SelectedDate="{Binding ReturnStart, Mode=OneTime}" />
-                                </StackPanel>
-                                <StackPanel Margin="0,0,8,0">
-                                    <Label Content="종료일" Target="{Binding ElementName=StockReturnEnd}" Padding="0" />
-                                    <DatePicker x:Name="StockReturnEnd" SelectedDate="{Binding ReturnEnd, Mode=OneTime}" />
-                                </StackPanel>
-                                <StackPanel Margin="0,0,8,0">
-                                    <Label Content="계좌 비밀번호" Target="{Binding ElementName=StockReturnPassword}" Padding="0" />
-                                    <PasswordBox x:Name="StockReturnPassword" Width="100" MaxLength="8" />
-                                </StackPanel>
-                                <Button Content="적용" Style="{StaticResource PrimaryButton}" Click="ConfigureStockReturn_Click"
-                                        VerticalAlignment="Bottom" Padding="10,2" />
-                            </StackPanel>
-                        </Border>
-                    </Popup>
-                </StackPanel>
-            </Border>
-
-            <Border x:Name="FutureSummaryCard" Style="{StaticResource PanelSurface}">
-                <StackPanel>
-                    <TextBlock Text="해외선물" Style="{StaticResource ValueText}" />
-                    <DockPanel Margin="0,8,0,0">
-                        <ComboBox x:Name="FutureCurrency" DockPanel.Dock="Right" MinWidth="65" Margin="6,0,0,0"
-                                  ItemsSource="{Binding FutureRows}" DisplayMemberPath="CurrencyCode"
-                                  SelectedItem="{Binding SelectedFutureBalance, Mode=TwoWay}"
-                                  Visibility="{Binding HasItems, RelativeSource={RelativeSource Self}, Converter={StaticResource ShowIfTrue}}"
-                                  AutomationProperties.Name="해외선물 잔고 통화" />
-                        <ToggleButton x:Name="FutureBalanceToggle" Content="잔고 조회" MinHeight="27" />
-                    </DockPanel>
-                    <TextBlock Text="{Binding FutureStatus}" Style="{StaticResource SummaryStatus}" />
-                    <ContentControl Content="{Binding SelectedFutureBalance}" HorizontalContentAlignment="Stretch">
-                        <ContentControl.Style>
-                            <Style TargetType="ContentControl">
-                                <Style.Triggers>
-                                    <Trigger Property="Content" Value="{x:Null}">
-                                        <Setter Property="Visibility" Value="Collapsed" />
-                                    </Trigger>
-                                </Style.Triggers>
-                            </Style>
-                        </ContentControl.Style>
-                        <ContentControl.ContentTemplate>
-                            <DataTemplate>
-                                <Grid Margin="0,6,0,0">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="Auto" />
-                                    </Grid.RowDefinitions>
-                                    <TextBlock Grid.Row="0" Style="{StaticResource MetricLabel}" Text="예수금" />
-                                    <TextBlock Grid.Row="0" Grid.Column="1" Style="{StaticResource MetricValue}"
-                                               Text="{Binding Deposit}" />
-                                    <TextBlock Grid.Row="1" Style="{StaticResource MetricLabel}" Text="평가자산" />
-                                    <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource MetricValue}"
-                                               Text="{Binding EvaluationAsset}" />
-                                    <TextBlock Grid.Row="2" Style="{StaticResource MetricLabel}" Text="평가손익" />
-                                    <TextBlock Grid.Row="2" Grid.Column="1" Style="{StaticResource MetricValue}"
-                                               Text="{Binding EvaluationPnl}" />
-                                    <TextBlock Grid.Row="3" Style="{StaticResource MetricLabel}" Text="청산손익" />
-                                    <TextBlock Grid.Row="3" Grid.Column="1" Style="{StaticResource MetricValue}"
-                                               Text="{Binding LiquidationPnl}" />
-                                    <TextBlock Grid.Row="4" Style="{StaticResource MetricLabel}" Text="주문가능" />
-                                    <TextBlock Grid.Row="4" Grid.Column="1" Style="{StaticResource MetricValue}"
-                                               Text="{Binding OrderableAmount}" />
-                                </Grid>
-                            </DataTemplate>
-                        </ContentControl.ContentTemplate>
-                    </ContentControl>
-
-                    <Popup Placement="Left" PlacementTarget="{Binding ElementName=FutureBalanceToggle}"
-                           IsOpen="{Binding IsChecked, ElementName=FutureBalanceToggle}"
-                           Opened="FutureBalancePopup_Opened" Closed="FutureBalancePopup_Closed"
-                           AllowsTransparency="True">
-                        <Border Style="{StaticResource PanelSurface}">
-                            <StackPanel>
-                                <StackPanel Orientation="Horizontal">
-                                    <StackPanel Margin="0,0,8,0">
-                                        <Label Content="해외선물 계좌" Target="{Binding ElementName=FutureAccount}" Padding="0" />
-                                        <ComboBox x:Name="FutureAccount" Width="205" ItemsSource="{Binding FutureAccounts}"
-                                                  SelectionChanged="FutureAccount_SelectionChanged">
-                                            <ComboBox.ItemTemplate>
-                                                <DataTemplate>
-                                                    <TextBlock TextTrimming="CharacterEllipsis">
-                                                        <Run Text="{Binding AccountNumber, Mode=OneWay}" />
-                                                        <Run Text="{Binding AccountNickname, Mode=OneWay}" />
-                                                    </TextBlock>
-                                                </DataTemplate>
-                                            </ComboBox.ItemTemplate>
-                                        </ComboBox>
-                                    </StackPanel>
-                                    <StackPanel Margin="0,0,8,0">
-                                        <Label Content="계좌 비밀번호" Target="{Binding ElementName=FuturePassword}" Padding="0" />
-                                        <PasswordBox x:Name="FuturePassword" Width="100" MaxLength="8" />
-                                    </StackPanel>
-                                    <Button Content="조회" Style="{StaticResource PrimaryButton}" Click="QueryFutureBalance_Click"
-                                            VerticalAlignment="Bottom" Padding="10,2" />
-                                </StackPanel>
-                                <TextBlock Text="계좌 관리에서 계좌 목록을 조회하세요." Margin="0,6,0,0">
-                                    <TextBlock.Style>
-                                        <Style TargetType="TextBlock">
-                                            <Setter Property="Visibility" Value="Collapsed" />
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding HasItems, ElementName=FutureAccount}" Value="False">
-                                                    <Setter Property="Visibility" Value="Visible" />
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </TextBlock.Style>
-                                </TextBlock>
-                            </StackPanel>
-                        </Border>
-                    </Popup>
-                </StackPanel>
-            </Border>
+    <Grid Background="{DynamicResource Brush.Background}" Margin="8">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <StackPanel Margin="0,0,0,8">
+            <Button Content="전체 계좌 새로 고침" Command="{Binding RefreshCommand}" MinHeight="28"/>
+            <TextBlock Text="{Binding Status}" Style="{StaticResource SummaryStatus}"/>
         </StackPanel>
-    </ScrollViewer>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <ItemsControl x:Name="AccountCards" ItemsSource="{Binding Rows}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Border Style="{StaticResource PanelSurface}" Margin="0,0,0,8">
+                            <StackPanel>
+                                <TextBlock Text="{Binding Title}" Style="{StaticResource ValueText}" TextWrapping="Wrap"/>
+                                <TextBlock Text="{Binding Account.AccountDetailName}" Style="{StaticResource SummaryStatus}" Margin="0,2,0,0"/>
+                                <TextBlock Text="{Binding Account.AccountNumber}" Style="{StaticResource SummaryStatus}" Margin="0,2,0,0"/>
+                                <TextBlock Text="{Binding Status}" Style="{StaticResource SummaryStatus}"/>
+
+                                <ItemsControl ItemsSource="{Binding Sections}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Margin="0,8,0,0">
+                                                <TextBlock Text="{Binding Currency}" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource Brush.TextSecondary}"/>
+                                                <ItemsControl ItemsSource="{Binding Items}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <Grid Margin="0,2">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Text="{Binding Label}" Margin="0,0,6,0"
+                                                                           Foreground="{DynamicResource Brush.TextSecondary}"/>
+                                                                <TextBlock Grid.Column="1" Text="{Binding Value}"
+                                                                           FontWeight="SemiBold" TextAlignment="Right" TextWrapping="Wrap"/>
+                                                            </Grid>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+
+                                <Expander Header="기간 수익률" Margin="0,8,0,0"
+                                          Visibility="{Binding IsStock, Converter={StaticResource ShowIfTrue}}">
+                                    <StackPanel Margin="0,4,0,0">
+                                        <Label Content="시작일" Padding="0" Target="{Binding ElementName=ReturnStart}"/>
+                                        <DatePicker x:Name="ReturnStart" SelectedDate="{Binding ReturnStart}"/>
+                                        <Label Content="종료일" Padding="0" Margin="0,4,0,0" Target="{Binding ElementName=ReturnEnd}"/>
+                                        <DatePicker x:Name="ReturnEnd" SelectedDate="{Binding ReturnEnd}"/>
+                                        <Button Content="조회" Command="{Binding QueryReturnCommand}" Margin="0,4,0,0"/>
+                                        <TextBlock Text="{Binding ReturnStatus}" Style="{StaticResource SummaryStatus}"/>
+                                    </StackPanel>
+                                </Expander>
+                            </StackPanel>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+    </Grid>
 </UserControl>

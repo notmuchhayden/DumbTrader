@@ -5,6 +5,8 @@ namespace DumbTrader.Services;
 
 internal sealed record ResearchStrategySpec(string Entry, string Exit, int WarmupBars, string PositionRule, string StopCondition);
 internal sealed record ResearchDraftPlan(ResearchStrategySpec Spec, string Code, string Summary);
+internal sealed record StrategyCodeFinding(string Severity, int Line, string Impact, string Suggestion);
+internal sealed record StrategyCodeFindings(StrategyCodeFinding[] Findings);
 internal sealed record ResearchStrategyDraft(Guid Id, Guid? DecisionId, Guid? ParentId, string InstrumentId,
     StrategyInstrument Instrument, string Interval, DateTimeOffset CreatedAtUtc, DateTimeOffset InformationCutoffUtc,
     ResearchStrategySpec Spec, string Summary, string SourceHash, string FileName, string? Model, string? Effort);

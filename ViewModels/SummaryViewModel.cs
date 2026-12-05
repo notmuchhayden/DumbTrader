@@ -1,204 +1,248 @@
+using System.Windows.Input;
 using DumbTrader.Core;
 using DumbTrader.Models;
 using DumbTrader.Services;
-using System;
 
-namespace DumbTrader.ViewModels
+namespace DumbTrader.ViewModels;
+
+public sealed class SummaryViewModel : ViewModelBase, IDisposable
 {
-    public class SummaryViewModel : ViewModelBase
+    private readonly AccountService _accounts;
+    private readonly AccountBalanceService _balances;
+    private readonly AccountQuerySession _login;
+    private CancellationTokenSource _sessionLifetime = new();
+    private Task? _refresh;
+    private IReadOnlyList<AccountSummaryRow> _rows = [];
+    private string _status = "";
+
+    public IReadOnlyList<AccountSummaryRow> Rows
     {
-        private readonly OFutureBalanceService _futureBalances;
-        private readonly AccountService _accountService;
-        private const string FutureAccountTypeCode = "1";
-        private string _stockReturnText = "기간 수익률 조회를 설정하세요.";
-        public string StockReturnText
+        get => _rows;
+        private set => SetProperty(ref _rows, value);
+    }
+
+    public string Status
+    {
+        get => _status;
+        private set => SetProperty(ref _status, value);
+    }
+
+    public ICommand RefreshCommand { get; }
+
+    internal SummaryViewModel(AccountService accounts, AccountBalanceService balances, AccountQuerySession login)
+    {
+        _accounts = accounts;
+        _balances = balances;
+        _login = login;
+        RefreshCommand = new AsyncRelayCommand(_ => RefreshAsync());
+        _login.Ended += OnSessionEnded;
+        _accounts.StockBalanceRefreshRequested += RefreshTradedAccount;
+        _accounts.CurrentAccountUpdated += RefreshAccount;
+        _accounts.AccountListRefreshed += OnAccountListRefreshed;
+    }
+
+    internal Task InitializeAsync() => _refresh ?? RefreshAsync();
+
+    private Task RefreshAsync() => _refresh is { IsCompleted: false } ? _refresh : _refresh = LoadAccountsAsync();
+
+    private async Task LoadAccountsAsync(IReadOnlyList<AccountInfo>? accounts = null)
+    {
+        var token = _sessionLifetime.Token;
+        if (_login.Password is null)
         {
-            get => _stockReturnText;
-            private set => SetProperty(ref _stockReturnText, value);
+            Status = "DumbTrader 로그인 후 계좌 정보가 표시됩니다.";
+            return;
         }
 
-        public DateTime ReturnEnd { get; } = DateTime.UtcNow.AddHours(9).Date;
-        public DateTime ReturnStart => ReturnEnd.AddDays(1 - ReturnEnd.Day);
-
-        public void ConfigureStockReturn(DateTime? start, DateTime? end, string password)
+        try
         {
-            if (start is null || end is null || end.Value.Date > DateTime.UtcNow.AddHours(9).Date
-                || !_accountService.ConfigureStockPeriodReturn(start.Value, end.Value, password))
+            accounts ??= _accounts.GetAccounts();
+            Rows = accounts.Select(account => Rows.FirstOrDefault(row => row.Matches(account))
+                ?? new AccountSummaryRow(account, _balances, token)).ToArray();
+            Status = Rows.Count == 0 ? "현재 세션에서 조회된 계좌가 없습니다." : "";
+            foreach (var row in Rows)
             {
-                StockReturnText = "접속 상태, 계좌, 조회 기간과 비밀번호를 확인하세요.";
-                return;
+                token.ThrowIfCancellationRequested();
+                await row.RefreshAsync();
             }
         }
-        private IReadOnlyList<OFutureBalanceRow> _futureRows = Array.Empty<OFutureBalanceRow>();
-        private OFutureBalanceRow? _selectedFutureBalance;
-        private string _futureStatus = "해외선물 계좌를 조회하세요.";
-        private bool _isFutureLoading;
-        private IReadOnlyList<AccountInfo> _futureAccounts = Array.Empty<AccountInfo>();
-
-        public IReadOnlyList<AccountInfo> FutureAccounts
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception)
         {
-            get => _futureAccounts;
-            private set => SetProperty(ref _futureAccounts, value);
+            if (!token.IsCancellationRequested) Status = "계좌 목록을 읽지 못했습니다.";
         }
+    }
 
-        public void LoadFutureAccounts() => FutureAccounts = _accountService.GetAccounts()
-            .Where(account => account.AccountDetailName.Trim().StartsWith("해외선물", StringComparison.Ordinal)
-                && !string.IsNullOrWhiteSpace(account.AccountNumber))
-            .OrderBy(account => account.AccountNumber, StringComparer.Ordinal)
-            .ToArray();
+    private async void RefreshAccount(object? sender, AccountInfo account)
+    {
+        var row = Rows.FirstOrDefault(item => XingAccountAccess.Matches(item.Account.AccountNumber, account.AccountNumber));
+        if (row is not null) await row.RefreshAsync();
+    }
 
-        public IReadOnlyList<OFutureBalanceRow> FutureRows
+    private async void RefreshTradedAccount(object? sender, AccountInfo account)
+    {
+        var row = Rows.FirstOrDefault(item => XingAccountAccess.Matches(item.Account.AccountNumber, account.AccountNumber));
+        if (row is null) return;
+        await row.RefreshAsync();
+        await row.RefreshConfiguredReturnAsync();
+    }
+
+    private async void OnAccountListRefreshed(object? sender, IReadOnlyList<AccountInfo> accounts)
+    {
+        if (_refresh is { IsCompleted: false } pending)
         {
-            get => _futureRows;
-            private set
+            await pending;
+            await RefreshAsync();
+        }
+        else await (_refresh = LoadAccountsAsync(accounts));
+    }
+
+    private void OnSessionEnded(object? sender, EventArgs args)
+    {
+        _sessionLifetime.Cancel();
+        _sessionLifetime.Dispose();
+        _sessionLifetime = new CancellationTokenSource();
+        _refresh = null;
+        Rows = [];
+        Status = "DumbTrader 세션 연결이 종료되었습니다.";
+    }
+
+    public void Dispose()
+    {
+        _login.Ended -= OnSessionEnded;
+        _accounts.StockBalanceRefreshRequested -= RefreshTradedAccount;
+        _accounts.CurrentAccountUpdated -= RefreshAccount;
+        _accounts.AccountListRefreshed -= OnAccountListRefreshed;
+        _sessionLifetime.Cancel();
+        _sessionLifetime.Dispose();
+    }
+}
+
+public sealed class AccountSummaryRow : ViewModelBase
+{
+    private readonly AccountBalanceService _balances;
+    private readonly CancellationToken _session;
+    private Task? _refresh;
+    private Task? _returnQuery;
+    private (DateTime Start, DateTime End)? _configuredPeriod;
+    private IReadOnlyList<AccountBalanceSection> _sections = [];
+    private string _status = "조회 대기 중";
+    private string _returnStatus = "";
+    private DateTime? _lastUpdate;
+    private DateTime? _returnEnd;
+    private DateTime? _returnStart;
+
+    public AccountInfo Account { get; }
+    public string Title => string.IsNullOrWhiteSpace(Account.AccountNickname) ? Account.AccountName : Account.AccountNickname;
+    public bool IsStock => AccountBalanceService.IsStock(Account);
+    public ICommand QueryReturnCommand { get; }
+
+    public IReadOnlyList<AccountBalanceSection> Sections
+    {
+        get => _sections;
+        private set => SetProperty(ref _sections, value);
+    }
+
+    public string Status
+    {
+        get => _status;
+        private set => SetProperty(ref _status, value);
+    }
+
+    public DateTime? ReturnStart
+    {
+        get => _returnStart;
+        set => SetProperty(ref _returnStart, value);
+    }
+
+    public DateTime? ReturnEnd
+    {
+        get => _returnEnd;
+        set => SetProperty(ref _returnEnd, value);
+    }
+
+    public string ReturnStatus
+    {
+        get => _returnStatus;
+        private set => SetProperty(ref _returnStatus, value);
+    }
+
+    internal AccountSummaryRow(AccountInfo account, AccountBalanceService balances, CancellationToken session)
+    {
+        Account = account;
+        _balances = balances;
+        _session = session;
+        var today = StockMinuteBarStore.MarketNow.Date;
+        _returnEnd = today;
+        _returnStart = today.AddDays(1 - today.Day);
+        QueryReturnCommand = new AsyncRelayCommand(_ => QueryReturnAsync());
+    }
+
+    internal bool Matches(AccountInfo account) => Account.AccountNumber == account.AccountNumber
+        && Account.AccountDetailName == account.AccountDetailName && Account.AccountName == account.AccountName
+        && Account.AccountNickname == account.AccountNickname;
+
+    internal Task RefreshAsync() => _refresh is { IsCompleted: false } ? _refresh : _refresh = RefreshBalanceAsync();
+
+    private async Task RefreshBalanceAsync()
+    {
+        if (_session.IsCancellationRequested) return;
+        Status = "잔고 조회 중";
+        try
+        {
+            var result = await _balances.QueryAsync(Account, _session);
+            _session.ThrowIfCancellationRequested();
+            if (result.Sections.Count > 0)
             {
-                if (SetProperty(ref _futureRows, value))
-                    SelectedFutureBalance = value.FirstOrDefault();
+                Sections = result.Sections;
+                _lastUpdate = StockMinuteBarStore.MarketNow;
+                Status = $"갱신 {_lastUpdate:HH:mm:ss}";
             }
+            else SetBalanceStatus(result.Status);
         }
-
-        public OFutureBalanceRow? SelectedFutureBalance
+        catch (OperationCanceledException) when (_session.IsCancellationRequested) { }
+        catch (Exception)
         {
-            get => _selectedFutureBalance;
-            set => SetProperty(ref _selectedFutureBalance, value);
+            if (!_session.IsCancellationRequested) SetBalanceStatus("잔고 응답을 읽지 못했습니다.");
         }
+    }
 
-        public string FutureStatus
+    private void SetBalanceStatus(string status) => Status = _lastUpdate is { } update
+        ? $"{status} · 마지막 갱신 {update:HH:mm:ss}" : status;
+
+    private async Task QueryReturnAsync()
+    {
+        if (!IsStock || _session.IsCancellationRequested) return;
+        if (ReturnStart is not { } start || ReturnEnd is not { } end || start.Date > end.Date || end.Date > StockMinuteBarStore.MarketNow.Date)
         {
-            get => _futureStatus;
-            private set => SetProperty(ref _futureStatus, value);
+            ReturnStatus = "조회 기간을 확인하세요.";
+            return;
         }
 
-        public async Task RefreshFutureBalanceAsync(AccountInfo? account, string password)
+        if (_returnQuery is { IsCompleted: false } pending) await pending;
+        _configuredPeriod = (start, end);
+        await RefreshConfiguredReturnAsync();
+    }
+
+    internal Task RefreshConfiguredReturnAsync()
+    {
+        if (_session.IsCancellationRequested || _configuredPeriod is not { } period) return Task.CompletedTask;
+        return _returnQuery is { IsCompleted: false } ? _returnQuery
+            : _returnQuery = LoadStockReturnAsync(period.Start, period.End);
+    }
+
+    private async Task LoadStockReturnAsync(DateTime start, DateTime end)
+    {
+        ReturnStatus = "기간 수익률 조회 중";
+        try
         {
-            if (_isFutureLoading) return;
-            if (account is null || !FutureAccounts.Contains(account) || string.IsNullOrWhiteSpace(password))
-            {
-                FutureStatus = "해외선물 계좌를 선택하고 비밀번호를 입력하세요.";
-                return;
-            }
-
-            _isFutureLoading = true;
-            FutureRows = Array.Empty<OFutureBalanceRow>();
-            FutureStatus = "해외선물 잔고 조회 중";
-            try
-            {
-                var result = await _futureBalances.QueryAsync(new(FutureAccountTypeCode, account.AccountNumber.Trim(), password));
-                if (result.Success) FutureRows = result.Rows;
-                FutureStatus = result.Success
-                    ? result.Rows.Count == 0 ? "조회된 해외선물 잔고가 없습니다." : string.Empty
-                    : $"해외선물 잔고 조회 실패 · {result.Message}";
-            }
-            finally { _isFutureLoading = false; }
+            var result = await _balances.QueryStockReturnAsync(Account, start, end, _session);
+            if (_session.IsCancellationRequested) return;
+            ReturnStatus = result is null ? "조회된 기간 수익률이 없습니다."
+                : $"{result.Start:yyyy-MM-dd} ~ {result.End:yyyy-MM-dd}\n수익률 {result.Rate:N2}% · 투자손익 {result.Profit:N0}원";
         }
-
-        // 계좌 번호
-        private string _accountNumber = "—";
-        public string AccountNumber
-        {
-            get => _accountNumber;
-            set => SetProperty(ref _accountNumber, value);
-        }
-
-        // 계좌 이름
-        private string _accountName = "";
-        public string AccountName
-        {
-            get => _accountName;
-            set => SetProperty(ref _accountName, value);
-        }
-
-        // 계좌 상세
-        private string _accountDetailName = "";
-        public string AccountDetailName
-        {
-            get => _accountDetailName;
-            set => SetProperty(ref _accountDetailName, value);
-        }
-
-        // 예수금
-        private long? _dps;
-        public long? Dps
-        {
-            get => _dps;
-            set => SetProperty(ref _dps, value);
-        }
-
-        // 손익율
-        private decimal? _pnlRat;
-        public decimal? PnlRat
-        {
-            get => _pnlRat;
-            set => SetProperty(ref _pnlRat, value);
-        }
-
-        private long? _balanceValue;
-        public long? BalanceValue
-        {
-            get => _balanceValue;
-            private set => SetProperty(ref _balanceValue, value);
-        }
-
-        private string _stockBalanceStatus = "";
-        public string StockBalanceStatus
-        {
-            get => _stockBalanceStatus;
-            private set => SetProperty(ref _stockBalanceStatus, value);
-        }
-
-        // 투자원금
-        private long? _invstOrgAmt;
-        public long? InvstOrgAmt
-        {
-            get => _invstOrgAmt;
-            set => SetProperty(ref _invstOrgAmt, value);
-        }
-
-        // 투자손익금액
-        private long? _invstPlAmt;
-        public long? InvstPlAmt
-        {
-            get => _invstPlAmt;
-            set => SetProperty(ref _invstPlAmt, value);
-        }
-
-        public SummaryViewModel(AccountService accountService, OFutureBalanceService futureBalances)
-        {
-            _accountService = accountService;
-            _futureBalances = futureBalances;
-            accountService.CurrentAccountUpdated += OnCurrentAccountUpdated;
-            accountService.StockSummaryUpdated += OnStockSummaryUpdated;
-            accountService.StockSummaryStatus += (_, status) => StockBalanceStatus = status;
-            accountService.StockPeriodReturnStatus += (_, status) => StockReturnText = status;
-            accountService.StockPeriodReturnUpdated += (_, result) => StockReturnText =
-                $"기간 수익률 {result.Rate:N2}% · 투자손익 {result.Profit:N0}원 · {result.Start:yyyy-MM-dd} ~ {result.End:yyyy-MM-dd}";
-            if (accountService.CurrentAccount is { } account) OnCurrentAccountUpdated(accountService, account);
-        }
-
-        // Account 정보 변경 시 AccountNumber 속성 업데이트
-        private void OnCurrentAccountUpdated(object? sender, AccountInfo e)
-        {
-            AccountNumber = e.AccountNumber;
-            AccountName = e.AccountName;
-            AccountDetailName = e.AccountDetailName;
-            Dps = null;
-            BalanceValue = null;
-            StockBalanceStatus = "";
-            PnlRat = null;
-            InvstOrgAmt = null;
-            InvstPlAmt = null;
-            StockReturnText = "기간 수익률 조회를 설정하세요.";
-        }
-
-        // 계좌 상세 정보 변경 시 관련 속성 업데이트
-        private void OnStockSummaryUpdated(object? sender, StockAccountSummary summary)
-        {
-            Dps = summary.Deposit;
-            BalanceValue = summary.BalanceValue;
-            PnlRat = summary.ProfitRate;
-            InvstOrgAmt = summary.Investment;
-            InvstPlAmt = summary.Profit;
-            StockBalanceStatus = $"잔고 갱신 {DateTime.Now:HH:mm:ss}";
-        }
+        catch (OperationCanceledException) when (_session.IsCancellationRequested) { }
+        catch (XingQueryException error) { ReturnStatus = AccountBalanceService.FailureStatus(error); }
+        catch (Exception) { ReturnStatus = "기간 수익률 응답을 읽지 못했습니다."; }
     }
 }

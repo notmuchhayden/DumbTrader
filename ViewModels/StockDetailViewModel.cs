@@ -88,11 +88,6 @@ namespace DumbTrader.ViewModels
             get => _mainStrategyFiles;
         }
 
-        internal void AddMainStrategyFile(string name)
-        {
-            if (!_mainStrategyFiles.Contains(name, StringComparer.OrdinalIgnoreCase)) _mainStrategyFiles.Add(name);
-        }
-
         // 선택된 주전략 파일 (바인딩)
         private string? _selectedMainStrategyFile;
         public string? SelectedMainStrategyFile

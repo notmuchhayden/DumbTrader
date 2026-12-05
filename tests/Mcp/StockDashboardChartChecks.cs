@@ -106,7 +106,7 @@ internal static class StockDashboardChartChecks
                 var futures = new
                 {
                     DailyChart = data, TenMinuteChart = periods["주봉"], OneMinuteChart = periods["1분봉"],
-                    DisplayChart = data, StrategyViewModel = new { SimulationChart = periods["월봉"] }
+                    DisplayChart = data
                 };
                 var futuresDashboard = new OFutureDashboardView { DataContext = futures };
                 ArrangeView(futuresDashboard);
@@ -118,9 +118,8 @@ internal static class StockDashboardChartChecks
                 tabs.SelectedIndex = 0;
                 ArrangeView(futuresDetail);
                 AssertBinding(futuresDetail, "HistoryChart", futures.DisplayChart);
-                tabs.SelectedIndex = 1;
-                futuresDetail.UpdateLayout();
-                AssertBinding(futuresDetail, "SimulationChart", futures.StrategyViewModel.SimulationChart);
+                if (tabs.Items.Count != 1 || !Equals(((TabItem)tabs.Items[0]).Header, "과거 데이터"))
+                    throw new InvalidOperationException("Futures detail should expose only the history tab.");
                 completed.SetResult();
             }
             catch (Exception error) { completed.SetException(error); }

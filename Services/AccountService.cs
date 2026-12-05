@@ -1,20 +1,17 @@
 // This file/class was renamed from AccountStoreService to AccountService
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.IO;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Windows.Threading;
 using DumbTrader.Models;
-using Microsoft.EntityFrameworkCore;
 
 namespace DumbTrader.Services
 {
     public class AccountService
     {
-        private readonly DumbTraderDbContext _dbContext;
         private readonly LoggingService _loggingService;
         private readonly XingQueryExecutor _queries;
         private readonly IXASessionService _session;
@@ -23,10 +20,7 @@ namespace DumbTrader.Services
         private readonly DispatcherTimer _stockRefreshTimer = new() { Interval = TimeSpan.FromSeconds(1) };
         private AccountInfo? _pendingStockRefresh;
         private const string ReturnTr = "FOCCQ33600";
-        private sealed record ReturnSettings(AccountInfo Account, DateTime Start, DateTime End, string Password);
-        private ReturnSettings? _returnSettings;
-        public event EventHandler<StockPeriodReturn>? StockPeriodReturnUpdated;
-        public event EventHandler<string>? StockPeriodReturnStatus;
+        public event EventHandler<AccountInfo>? StockBalanceRefreshRequested;
 
         // 설정 파일 경로
         private readonly string _accountPath = "account.json";
@@ -40,7 +34,6 @@ namespace DumbTrader.Services
                 if (_currentAccount != value)
                 {
                     _currentAccount = value;
-                    _returnSettings = null;
                     if (_currentAccount != null)
                     {
                         CurrentAccountUpdated?.Invoke(this, _currentAccount); // 계좌 정보가 업데이트되었음을 알리는 이벤트 발생
@@ -50,14 +43,10 @@ namespace DumbTrader.Services
         }
 
         public event EventHandler<AccountInfo>? CurrentAccountUpdated;
-        public event EventHandler<AccountCSPAQ12300OutBlock2>? AccountDetailInfoUpdated; // (CSPAQ12300)
-        public event EventHandler<StockAccountSummary>? StockSummaryUpdated;
-        public event EventHandler<string>? StockSummaryStatus;
-
-        public AccountService(DumbTraderDbContext dbContext, LoggingService loggingService,
-            XingQueryExecutor queries, IXASessionService session, StockLiveOrderLedger stockLiveOrders)
+        public event EventHandler<IReadOnlyList<AccountInfo>>? AccountListRefreshed;
+        public AccountService(LoggingService loggingService, XingQueryExecutor queries, IXASessionService session,
+            StockLiveOrderLedger stockLiveOrders)
         {
-            _dbContext = dbContext;
             _loggingService = loggingService;
             _queries = queries;
             _session = session;
@@ -72,9 +61,7 @@ namespace DumbTrader.Services
                 _pendingStockRefresh = null;
                 if (_session.IsConnected && account is not null && ReferenceEquals(CurrentAccount, account))
                 {
-                    RequestStockAccountInfo(account.AccountNumber, account);
-                    if (_returnSettings is { } settings && ReferenceEquals(settings.Account, account))
-                        RequestPeriodReturn(settings);
+                    StockBalanceRefreshRequested?.Invoke(this, account);
                 }
             };
             _session.AddLoginEventHandler((code, _) =>
@@ -84,48 +71,6 @@ namespace DumbTrader.Services
             _session.AddLogoutEventHandler(ResetStockOrderEvents);
             _session.AddDisconnectEventHandler(ResetStockOrderEvents);
             if (_session.IsConnected) SubscribeStockOrderEvents();
-        }
-
-        public bool ConfigureStockPeriodReturn(DateTime start, DateTime end, string password)
-        {
-            if (!_session.IsConnected || CurrentAccount is not { } account
-                || start.Date > end.Date || password.Length is < 1 or > 8)
-                return false;
-            var settings = new ReturnSettings(account, start.Date, end.Date, password);
-            _returnSettings = settings;
-            RequestStockAccountInfo(account.AccountNumber, account);
-            RequestPeriodReturn(settings);
-            return true;
-        }
-
-        private void RequestPeriodReturn(ReturnSettings settings)
-        {
-            string? sentAccount = null;
-            if (!_queries.TryReadResource(ReturnTr, query =>
-            {
-                if (!ReferenceEquals(_returnSettings, settings) || !ReferenceEquals(CurrentAccount, settings.Account))
-                    throw new XingQueryException("expired", "선택한 계좌가 변경되었습니다.");
-                var accountNumber = XingAccountAccess.RequireMember(_session, settings.Account.AccountNumber);
-                XingTrInput.Set(query, ReturnTr + "InBlock1", ("RecCnt", "1"), ("AcntNo", accountNumber),
-                    ("Pwd", settings.Password), ("QrySrtDt", settings.Start.ToString("yyyyMMdd", CultureInfo.InvariantCulture)),
-                    ("QryEndDt", settings.End.ToString("yyyyMMdd", CultureInfo.InvariantCulture)), ("TermTp", "1"));
-                sentAccount = accountNumber;
-                StockPeriodReturnStatus?.Invoke(this, "기간 수익률 조회 중");
-            }, result => ReceivePeriodReturn(result, settings, sentAccount), onError: reason =>
-            {
-                if (!ReferenceEquals(_returnSettings, settings) || !ReferenceEquals(CurrentAccount, settings.Account)) return;
-                _loggingService.Log($"{ReturnTr} 요청 실패: {reason}");
-                StockPeriodReturnStatus?.Invoke(this, "기간 수익률 조회 실패 · 계좌 정보와 접속 상태를 확인하세요.");
-            })) StockPeriodReturnStatus?.Invoke(this, "기간 수익률 조회를 예약하지 못했습니다.");
-        }
-
-        private void ReceivePeriodReturn(XingTrResponse result, ReturnSettings settings, string? sentAccount)
-        {
-            if (!ReferenceEquals(_returnSettings, settings) || !ReferenceEquals(CurrentAccount, settings.Account)
-                || sentAccount is null || !XingAccountAccess.Matches(sentAccount, settings.Account.AccountNumber)) return;
-            var period = ReadPeriodReturn(result, sentAccount, settings.Start, settings.End);
-            if (period is not null) StockPeriodReturnUpdated?.Invoke(this, period);
-            else StockPeriodReturnStatus?.Invoke(this, "조회된 기간 수익률이 없습니다.");
         }
 
         internal static StockPeriodReturn? ReadPeriodReturn(XingTrResponse result, string account, DateTime start, DateTime end)
@@ -225,9 +170,6 @@ namespace DumbTrader.Services
         {
             _stockRefreshTimer.Stop();
             _pendingStockRefresh = null;
-            _returnSettings = null;
-            StockSummaryStatus?.Invoke(this, "잔고 조회 · 연결 종료");
-            StockPeriodReturnStatus?.Invoke(this, "연결 종료 · 기간 수익률 조회를 다시 설정하세요.");
             foreach (var feed in _stockOrderFeeds)
             {
                 try { feed.UnadviseRealData(); }
@@ -271,146 +213,31 @@ namespace DumbTrader.Services
             }
         }
 
-        public void AddAccount(AccountInfo account)
+        public IReadOnlyList<AccountInfo> GetAccounts()
         {
-            _dbContext.Accounts.Add(account);
-            _dbContext.SaveChanges();
-        }
-
-        public List<AccountInfo> GetAccounts()
-        {
-            return _dbContext.Accounts.AsNoTracking().ToList();
-        }
-
-        public void RemoveAllAccount()
-        {
-            _dbContext.Accounts.RemoveRange(_dbContext.Accounts);
-            _dbContext.SaveChanges();
-        }
-
-        // 계좌 상세 정보 요청
-        public bool RequestStockAccountInfo(string accountNumber) => RequestStockAccountInfo(accountNumber,
-            CurrentAccount is { } account && account.AccountNumber == accountNumber ? account : null);
-
-        private bool RequestStockAccountInfo(string accountNumber, AccountInfo? summaryAccount)
-        {
-            var enqueued = _queries.TryReadResource("CSPAQ12300", query =>
+            if (!_queries.HasSession) return [];
+            var accounts = new List<AccountInfo>();
+            var count = _session.GetAccountListCount();
+            for (var index = 0; index < count; index++)
             {
-                if (summaryAccount is not null && !ReferenceEquals(CurrentAccount, summaryAccount))
-                    throw new XingQueryException("expired", "선택한 계좌가 변경되었습니다.");
-                var password = _returnSettings is { } settings && ReferenceEquals(settings.Account, summaryAccount)
-                    ? settings.Password : string.Empty;
-                var sessionAccount = XingAccountAccess.RequireMember(_session, accountNumber);
-                XingTrInput.Set(query, "CSPAQ12300InBlock1", ("RecCnt", "1"), ("AcntNo", sessionAccount), ("Pwd", password));
-            }, result => CSPAQ12300ReceiveData(result, accountNumber, summaryAccount),
-                onError: reason =>
+                var number = _session.GetAccountList(index)?.Trim();
+                if (string.IsNullOrEmpty(number)) continue;
+                accounts.Add(new AccountInfo
                 {
-                    _loggingService.Log($"CSPAQ12300 요청 실패: {reason}");
-                    if (summaryAccount is not null && ReferenceEquals(CurrentAccount, summaryAccount) && _session.IsConnected)
-                        StockSummaryStatus?.Invoke(this, "잔고 조회 실패 · 접속 및 계좌 확인");
+                    AccountNumber = number,
+                    AccountName = _session.GetAccountName(number)?.Trim() ?? "",
+                    AccountDetailName = _session.GetAcctDetailName(number)?.Trim() ?? "",
+                    AccountNickname = _session.GetAcctNickname(number)?.Trim() ?? ""
                 });
-            if (!enqueued && summaryAccount is not null)
-                StockSummaryStatus?.Invoke(this, "잔고 조회 예약 실패");
-            return enqueued;
+            }
+            return accounts;
         }
 
-        private static bool MatchesAccount(XingTrResponse result, string code, string requested) =>
-            XingAccountAccess.Matches(result.GetFieldData(code + "OutBlock1", "AcntNo", 0), requested);
-
-        private void CSPAQ12300ReceiveData(XingTrResponse CSPAQ12300, string accountNumber, AccountInfo? summaryAccount)
+        public IReadOnlyList<AccountInfo> RefreshAccounts()
         {
-            if (summaryAccount is not null && !ReferenceEquals(CurrentAccount, summaryAccount)) return;
-            if (!MatchesAccount(CSPAQ12300, "CSPAQ12300", accountNumber))
-                throw new XingQueryException("response_error", "잔고 응답의 계좌가 조회 요청과 일치하지 않습니다.");
-            if (summaryAccount is not null && ReferenceEquals(CurrentAccount, summaryAccount) && _session.IsConnected)
-            {
-                var summary = ReadStockSummary(field => CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", field, 0));
-                if (summary is not null)
-                {
-                    StockSummaryUpdated?.Invoke(this, summary);
-                }
-                else
-                {
-                    _loggingService.Log("CSPAQ12300 응답에 유효한 잔고 요약 필드가 없습니다.");
-                    StockSummaryStatus?.Invoke(this, "잔고 응답에 표시할 값 없음");
-                }
-            }
-            var publishDetail = AccountDetailInfoUpdated;
-            if (publishDetail is null) return;
-            AccountCSPAQ12300OutBlock2 accountDetailInfo = new AccountCSPAQ12300OutBlock2
-            {
-                RecCnt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "RecCnt", 0)),
-                BrnNm = CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "BrnNm", 0),
-                AcntNm = CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "AcntNm", 0),
-                MnyOrdAbleAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "MnyOrdAbleAmt", 0)),
-                MnyoutAbleAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "MnyoutAbleAmt", 0)),
-                SeOrdAbleAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "SeOrdAbleAmt", 0)),
-                KdqOrdAbleAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "KdqOrdAbleAmt", 0)),
-                HtsOrdAbleAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "HtsOrdAbleAmt", 0)),
-                MgnRat100pctOrdAbleAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "MgnRat100pctOrdAbleAmt", 0)),
-                BalEvalAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "BalEvalAmt", 0)),
-                PchsAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "PchsAmt", 0)),
-                RcvblAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "RcvblAmt", 0)),
-                PnlRat = double.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "PnlRat", 0)),
-                InvstOrgAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "InvstOrgAmt", 0)),
-                InvstPlAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "InvstPlAmt", 0)),
-                CrdtPldgOrdAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "CrdtPldgOrdAmt", 0)),
-                Dps = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "Dps", 0)),
-                D1Dps = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "D1Dps", 0)),
-                D2Dps = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "D2Dps", 0)),
-                OrdDt = CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "OrdDt", 0),
-                MnyMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "MnyMgn", 0)),
-                SubstMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "SubstMgn", 0)),
-                SubstAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "SubstAmt", 0)),
-                PrdayBuyExecAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "PrdayBuyExecAmt", 0)),
-                PrdaySellExecAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "PrdaySellExecAmt", 0)),
-                CrdayBuyExecAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "CrdayBuyExecAmt", 0)),
-                CrdaySellExecAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "CrdaySellExecAmt", 0)),
-                EvalPnlSum = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "EvalPnlSum", 0)),
-                DpsastTotamt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "DpsastTotamt", 0)),
-                Evrprc = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "Evrprc", 0)),
-                RuseAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "RuseAmt", 0)),
-                EtclndAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "EtclndAmt", 0)),
-                PrcAdjstAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "PrcAdjstAmt", 0)),
-                D1CmsnAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "D1CmsnAmt", 0)),
-                D2CmsnAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "D2CmsnAmt", 0)),
-                D1EvrTax = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "D1EvrTax", 0)),
-                D2EvrTax = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "D2EvrTax", 0)),
-                D1SettPrergAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "D1SettPrergAmt", 0)),
-                D2SettPrergAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "D2SettPrergAmt", 0)),
-                PrdayKseMnyMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "PrdayKseMnyMgn", 0)),
-                PrdayKseSubstMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "PrdayKseSubstMgn", 0)),
-                PrdayKseCrdtMnyMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "PrdayKseCrdtMnyMgn", 0)),
-                PrdayKseCrdtSubstMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "PrdayKseCrdtSubstMgn", 0)),
-                CrdayKseMnyMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "CrdayKseMnyMgn", 0)),
-                CrdayKseSubstMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "CrdayKseSubstMgn", 0)),
-                CrdayKseCrdtMnyMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "CrdayKseCrdtMnyMgn", 0)),
-                CrdayKseCrdtSubstMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "CrdayKseCrdtSubstMgn", 0)),
-                PrdayKdqMnyMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "PrdayKdqMnyMgn", 0)),
-                PrdayKdqSubstMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "PrdayKdqSubstMgn", 0)),
-                PrdayKdqCrdtMnyMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "PrdayKdqCrdtMnyMgn", 0)),
-                PrdayKdqCrdtSubstMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "PrdayKdqCrdtSubstMgn", 0)),
-                CrdayKdqMnyMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "CrdayKdqMnyMgn", 0)),
-                CrdayKdqSubstMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "CrdayKdqSubstMgn", 0)),
-                CrdayKdqCrdtMnyMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "CrdayKdqCrdtMnyMgn", 0)),
-                CrdayKdqCrdtSubstMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "CrdayKdqCrdtSubstMgn", 0)),
-                PrdayFrbrdMnyMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "PrdayFrbrdMnyMgn", 0)),
-                PrdayFrbrdSubstMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "PrdayFrbrdSubstMgn", 0)),
-                CrdayFrbrdMnyMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "CrdayFrbrdMnyMgn", 0)),
-                CrdayFrbrdSubstMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "CrdayFrbrdSubstMgn", 0)),
-                PrdayCrbmkMnyMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "PrdayCrbmkMnyMgn", 0)),
-                PrdayCrbmkSubstMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "PrdayCrbmkSubstMgn", 0)),
-                CrdayCrbmkMnyMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "CrdayCrbmkMnyMgn", 0)),
-                CrdayCrbmkSubstMgn = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "CrdayCrbmkSubstMgn", 0)),
-                DpspdgQty = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "DpspdgQty", 0)),
-                BuyAdjstAmtD2 = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "BuyAdjstAmtD2", 0)),
-                SellAdjstAmtD2 = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "SellAdjstAmtD2", 0)),
-                RepayRqrdAmtD1 = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "RepayRqrdAmtD1", 0)),
-                RepayRqrdAmtD2 = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "RepayRqrdAmtD2", 0)),
-                LoanAmt = long.Parse(CSPAQ12300.GetFieldData("CSPAQ12300OutBlock2", "LoanAmt", 0))
-            };
-
-            publishDetail(this, accountDetailInfo);
+            var accounts = GetAccounts();
+            AccountListRefreshed?.Invoke(this, accounts);
+            return accounts;
         }
 
         internal static StockAccountSummary? ReadStockSummary(Func<string, string> read)
@@ -425,17 +252,6 @@ namespace DumbTrader.Services
                 ? null : summary;
         }
 
-        // 한국 선물/옵션 계좌 상세 정보 요청 (예시, 실제 TR과 필드명은 다를 수 있음)
-        public bool RequestKoreaFutureAccountInfo(string accountNumber)
-        {
-            return true;
-        }
-
-        // 해외 선물/옵션 계좌 상세 정보 요청 (예시, 실제 TR과 필드명은 다를 수 있음)
-        public bool RequestOverseasFutureAccountInfo(string accountNumber)
-        {
-            return true;
-        }
     }
 
     public sealed record StockPeriodReturn(DateTime Start, DateTime End, decimal Rate, long Profit);

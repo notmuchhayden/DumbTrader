@@ -27,34 +27,6 @@ static async Task RunTestProgramAsync(string[] args)
         var mode = args[Array.IndexOf(args, "--model") + 1];
         var output = args[Array.IndexOf(args, "--output-last-message") + 1];
         var prompt = await Console.In.ReadToEndAsync();
-        if (mode == "authoring-fixture")
-        {
-            Check(args.Contains("model_reasoning_effort=\"high\""), "CLI receives the chosen reasoning level");
-            Check(prompt.Contains("시가보다 높으면 매수"), "CLI receives the original Korean request");
-            var stock = prompt.Contains("stock simulator");
-            object reply;
-            if (prompt.Contains("Numbered source:"))
-            {
-                Check(prompt.Contains("1: return UnknownValue;") && prompt.Contains("CS0103"),
-                    "evaluation gets the latest on-disk code with line numbers and compiler diagnostics");
-                reply = new StrategyCodeFindings([new("high", 1, "정의되지 않은 값", "ScriptResult를 반환하세요.")]);
-            }
-            else
-            {
-                var code = stock ? """
-                    if (IsSimulation && RealData.price > RealData.open) return new ScriptResult(true, "BUY", 1);
-                    return new ScriptResult(true, "HOLD", 0);
-                    """ : """
-                    if (PositionSide == "FLAT" && RealData.Price > RealData.Open) return new ScriptResult(true, "BUY", 1);
-                    return new ScriptResult(true, "HOLD", 0);
-                    """;
-                reply = prompt.Contains("보완 요청") ? new AuthoredScript("", "청산 조건을 입력하세요.", -1)
-                    : prompt.Contains("형식 오류 요청") ? new AuthoredScript("return 1;", "잘못된 형식", 10)
-                    : new AuthoredScript(code, "종가가 시가보다 높으면 매수", stock ? 0 : 10);
-            }
-            File.WriteAllText(output, JsonSerializer.Serialize(reply));
-            return;
-        }
         if (mode == "timeout") await Task.Delay(TimeSpan.FromSeconds(30));
         if (mode == "auth")
         {
@@ -73,18 +45,13 @@ static async Task RunTestProgramAsync(string[] args)
     try
     {
         Directory.SetCurrentDirectory(root);
-        if (args is ["--authoring-only"])
-        {
-            await VerifyStrategyAuthoringAsync(root);
-            VerifyWorkspaceTheme(root);
-            Console.WriteLine("Strategy authoring checks passed.");
-        }
-        else if (args is ["--chart-only"])
+        if (args is ["--chart-only"])
         {
             VerifyChartEventHistory();
             VerifyChartRefreshPolicy();
             await VerifyStockChartReplayAsync(root);
             await VerifyFutureChartReplayAsync();
+            await VerifyOneMinuteChartReplayAsync();
             Console.WriteLine("Stock and futures chart replay and WPF rendering passed.");
         }
         else if (args is ["--theme-only"])
@@ -117,35 +84,76 @@ static void VerifyWorkspaceTheme(string root)
         {
             var app = new DumbTrader.App();
             app.InitializeComponent();
-            app.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
-            {
-                Source = new Uri("/DumbTrader;component/Views/Themes/Dark.xaml", UriKind.Relative)
-            });
+            new ApplicationTheme(app, Path.Combine(root, "workspace-appearance")).Load();
             var detail = new DumbTrader.Views.OFutureDetailView();
             var detailTabs = (System.Windows.Controls.TabControl)detail.FindName("DetailTabs");
             var tabs = detailTabs.Items.Cast<System.Windows.Controls.TabItem>().ToArray();
-            Check(tabs.Select(tab => tab.Header).SequenceEqual(new[] { "과거 데이터", "전략 / 시뮬레이션", "전략 후보 관리", "AI 판단" }),
-                "futures candidate management and AI decisions follow strategy and simulation in the detail tabs");
-            var candidateView = (DumbTrader.Views.StrategyEvolutionView)tabs[2].Content;
-            var researchView = (DumbTrader.Views.InstrumentResearchPanel)tabs[3].Content;
-            Check(candidateView.FindName("Description") is System.Windows.Controls.TextBox { AcceptsReturn: true }
-                && candidateView.FindName("Model") is System.Windows.Controls.ComboBox
-                && candidateView.FindName("Effort") is System.Windows.Controls.ComboBox
-                && candidateView.FindName("Generate") is System.Windows.Controls.Button { IsEnabled: false }
-                && candidateView.FindName("Review") is System.Windows.Controls.Button { IsEnabled: false }
-                && candidateView.FindName("OpenSource") is System.Windows.Controls.Button { IsEnabled: false }
-                && candidateView.FindName("CandidateTabs") is null,
-                "the shared form replaces the old management tabs and gates actions without a strategy");
-            var cattle = new OFutureContract { Symbol = "LHCX26", ExchangeCode = "CME", MaturityYear = "2026", MaturityMonth = "11" };
-            detail.DataContext = new FutureDetailThemeSample(new("LHCX26", "USD", 1, 1, 100), cattle);
-            Check(candidateView.Instrument?.Symbol == "LHCX26" && ReferenceEquals(researchView.Instrument, cattle),
-                "the candidate and AI tabs follow the selected contract");
-            detailTabs.SelectedIndex = 2;
-            detailTabs.SelectedIndex = 0;
-            var hongKong = new OFutureContract { Symbol = "HBIX26", ExchangeCode = "HKEX", MaturityYear = "2026", MaturityMonth = "11" };
-            detail.DataContext = new FutureDetailThemeSample(new("HBIX26", "HKD", 1, 1, 100), hongKong);
-            Check(candidateView.Instrument?.Symbol == "HBIX26" && ReferenceEquals(researchView.Instrument, hongKong),
-                "the hidden candidate and AI tabs follow contract changes");
+            Check(tabs.Select(tab => tab.Header).SequenceEqual(new[] { "과거 데이터", "시뮬레이션 차트", "거래별 원장" }) &&
+                detail.FindName("MainStrategySelector") is System.Windows.Controls.ComboBox &&
+                detail.FindName("SellStrategySelector") is System.Windows.Controls.ComboBox &&
+                detail.FindName("BuyStrategySelector") is System.Windows.Controls.ComboBox &&
+                detail.FindName("HistoryChart") is DumbTrader.Charts.StockChart &&
+                detail.FindName("SimulationChart") is DumbTrader.Charts.StockChart &&
+                tabs[2].Content is DumbTrader.Views.PerformanceLedgerPanel { CurrentRunOnly: true },
+                "futures detail shows the three script selectors, replay chart and current run ledger");
+            detail.DataContext = new FutureDetailThemeSample();
+            detail.FontFamily = (System.Windows.Media.FontFamily)app.FindResource("AppFont");
+            var details = (System.Windows.Controls.WrapPanel)detail.FindName("DetailSettings");
+            var groups = details.Children.OfType<System.Windows.Controls.GroupBox>().ToArray();
+            ArrangeDetail(detail, 1328);
+            Check(groups.Length == 4 && groups.All(group => group.TranslatePoint(default, details).Y == 0) && details.ActualHeight <= 180,
+                $"futures detail uses one compact header row at desktop width ({details.ActualHeight} px)");
+            var selectorsAligned = new[] { "MainStrategySelector", "SellStrategySelector", "BuyStrategySelector" }
+                .Select(name => ((System.Windows.FrameworkElement)detail.FindName(name)).TranslatePoint(default, details).X)
+                .Distinct().Count() == 1;
+            Check(selectorsAligned && !Descendants(groups[0]).OfType<System.Windows.Controls.TextBox>().Any(),
+                "strategy selections align and the contract uses read-only text rows");
+            SaveDetailPreview(details, ".futures.png");
+            ArrangeDetail(detail, 860);
+            Check(groups[^1].TranslatePoint(default, details).Y > groups[0].TranslatePoint(default, details).Y &&
+                groups.All(group => group.TranslatePoint(default, details).X + group.ActualWidth <= details.ActualWidth + 1),
+                "the futures header groups wrap without horizontal clipping at narrow widths");
+
+            var stockDetail = new DumbTrader.Views.StockDetailView
+            {
+                DataContext = new StockDetailThemeSample(),
+                FontFamily = detail.FontFamily
+            };
+            var stockSettings = (System.Windows.Controls.WrapPanel)stockDetail.FindName("DetailSettings");
+            var stockGroups = stockSettings.Children.OfType<System.Windows.Controls.GroupBox>().ToArray();
+            var stockStrategy = (System.Windows.Controls.GroupBox)stockDetail.FindName("StrategySettings");
+            ArrangeDetail(stockDetail, 1040);
+            Check(stockGroups.Length == 4 && stockGroups.All(group => group.TranslatePoint(default, stockSettings).Y == 0) && stockSettings.ActualHeight <= 150,
+                $"stock detail uses one compact header row at desktop width ({stockSettings.ActualHeight} px)");
+            var stockSelectors = Descendants(stockStrategy).OfType<System.Windows.Controls.ComboBox>().ToArray();
+            Check(stockSelectors.Length == 3 && stockSelectors.Select(combo => combo.TranslatePoint(default, stockSettings).X).Distinct().Count() == 1 &&
+                !Descendants(stockStrategy).OfType<System.Windows.Controls.Button>().Any() &&
+                !Descendants(stockGroups[0]).OfType<System.Windows.Controls.TextBox>().Any(),
+                "the three stock strategy selectors align beside the read-only stock information");
+            SaveDetailPreview(stockSettings, ".stocks.png");
+            ArrangeDetail(stockDetail, 860);
+            Check(stockGroups[^1].TranslatePoint(default, stockSettings).Y > stockGroups[0].TranslatePoint(default, stockSettings).Y &&
+                stockGroups.All(group => group.TranslatePoint(default, stockSettings).X + group.ActualWidth <= stockSettings.ActualWidth + 1),
+                "the stock header groups wrap without horizontal clipping at narrow widths");
+
+            static void SaveDetailPreview(System.Windows.Controls.WrapPanel panel, string extension)
+            {
+                if (Environment.GetEnvironmentVariable("DUMBTRADER_THEME_PREVIEW") is not { } preview) return;
+                var header = new System.Windows.Media.Imaging.RenderTargetBitmap((int)panel.ActualWidth,
+                    (int)panel.ActualHeight, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+                header.Render(panel);
+                var previewEncoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                previewEncoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(header));
+                using var previewStream = File.Create(Path.ChangeExtension(preview, extension));
+                previewEncoder.Save(previewStream);
+            }
+
+            static void ArrangeDetail(System.Windows.FrameworkElement view, double width)
+            {
+                view.Measure(new System.Windows.Size(width, 650));
+                view.Arrange(new System.Windows.Rect(0, 0, width, 650));
+                view.UpdateLayout();
+            }
 
             var sidebar = new DumbTrader.Views.SidebarView
             {
@@ -153,29 +161,42 @@ static void VerifyWorkspaceTheme(string root)
                 Width = 180
             };
             var summary = new DumbTrader.Views.SummaryView();
+            var cards = (System.Windows.Controls.ItemsControl)summary.FindName("AccountCards");
             summary.DataContext = new SummaryThemeSample([]);
-            var currency = (System.Windows.Controls.ComboBox)summary.FindName("FutureCurrency");
-            Check(!currency.HasItems && currency.Visibility == System.Windows.Visibility.Collapsed,
-                "summary hides the currency picker before balances arrive");
-            var usd = new OFutureBalanceRow("", "", "USD", "12,345.67", "", "25", "", "", "13,245.12",
-                "", "", "", "12,000.00", "30", "", "", "");
-            var hkd = usd with { CurrencyCode = "HKD", Deposit = "22,500.00" };
-            var summaryData = new SummaryThemeSample([usd, hkd]);
-            summary.DataContext = summaryData;
+            Check(!cards.HasItems, "summary shows no account cards before the list arrives");
+            var accounts = new SummaryThemeRow[]
+            {
+                new("국내주식 계좌", "종합매매", "0001", [new("KRW", [new("예수금", "12,345")])]),
+                new("국내선물 계좌", "선물옵션", "0002", [new("KRW", [new("증거금", "9,876")])]),
+                new("해외선물 계좌", "해외선물", "0003", [new("USD", [new("예수금", "12.34")]), new("HKD", [new("예수금", "56.78")])]),
+                new("기타 계좌", "기타", "0004", [])
+            };
+            summary.DataContext = new SummaryThemeSample(accounts);
             const double summaryWidth = 250;
             const double workspaceHeight = 700;
-            summary.Measure(new System.Windows.Size(summaryWidth, double.PositiveInfinity));
+            summary.Measure(new System.Windows.Size(summaryWidth, workspaceHeight));
             summary.Arrange(new System.Windows.Rect(0, 0, summaryWidth, workspaceHeight));
             summary.UpdateLayout();
-            Check(Equals(currency.SelectedItem, usd),
-                $"summary displays the first returned balance (items {currency.Items.Count}, index {currency.SelectedIndex}, binding {currency.GetBindingExpression(System.Windows.Controls.ItemsControl.ItemsSourceProperty)?.Status})");
-            var stockCard = (System.Windows.Controls.Border)summary.FindName("StockSummaryCard");
-            var futureCard = (System.Windows.Controls.Border)summary.FindName("FutureSummaryCard");
-            Check(summary.DesiredSize.Height <= workspaceHeight && stockCard.ActualHeight > 0 && futureCard.ActualHeight > 0 &&
-                futureCard.TranslatePoint(new System.Windows.Point(), stockCard).Y >= stockCard.ActualHeight,
-                $"populated account cards fit vertically in the right dock (height {summary.DesiredSize.Height})");
-            currency.SelectedIndex = 1;
-            Check(Equals(summaryData.SelectedFutureBalance, hkd), "summary can switch to another returned balance");
+            var accountCards = Enumerable.Range(0, accounts.Length)
+                .Select(index => cards.ItemContainerGenerator.ContainerFromIndex(index) as System.Windows.FrameworkElement).ToArray();
+            Check(cards.Items.Count == accounts.Length && accountCards.All(card => card is { ActualHeight: > 0 }) &&
+                accountCards[1]!.TranslatePoint(new System.Windows.Point(), accountCards[0]!).Y >= accountCards[0]!.ActualHeight,
+                "all session accounts appear in individual stacked cards");
+            var rendered = Descendants(summary).ToArray();
+            Check(!rendered.OfType<System.Windows.Controls.PasswordBox>().Any() &&
+                rendered.OfType<System.Windows.Controls.TextBlock>().Where(block => block.Text is "USD" or "HKD").Count() == 2,
+                "account cards show every returned currency without password controls");
+
+            static IEnumerable<System.Windows.DependencyObject> Descendants(System.Windows.DependencyObject root)
+            {
+                for (var index = 0; index < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); index++)
+                {
+                    var child = System.Windows.Media.VisualTreeHelper.GetChild(root, index);
+                    yield return child;
+                    foreach (var descendant in Descendants(child)) yield return descendant;
+                }
+            }
+
             var dashboard = new DumbTrader.Views.StockDashboardView
             {
                 DataContext = new WorkspaceThemeSample()
@@ -250,116 +271,8 @@ static async Task VerifyStoredFutureChartsAsync(string path, string? symbol)
     Console.WriteLine($"Stored futures replay checks passed ({tested} contracts).");
 }
 
-static async Task VerifyStrategyAuthoringAsync(string root)
-{
-    const string description = "10분봉 종가가 시가보다 높으면 매수";
-    var repository = new StrategyCandidateRepository(Path.Combine(root, "authoring-records"));
-    repository.SaveOptions(new()
-    {
-        CliPath = Path.Combine(AppContext.BaseDirectory, "StrategyEvolution.Tests.exe"),
-        TimeoutSeconds = 20
-    });
-    var cli = new CodexStrategyGenerator(repository);
-    var authoring = new StrategyAuthoringService(cli, repository);
-    var factory = new TestDbFactory();
-    var contract = new OFutureContract
-    {
-        Symbol = "AUTHORTEST", Name = "한글 전략 검증", CurrencyCode = "USD", TickSize = 1, TickValue = 1, OpeningMargin = 100
-    };
-    var instrument = MarketSnapshotBuilder.Instrument(contract);
-    var file = await authoring.GenerateAsync(instrument, description, "authoring-fixture", "high", default);
-    try
-    {
-        var fileName = Path.GetFileName(file.Path);
-        Check(fileName.StartsWith("한글 전략 검증_") && file.Details.Description == description
-            && StrategySourceFiles.Installed.FutureMainNames().Contains(fileName)
-            && authoring.FindLatest(instrument)?.Path == file.Path
-            && authoring.FindLatest(instrument with { Symbol = "OTHER" }) is null,
-            "saved named futures source is visible to the main strategy list and restored for its own contract");
-        var strategy = new OFutureStrategyService(factory, new LoggingService());
-        var assignment = new OFutureStrategyAssignment { Contract = contract, MainStrategyPath = fileName };
-        Check(OFutureStrategyService.CompletedBarInterval(assignment) == 10, "generated metadata drives the normal bar period");
-        Check(OFutureStrategyService.GetStrategyContractMismatch(new()
-        {
-            Contract = new() { Symbol = "OTHER" }, MainStrategyPath = fileName
-        }) is not null, "the generated strategy cannot silently run for a different contract");
-        var start = new DateTime(2026, 11, 17);
-        await using (var db = factory.CreateDbContext())
-        {
-            db.EnsureCreatedAndExtended();
-            db.OFutureMinuteBars.AddRange(
-                new OFutureMinuteBar { Symbol = contract.Symbol, IntervalMinutes = 10, TradeDate = "20261117",
-                    TradeTime = "090000", Open = 100, High = 101, Low = 100, Close = 101, Volume = 10 },
-                new OFutureMinuteBar { Symbol = contract.Symbol, IntervalMinutes = 10, TradeDate = "20261117",
-                    TradeTime = "091000", Open = 102, High = 102, Low = 101, Close = 101, Volume = 10 });
-            await db.SaveChangesAsync();
-        }
-        var result = await new OFutureSimulationService(factory, strategy).RunAsync(assignment, 10000, start, 10, 3);
-        Check(result.ChartEvents is [{ Action: "BUY", Kind: OFutureChartEventKind.Signal },
-            { Kind: OFutureChartEventKind.Entry, Quantity: 1 }],
-            "the normal simulator loads the generated script and fills its requested quantity");
-
-        await ThrowsAsync<InvalidOperationException>(() => authoring.GenerateAsync(instrument, description + " 보완 요청",
-            "authoring-fixture", "high", default), "a clarification does not replace the successful file");
-        await ThrowsAsync<InvalidOperationException>(() => authoring.GenerateAsync(instrument, description + " 형식 오류 요청",
-            "authoring-fixture", "high", default), "numeric candidate code fails the ScriptResult compile check");
-        Check(authoring.FindLatest(instrument)?.Path == file.Path, "failed generation keeps the last usable source");
-        var editor = StrategySourceEditor.CreateStartInfo("fixture-editor.exe", file.Path);
-        Check(editor.ArgumentList.SequenceEqual([file.Path]) && !editor.UseShellExecute, "editor gets one absolute Unicode path argument");
-
-        File.WriteAllText(file.Path, "return UnknownValue;");
-        var review = await authoring.ReviewAsync(file, "authoring-fixture", "high", default);
-        Check(review.ReviewError is null && review.Diagnostics.Any(item => item.Contains("CS0103"))
-            && review.Findings is [{ Severity: "high", Line: 1 }] && StrategyAuthoringService.MatchesReview(file, review),
-            "review displays compiler diagnostics and structured AI findings for the modified file");
-        var aiFailure = await authoring.ReviewAsync(file, "auth", "high", default);
-        Check(aiFailure.ReviewError?.Contains("인증") == true && aiFailure.Diagnostics.Count > 0,
-            "an authentication failure preserves available local compiler diagnostics");
-        File.WriteAllText(file.Path, "return new ScriptResult(true, \"HOLD\", 0);");
-        Check(!StrategyAuthoringService.MatchesReview(file, review), "saving new source invalidates the previous review");
-    }
-    finally
-    {
-        File.Delete(file.Path);
-        File.Delete(file.Path + ".strategy.json");
-    }
-    await ThrowsAsync<FileNotFoundException>(() => authoring.ReviewAsync(file, "authoring-fixture", "high", default),
-        "evaluation identifies a missing strategy file");
-
-    var stockFiles = new StrategySourceFiles(Path.Combine(root, "strategy"));
-    var stockAuthoring = new StrategyAuthoringService(cli, repository, stockFiles);
-    var stockInfo = new StockInfo { shcode = "005930", hname = "국내주식 검증" };
-    var stock = MarketSnapshotBuilder.Stock(stockInfo);
-    var stockFile = await stockAuthoring.GenerateAsync(stock, "일봉 종가가 시가보다 높으면 매수", "authoring-fixture", "high", default);
-    Check(Path.GetDirectoryName(stockFile.Path) == Path.Combine(root, "strategy", "main")
-        && stockFile.Details is { Market: "Stock", IntervalMinutes: 0 }, "stock generation uses the stock loader path and daily contract");
-    await using (var db = factory.CreateDbContext())
-    {
-        db.StockChartDatas.Add(new StockChartData
-        {
-            shcode = stock.Symbol, date = "20261117", open = 1000, high = 1001, low = 1000, close = 1001, jdiff_vol = 10
-        });
-        db.StockChartDatas.Add(new StockChartData
-        {
-            shcode = stock.Symbol, date = "20261118", open = 1003, high = 1003, low = 1002, close = 1002, jdiff_vol = 10
-        });
-        await db.SaveChangesAsync();
-    }
-    var logging = new LoggingService();
-    var stockSimulation = new SimulationService(factory, new StrategyService(factory, logging, null!), logging);
-    var stockResult = await stockSimulation.RunAsync(new()
-    {
-        Stock = stockInfo, Strategy = new() { MainStrategyPath = stockFile.Path }
-    }, 10000, new DateTime(2026, 11, 17));
-    Check(stockResult is { BuyCount: 1, HasOpenPosition: true },
-        "a generated stock main strategy can produce a simulated trade by itself");
-    var models = CodexStrategyModel.Load();
-    Check(models.Count > 1 && models.All(model => model.Efforts.Contains(model.DefaultEffort)), "model picker offers valid per-model defaults");
-}
-
 static async Task RunAsync(string root)
 {
-    await VerifyStrategyAuthoringAsync(root);
     await VerifyFuturePreviewAsync(root);
     await VerifyStockStrategyQueueAsync();
     VerifyOpeningRangeStrategy();
@@ -1061,6 +974,29 @@ static async Task VerifyOneMinuteChartReplayAsync()
         && events.Select(e => e.Kind).SequenceEqual(new[] { OFutureChartEventKind.Signal, OFutureChartEventKind.Entry,
             OFutureChartEventKind.Signal, OFutureChartEventKind.Exit }),
         "one-minute signals and fills land on the decision and execution candles across midnight");
+
+    var buyFile = Path.Combine(AppContext.BaseDirectory, "strategy", "ofuture", "buy", $"test-{Guid.NewGuid():N}.cs");
+    var sellFile = Path.Combine(AppContext.BaseDirectory, "strategy", "ofuture", "sell", Path.GetFileName(buyFile));
+    try
+    {
+        await File.WriteAllTextAsync(buyFile, "return new ScriptResult(true, \"BUY\", MainSignal!.Count + 1);");
+        await File.WriteAllTextAsync(sellFile, "return new ScriptResult(true, \"HOLD\", 0);");
+        assignment.BuyStrategyPath = Path.GetFileName(buyFile);
+        assignment.SellStrategyPath = Path.GetFileName(sellFile);
+        var filtered = await new OFutureSimulationService(factory, service)
+            .RunAsync(assignment, 100_000, start.Date.AddDays(1), 1, 2);
+        var orders = filtered.Ledger!.Orders;
+        Check(orders.Length == 2 && orders[0] is { Action: "BUY", Requested: 2, Filled: 2 } &&
+            orders[1] is { Action: "SELL", State: "strategy_rejected", Filled: 0 } &&
+            filtered is { BuyFillCount: 1, SellFillCount: 0, PositionSide: "LONG", PositionQuantity: 2 },
+            "futures replay uses the selected buy quantity and records a sell rejected by the selected sell script");
+        Check(result.Ledger!.SourceHash != filtered.Ledger.SourceHash, "replay provenance includes both side scripts");
+    }
+    finally
+    {
+        File.Delete(buyFile);
+        File.Delete(sellFile);
+    }
 }
 
 static void VerifyRenderedChartMarkers(OFutureSimulationRunResult result)
@@ -1273,28 +1209,73 @@ sealed class TestDbFactory : IDbContextFactory<DumbTraderDbContext>
     public DumbTraderDbContext CreateDbContext() => new();
 }
 
-sealed class FutureDetailThemeSample(StrategyInstrument instrument, OFutureContract contract)
+sealed record SummaryThemeSample(IReadOnlyList<SummaryThemeRow> Rows)
 {
-    public StrategyInstrument CandidateInstrument { get; } = instrument;
-    public OFutureContract[] OFutureWatchlist { get; } = [contract];
-    public OFutureContract? SelectedOFutureContract { get; set; } = contract;
+    public string Status => "";
 }
 
-sealed class SummaryThemeSample(IReadOnlyList<OFutureBalanceRow> rows)
+sealed class FutureDetailThemeSample
 {
-    public string AccountNumber => "모의 계좌";
-    public string AccountName => "";
-    public string AccountDetailName => "";
-    public int Dps => 12345000;
-    public double PnlRat => 1.87;
-    public int InvstOrgAmt => 4390000;
-    public int InvstPlAmt => 82100;
-    public long BalanceValue => 4278000;
-    public string StockBalanceStatus => "잔고 갱신 10:35:00";
-    public string StockReturnText => "기간 수익률 1.87%";
-    public string FutureStatus => FutureRows.Count == 0 ? "해외선물 계좌를 조회하세요." : "";
-    public IReadOnlyList<OFutureBalanceRow> FutureRows { get; } = rows;
-    public OFutureBalanceRow? SelectedFutureBalance { get; set; } = rows.FirstOrDefault();
+    public OFutureContract SelectedOFutureContract { get; set; } = new()
+    {
+        Symbol = "LHCX26", Name = "Steel Hot Rolled Coil", BaseProductName = "Steel Hot Rolled Coil",
+        ExchangeName = "런던금속거래소", CurrencyCode = "USD", MaturityYear = "2026", MaturityMonth = "Z", TickSize = 0.5
+    };
+    public OFutureContract[] OFutureWatchlist => [SelectedOFutureContract];
+    public FutureStrategyThemeSample StrategyViewModel { get; } = new();
+}
+
+sealed class FutureStrategyThemeSample
+{
+    public string[] MainStrategyFiles { get; } = ["main01.cs"];
+    public string[] SellStrategyFiles { get; } = ["sell01.cs"];
+    public string[] BuyStrategyFiles { get; } = ["buy01.cs"];
+    public string SelectedMainStrategyFile { get; set; } = "main01.cs";
+    public string SelectedSellStrategyFile { get; set; } = "sell01.cs";
+    public string SelectedBuyStrategyFile { get; set; } = "buy01.cs";
+    public string StrategyStatus => "전략 준비됨: main01.cs · OVC 신호 대기 · 주문 미전송";
+    public double SimulationSeedMoney { get; set; } = 10_000;
+    public DateTime SimulationStartDate { get; set; } = new(2025, 12, 5);
+    public int MaxContracts { get; set; } = 1;
+    public OFutureStrategyViewModel.SimulationPeriod[] SimulationPeriods { get; } = [new("일봉", 0)];
+    public OFutureStrategyViewModel.SimulationPeriod SelectedPeriod { get; set; } = new("일봉", 0);
+    public string SimulationStatus => "완료 · 일봉 231개";
+    public object Result => new { ContractName = "Steel Hot Rolled Coil", CurrencyCode = "USD", InitialCapital = 10000m,
+        FinalCapital = 10345m, TotalProfit = 345m, ProfitRate = .0345m, WinRate = .6m, BuyFillCount = 6,
+        SellFillCount = 4, PositionSide = "LONG", PositionQuantity = 1, CompletedTrades = 8 };
+}
+
+sealed class StockDetailThemeSample
+{
+    public StrategyStockInfo SelectedWatchlist { get; set; } = new()
+    {
+        Stock = new StockInfo { hname = "삼성전자", shcode = "005930", expcode = "KR7005930003", etfgubun = "0", gubun = "1" }
+    };
+    public StrategyStockInfo[] Watchlist => [SelectedWatchlist];
+    public string[] MainStrategyFiles { get; } = ["main01.cs"];
+    public string[] SellStrategyFiles { get; } = ["sell01.cs"];
+    public string[] BuyStrategyFiles { get; } = ["buy01.cs"];
+    public string SelectedMainStrategyFile { get; set; } = "main01.cs";
+    public string SelectedSellStrategyFile { get; set; } = "sell01.cs";
+    public string SelectedBuyStrategyFile { get; set; } = "buy01.cs";
+    public int SimulationSeedMoney => 50_000_000;
+    public DateTime SimulationStartDate { get; set; } = new(2010, 1, 1);
+    public string SimStockName => SelectedWatchlist.Stock.hname;
+    public long SimInitialCapital => SimulationSeedMoney;
+    public double SimFinalCapital => 53_450_000;
+    public double SimTotalProfit => 3_450_000;
+    public double SimProfitRate => 0.069;
+    public double SimWinRate => 0.6;
+    public int SimBuyCount => 8;
+    public int SimSellCount => 7;
+    public int SimTotalTrades => 7;
+    public string SimOpenPositionStatus => "보유 중";
+}
+sealed record SummaryThemeRow(string Title, string Type, string Number, IReadOnlyList<AccountBalanceSection> Sections)
+{
+    public AccountInfo Account { get; } = new() { AccountNumber = Number, AccountDetailName = Type };
+    public bool IsStock => Type == "종합매매";
+    public string Status => Sections.Count == 0 ? "이 계좌 유형의 잔고 조회 항목이 없습니다." : "";
 }
 
 sealed class WorkspaceThemeSample

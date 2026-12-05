@@ -55,275 +55,226 @@
             <Border Grid.Column="2" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="2" Background="{DynamicResource Brush.Card}">
                 <Grid>
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="20"/>
+                        <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
-                    
-                    <TextBlock Text="개별 종목 설정" Style="{StaticResource TitleLarge}" HorizontalAlignment="Center" VerticalAlignment="Center" Grid.Row="0"/>
-                    <Grid Grid.Row="1">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="*"/>
-                        </Grid.RowDefinitions>
-                        <!-- 설정 및 전략 분할 -->
-                        <Grid Grid.Row="0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="*"/>
-                            </Grid.ColumnDefinitions>
-                            
-                            <!-- 설정 -->
-                            <GroupBox Header="설정" Background="{DynamicResource Brush.CardAlt}" Grid.Column="0" Margin="0,0,4,0">
-                                <Grid Margin="4" VerticalAlignment="Top">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="*"/>
-                                    </Grid.ColumnDefinitions>
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="Auto"/>
-                                    </Grid.RowDefinitions>
-                                    <!-- 종목명 -->
-                                    <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left" Margin="4,4,0,4">
-                                        <TextBlock Text="종목명" Width="50" Margin="0,0,4,0" />
-                                        <TextBox Text="{Binding SelectedWatchlist.Stock.hname}" IsReadOnly="True" Width="100"/>
-                                    </StackPanel>
-                                    <!-- 단축코드 -->
-                                    <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Left" Margin="4,4,0,4">
-                                        <TextBlock Text="단축코드" Width="50" Margin="0,0,4,0" />
-                                        <TextBox Text="{Binding SelectedWatchlist.Stock.shcode}" IsReadOnly="True" Width="100"/>
-                                    </StackPanel>
-                                    <!-- ETF 구분 -->
-                                    <StackPanel Grid.Row="1" Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left" Margin="4,0,0,4">
-                                        <TextBlock Text="ETF 구분" Width="50" Margin="0,0,4,0" />
-                                        <TextBox Text="{Binding SelectedWatchlist.Stock.etfgubun}" IsReadOnly="True" Width="100"/>
-                                    </StackPanel>
-                                    <!-- 구분 -->
-                                    <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Left" Margin="4,0,0,4">
-                                        <TextBlock Text="구분" Width="50" Margin="0,0,4,0" />
-                                        <TextBox Text="{Binding SelectedWatchlist.Stock.gubun}" IsReadOnly="True" Width="100" />
-                                    </StackPanel>
-                                    <!-- 확장코드 -->
-                                    <StackPanel Grid.Row="2" Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left" Margin="4,0,0,4">
-                                        <TextBlock Text="확장코드" Width="50" Margin="0,0,4,0" />
-                                        <TextBox Text="{Binding SelectedWatchlist.Stock.expcode}" IsReadOnly="True" Width="100" />
-                                    </StackPanel>
-                                </Grid>
-                            </GroupBox>
-
-                            <!-- 전략 -->
-                            <GroupBox Header="전략" Background="{DynamicResource Brush.CardAlt}" Grid.Column="1" Margin="4,0,4,0">
-                                <Grid Margin="4" VerticalAlignment="Top">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="Auto"/>
-                                    </Grid.RowDefinitions>
-                                    <!-- 주전략 -->
-                                    <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left" Margin="4,4,0,4">
-                                        <TextBlock Text="주전략" Width="50" Margin="0,0,4,0" />
-                                        <ComboBox ItemsSource="{Binding MainStrategyFiles}" SelectedValue="{Binding SelectedMainStrategyFile, Mode=TwoWay}" Width="120"/>
-                                    </StackPanel>
-                                    <!-- 매도전략 -->
-                                    <StackPanel Grid.Row="1" Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left" Margin="4,0,0,4">
-                                        <TextBlock Text="매도전략" Width="50" Margin="0,0,4,0" />
-                                        <ComboBox ItemsSource="{Binding SellStrategyFiles}" SelectedValue="{Binding SelectedSellStrategyFile, Mode=TwoWay}" Width="120"/>
-                                    </StackPanel>
-                                    <!-- 매수전략 -->
-                                    <StackPanel Grid.Row="2" Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left" Margin="4,0,0,4">
-                                        <TextBlock Text="매수전략" Width="50" Margin="0,0,4,0" />
-                                        <ComboBox ItemsSource="{Binding BuyStrategyFiles}" SelectedValue="{Binding SelectedBuyStrategyFile, Mode=TwoWay}" Width="120"/>
-                                    </StackPanel>
-                                    <Button Grid.Row="3" Content="Codex 전략 후보" Click="OpenEvolution_Click"
-                                            HorizontalAlignment="Left" Margin="4,4,0,4"/>
-                                </Grid>
-                            </GroupBox>
-                            
-                            <!-- 시뮬레이션 -->
-                            <GroupBox Header="시뮬레이션" Background="{DynamicResource Brush.CardAlt}" Grid.Column="2" Margin="0,0,4,0">
-                                <Grid Margin="4" VerticalAlignment="Top">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="Auto"/>
-                                    </Grid.RowDefinitions>
-                                    <!-- 시뮬레이션 자본금 -->
-                                    <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left" Margin="4,4,0,4">
-                                        <TextBlock Text="자본금" Width="50" Margin="0,0,4,0" />
-                                        <TextBox Text="{Binding SimulationSeedMoney}" IsReadOnly="True" Width="100" />
-                                    </StackPanel>
-                                    <!-- 시뮬레이션 시작일 -->
-                                    <StackPanel Grid.Row="1" Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left" Margin="4,0,0,4">
-                                        <TextBlock Text="시작일" Width="50" Margin="0,0,4,0" />
-                                        <DatePicker SelectedDate="{Binding SimulationStartDate, Mode=TwoWay}" Width="100" />
-                                    </StackPanel>
-                                    <!-- 시뮬레이션 시작 버튼 -->
-                                    <StackPanel Grid.Row="2" Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left" Margin="4,0,0,4">
-                                        <Button Content="시뮬레이션 시작" Command="{Binding StartSimulationCommand}" Width="100" />
-                                        <Button Content="초기화" Command="{Binding ResetSimulationCommand}" Width="60" Margin="4,0,0,0" />
-                                    </StackPanel>
-                                </Grid>
-                            </GroupBox>
-
-                            <!-- 시뮬레이션 결과 -->
-                            <GroupBox Header="시뮬레이션 결과" Background="{DynamicResource Brush.CardAlt}" Grid.Column="3">
-                                <Grid Margin="4">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="*"/>
-                                    </Grid.ColumnDefinitions>
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="Auto"/>
-                                    </Grid.RowDefinitions>
-
-                                    <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Margin="4">
-                                        <TextBlock Text="시뮬레이션 종목명:" FontWeight="Bold" Margin="0,0,8,0"/>
-                                        <TextBlock Text="{Binding SimStockName}"/>
-                                    </StackPanel>
-
-                                    <StackPanel Grid.Row="1" Grid.Column="0" Orientation="Horizontal" Margin="4">
-                                        <TextBlock Text="시작 자본금:" FontWeight="Bold" Margin="0,0,8,0"/>
-                                        <TextBlock Text="{Binding SimInitialCapital, StringFormat={}{0:N0}}"/>
-                                    </StackPanel>
-                                    
-                                    <StackPanel Grid.Row="2" Grid.Column="0" Orientation="Horizontal" Margin="4">
-                                        <TextBlock Text="최종 자본금:" FontWeight="Bold" Margin="0,0,8,0"/>
-                                        <TextBlock Text="{Binding SimFinalCapital, StringFormat={}{0:N0}}"/>
-                                    </StackPanel>
-
-                                    <StackPanel Grid.Row="3" Grid.Column="0" Orientation="Horizontal" Margin="4">
-                                        <TextBlock Text="총 손익:" FontWeight="Bold" Margin="0,0,8,0"/>
-                                        <TextBlock Text="{Binding SimTotalProfit, StringFormat={}{0:N0}}"/>
-                                    </StackPanel>
-
-                                    <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Margin="16,4,4,4">
-                                        <TextBlock Text="수익률:" FontWeight="Bold" Margin="0,0,8,0"/>
-                                        <TextBlock Text="{Binding SimProfitRate, StringFormat={}{0:P2}}"/>
-                                    </StackPanel>
-                                    
-                                    <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Margin="16,4,4,4">
-                                        <TextBlock Text="승률:" FontWeight="Bold" Margin="0,0,8,0"/>
-                                        <TextBlock Text="{Binding SimWinRate, StringFormat={}{0:P2}}"/>
-                                    </StackPanel>
-
-                                    <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Margin="16,4,4,4">
-                                        <TextBlock Text="매수/매도:" FontWeight="Bold" Margin="0,0,8,0"/>
-                                        <TextBlock Text="{Binding SimBuyCount}"/>
-                                        <TextBlock Text=" / "/>
-                                        <TextBlock Text="{Binding SimSellCount}"/>
-                                    </StackPanel>
-
-                                    <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Margin="16,4,4,4">
-                                        <TextBlock Text="완료 거래:" FontWeight="Bold" Margin="0,0,8,0"/>
-                                        <TextBlock Text="{Binding SimTotalTrades}"/>
-                                        <TextBlock Text="  미청산:" FontWeight="Bold" Margin="12,0,8,0"/>
-                                        <TextBlock Text="{Binding SimOpenPositionStatus}"/>
-                                    </StackPanel>
-                                </Grid>
-                            </GroupBox>
-
-                        </Grid>
-                        <!-- 과거 데이터 -->
-                        <TabControl x:Name="HistoryTabs" Background="{DynamicResource Brush.CardAlt}" Grid.Row="1">
-                          <TabItem Header="과거 데이터">
-                            <Grid>
+                    <WrapPanel x:Name="DetailSettings" Margin="4,4,0,0" UseLayoutRounding="True" TextElement.FontSize="13">
+                        <GroupBox Header="종목 정보" Width="172" Style="{StaticResource DetailSection}">
+                            <Grid DataContext="{Binding SelectedWatchlist.Stock}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="60"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="36"/>
+                                    <ColumnDefinition Width="38"/>
+                                </Grid.ColumnDefinitions>
                                 <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" /> <!-- Button -->
-                                    <RowDefinition Height="*" />
+                                    <RowDefinition Height="22"/>
+                                    <RowDefinition Height="22"/>
+                                    <RowDefinition Height="22"/>
+                                    <RowDefinition Height="22"/>
                                 </Grid.RowDefinitions>
-                                <Button Content="조회" Command="{Binding QueryChartDataCommand}" HorizontalAlignment="Left" Grid.Row="0" Margin="0,0,0,6" />
-                                <Grid Grid.Row="1">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="2*" MinWidth="180" />
-                                        <ColumnDefinition Width="8" />
-                                        <ColumnDefinition Width="3*" MinWidth="220" />
-                                    </Grid.ColumnDefinitions>
-                                    <DataGrid
-                                        ItemsSource="{Binding ChartData}"
-                                        AutoGenerateColumns="False"
-                                        IsReadOnly="True"
-                                        CanUserResizeColumns="True"
-                                        HeadersVisibility="Column"
-                                        Foreground="{DynamicResource Brush.TextPrimary}"
-                                        Background="{DynamicResource Brush.CardAlt}"
-                                        BorderBrush="{DynamicResource Brush.Border}"
-                                        BorderThickness="1"
-                                        ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                                        Grid.Column="0">
-                                        <DataGrid.Columns>
-                                            <DataGridTextColumn Header="종목코드" Binding="{Binding shcode}" Width="Auto" />
-                                            <DataGridTextColumn Header="날짜" Binding="{Binding date}" Width="Auto" />
-                                            <DataGridTextColumn Header="시가" Binding="{Binding open}" Width="Auto" />
-                                            <DataGridTextColumn Header="고가" Binding="{Binding high}" Width="Auto" />
-                                            <DataGridTextColumn Header="저가" Binding="{Binding low}" Width="Auto" />
-                                            <DataGridTextColumn Header="종가" Binding="{Binding close}" Width="Auto" />
-                                            <DataGridTextColumn Header="거래량" Binding="{Binding jdiff_vol}" Width="Auto" />
-                                            <DataGridTextColumn Header="거래대금" Binding="{Binding value}" Width="Auto" />
-                                            <!--<DataGridTextColumn Header="수정구분" Binding="{Binding jongchk}" Width="Auto" />
-                                            <DataGridTextColumn Header="수정비율" Binding="{Binding rate}" Width="Auto" />
-                                            <DataGridTextColumn Header="수정주가반영항목" Binding="{Binding pricechk}" Width="Auto" />
-                                            <DataGridTextColumn Header="수정비율반영거래대금" Binding="{Binding ratevalue}" Width="Auto" />-->
-                                            <DataGridTextColumn Header="등락구분" Binding="{Binding sign}" Width="*" />
-                                        </DataGrid.Columns>
-                                    </DataGrid>
-                                    <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Center" VerticalAlignment="Stretch"
-                                                  ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
-                                                  Background="{DynamicResource Brush.Border}" ShowsPreview="True" />
-                                    <charts:StockChart x:Name="HistoryChart" Grid.Column="2" Data="{Binding DisplayChart}"
-                                                       ShowIndicators="False" InitialVisibleBars="61" />
-                                </Grid>
+                                <TextBlock Text="종목명" Style="{StaticResource DetailLabel}"/>
+                                <TextBlock Grid.Column="1" Grid.ColumnSpan="3" Text="{Binding hname, FallbackValue=—}"
+                                           Style="{StaticResource DetailValue}"/>
+                                <TextBlock Grid.Row="1" Text="단축코드" Style="{StaticResource DetailLabel}"/>
+                                <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3" Text="{Binding shcode, FallbackValue=—}"
+                                           Style="{StaticResource DetailValue}"/>
+                                <TextBlock Grid.Row="2" Text="확장코드" Style="{StaticResource DetailLabel}"/>
+                                <TextBlock Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="3" Text="{Binding expcode, FallbackValue=—}"
+                                           Style="{StaticResource DetailValue}"/>
+                                <TextBlock Grid.Row="3" Text="ETF 구분" Style="{StaticResource DetailLabel}"/>
+                                <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding etfgubun, FallbackValue=—}" Style="{StaticResource DetailValue}"/>
+                                <TextBlock Grid.Row="3" Grid.Column="2" Text="구분" Style="{StaticResource DetailLabel}"/>
+                                <TextBlock Grid.Row="3" Grid.Column="3" Text="{Binding gubun, FallbackValue=—}" Style="{StaticResource DetailValue}"/>
                             </Grid>
-                          </TabItem>
-                          <TabItem Header="시뮬레이션 차트">
-                              <Grid>
-                                  <charts:StockChart x:Name="SimulationChart" Data="{Binding SimulationViewModel.SimulationChart}"
-                                                     ShowIndicators="False" InitialVisibleBars="120">
-                                      <charts:StockChart.Style>
-                                          <Style TargetType="charts:StockChart" BasedOn="{StaticResource ThemedStockChart}">
-                                              <Style.Triggers>
-                                                  <Trigger Property="Data" Value="{x:Null}">
-                                                      <Setter Property="Visibility" Value="Hidden" />
-                                                  </Trigger>
-                                              </Style.Triggers>
-                                          </Style>
-                                      </charts:StockChart.Style>
-                                  </charts:StockChart>
-                                  <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" Text="시뮬레이션을 시작하면 전략 차트가 표시됩니다.">
-                                      <TextBlock.Style>
-                                          <Style TargetType="TextBlock">
-                                              <Setter Property="Visibility" Value="Collapsed"/>
-                                              <Style.Triggers>
-                                                  <DataTrigger Binding="{Binding SimulationViewModel.SimulationChart}" Value="{x:Null}">
-                                                      <Setter Property="Visibility" Value="Visible"/>
-                                                  </DataTrigger>
-                                              </Style.Triggers>
-                                          </Style>
-                                      </TextBlock.Style>
-                                  </TextBlock>
-                              </Grid>
-                          </TabItem>
-                          <TabItem Header="거래별 원장">
-                              <views:PerformanceLedgerPanel CurrentRunOnly="True" Report="{Binding SimulationViewModel.Report}"/>
-                          </TabItem>
-                          <TabItem Header="AI 판단">
-                              <views:InstrumentResearchPanel x:Name="ResearchDetails" />
-                          </TabItem>
-                        </TabControl>
-                    </Grid>
+                        </GroupBox>
+                        <GroupBox x:Name="StrategySettings" Header="전략" Width="168" Style="{StaticResource DetailSection}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="56"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="22"/>
+                                    <RowDefinition Height="22"/>
+                                    <RowDefinition Height="22"/>
+                                </Grid.RowDefinitions>
+                                <TextBlock Text="주전략" Style="{StaticResource DetailLabel}"/>
+                                <ComboBox Grid.Column="1" MinHeight="0" Margin="0,1" Padding="5,0,0,0"
+                                          ItemsSource="{Binding MainStrategyFiles}" SelectedValue="{Binding SelectedMainStrategyFile, Mode=TwoWay}"
+                                          ToolTip="{Binding SelectedMainStrategyFile}" AutomationProperties.Name="주전략"/>
+                                <TextBlock Grid.Row="1" Text="매도전략" Style="{StaticResource DetailLabel}"/>
+                                <ComboBox Grid.Row="1" Grid.Column="1" MinHeight="0" Margin="0,1" Padding="5,0,0,0"
+                                          ItemsSource="{Binding SellStrategyFiles}" SelectedValue="{Binding SelectedSellStrategyFile, Mode=TwoWay}"
+                                          ToolTip="{Binding SelectedSellStrategyFile}" AutomationProperties.Name="매도전략"/>
+                                <TextBlock Grid.Row="2" Text="매수전략" Style="{StaticResource DetailLabel}"/>
+                                <ComboBox Grid.Row="2" Grid.Column="1" MinHeight="0" Margin="0,1" Padding="5,0,0,0"
+                                          ItemsSource="{Binding BuyStrategyFiles}" SelectedValue="{Binding SelectedBuyStrategyFile, Mode=TwoWay}"
+                                          ToolTip="{Binding SelectedBuyStrategyFile}" AutomationProperties.Name="매수전략"/>
+                            </Grid>
+                        </GroupBox>
+                        <GroupBox Header="시뮬레이션" Width="194" Style="{StaticResource DetailSection}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="68"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="22"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <TextBlock Text="초기 자본금" Style="{StaticResource DetailLabel}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding SimulationSeedMoney, StringFormat='{}{0:N0} 원'}"
+                                           Style="{StaticResource DetailValue}" Padding="5,0,0,0"/>
+                                <TextBlock Grid.Row="1" Text="시작일" Style="{StaticResource DetailLabel}"/>
+                                <DatePicker Grid.Row="1" Grid.Column="1" MinHeight="0" Padding="5,5,0,0" Margin="0,1"
+                                            SelectedDateFormat="Short" AutomationProperties.Name="시작일"
+                                            SelectedDate="{Binding SimulationStartDate, Mode=TwoWay}"/>
+                                <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,3,0,0">
+                                    <Button Content="시뮬레이션 시작" Command="{Binding StartSimulationCommand}" Margin="0,0,4,0"
+                                            Style="{StaticResource DetailButton}"/>
+                                    <Button Content="초기화" Command="{Binding ResetSimulationCommand}" Style="{StaticResource DetailButton}"/>
+                                </StackPanel>
+                            </Grid>
+                        </GroupBox>
+                        <GroupBox Header="시뮬레이션 결과" Width="276" Style="{StaticResource DetailSection}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="68"/>
+                                    <ColumnDefinition Width="3*"/>
+                                    <ColumnDefinition Width="10"/>
+                                    <ColumnDefinition Width="59"/>
+                                    <ColumnDefinition Width="2*"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="22"/>
+                                    <RowDefinition Height="22"/>
+                                    <RowDefinition Height="22"/>
+                                    <RowDefinition Height="22"/>
+                                    <RowDefinition Height="22"/>
+                                </Grid.RowDefinitions>
+                                <TextBlock Text="종목명" Style="{StaticResource DetailLabel}"/>
+                                <TextBlock Grid.Column="1" Grid.ColumnSpan="4" Text="{Binding SimStockName, FallbackValue=—}"
+                                           Style="{StaticResource DetailValue}"/>
+                                <TextBlock Grid.Row="1" Text="시작 자본금" Style="{StaticResource DetailLabel}"/>
+                                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding SimInitialCapital, StringFormat=N0, FallbackValue=—}"
+                                           Style="{StaticResource ResultValue}"/>
+                                <TextBlock Grid.Row="1" Grid.Column="3" Text="수익률" Style="{StaticResource DetailLabel}"/>
+                                <TextBlock Grid.Row="1" Grid.Column="4" Text="{Binding SimProfitRate, StringFormat=P2, FallbackValue=—}"
+                                           Style="{StaticResource ResultValue}"/>
+                                <TextBlock Grid.Row="2" Text="최종 자본금" Style="{StaticResource DetailLabel}"/>
+                                <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding SimFinalCapital, StringFormat=N0, FallbackValue=—}"
+                                           Style="{StaticResource ResultValue}"/>
+                                <TextBlock Grid.Row="2" Grid.Column="3" Text="승률" Style="{StaticResource DetailLabel}"/>
+                                <TextBlock Grid.Row="2" Grid.Column="4" Text="{Binding SimWinRate, StringFormat=P2, FallbackValue=—}"
+                                           Style="{StaticResource ResultValue}"/>
+                                <TextBlock Grid.Row="3" Text="총 손익" Style="{StaticResource DetailLabel}"/>
+                                <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding SimTotalProfit, StringFormat=N0, FallbackValue=—}"
+                                           Style="{StaticResource ResultValue}"/>
+                                <TextBlock Grid.Row="3" Grid.Column="3" Text="매수/매도" Style="{StaticResource DetailLabel}"/>
+                                <TextBlock Grid.Row="3" Grid.Column="4" Style="{StaticResource ResultValue}">
+                                    <TextBlock.Text>
+                                        <MultiBinding StringFormat="{}{0} / {1}" FallbackValue="—">
+                                            <Binding Path="SimBuyCount"/>
+                                            <Binding Path="SimSellCount"/>
+                                        </MultiBinding>
+                                    </TextBlock.Text>
+                                </TextBlock>
+                                <TextBlock Grid.Row="4" Text="미청산" Style="{StaticResource DetailLabel}"/>
+                                <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding SimOpenPositionStatus, FallbackValue=—}"
+                                           Style="{StaticResource ResultValue}"/>
+                                <TextBlock Grid.Row="4" Grid.Column="3" Text="완료 거래" Style="{StaticResource DetailLabel}"/>
+                                <TextBlock Grid.Row="4" Grid.Column="4" Text="{Binding SimTotalTrades, FallbackValue=—}"
+                                           Style="{StaticResource ResultValue}"/>
+                            </Grid>
+                        </GroupBox>
+                    </WrapPanel>
+                    <TabControl x:Name="HistoryTabs" Background="{DynamicResource Brush.CardAlt}" Grid.Row="1">
+                      <TabItem Header="과거 데이터">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" /> <!-- Button -->
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <Button Content="조회" Command="{Binding QueryChartDataCommand}" HorizontalAlignment="Left" Grid.Row="0" Margin="0,0,0,6" />
+                            <Grid Grid.Row="1">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="2*" MinWidth="180" />
+                                    <ColumnDefinition Width="8" />
+                                    <ColumnDefinition Width="3*" MinWidth="220" />
+                                </Grid.ColumnDefinitions>
+                                <DataGrid
+                                    ItemsSource="{Binding ChartData}"
+                                    AutoGenerateColumns="False"
+                                    IsReadOnly="True"
+                                    CanUserResizeColumns="True"
+                                    HeadersVisibility="Column"
+                                    Foreground="{DynamicResource Brush.TextPrimary}"
+                                    Background="{DynamicResource Brush.CardAlt}"
+                                    BorderBrush="{DynamicResource Brush.Border}"
+                                    BorderThickness="1"
+                                    ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                    Grid.Column="0">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="종목코드" Binding="{Binding shcode}" Width="Auto" />
+                                        <DataGridTextColumn Header="날짜" Binding="{Binding date}" Width="Auto" />
+                                        <DataGridTextColumn Header="시가" Binding="{Binding open}" Width="Auto" />
+                                        <DataGridTextColumn Header="고가" Binding="{Binding high}" Width="Auto" />
+                                        <DataGridTextColumn Header="저가" Binding="{Binding low}" Width="Auto" />
+                                        <DataGridTextColumn Header="종가" Binding="{Binding close}" Width="Auto" />
+                                        <DataGridTextColumn Header="거래량" Binding="{Binding jdiff_vol}" Width="Auto" />
+                                        <DataGridTextColumn Header="거래대금" Binding="{Binding value}" Width="Auto" />
+                                        <!--<DataGridTextColumn Header="수정구분" Binding="{Binding jongchk}" Width="Auto" />
+                                        <DataGridTextColumn Header="수정비율" Binding="{Binding rate}" Width="Auto" />
+                                        <DataGridTextColumn Header="수정주가반영항목" Binding="{Binding pricechk}" Width="Auto" />
+                                        <DataGridTextColumn Header="수정비율반영거래대금" Binding="{Binding ratevalue}" Width="Auto" />-->
+                                        <DataGridTextColumn Header="등락구분" Binding="{Binding sign}" Width="*" />
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                                <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Center" VerticalAlignment="Stretch"
+                                              ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
+                                              Background="{DynamicResource Brush.Border}" ShowsPreview="True" />
+                                <charts:StockChart x:Name="HistoryChart" Grid.Column="2" Data="{Binding DisplayChart}"
+                                                   ShowIndicators="False" InitialVisibleBars="61" />
+                            </Grid>
+                        </Grid>
+                      </TabItem>
+                      <TabItem Header="시뮬레이션 차트">
+                          <Grid>
+                              <charts:StockChart x:Name="SimulationChart" Data="{Binding SimulationViewModel.SimulationChart}"
+                                                 ShowIndicators="False" InitialVisibleBars="120">
+                                  <charts:StockChart.Style>
+                                      <Style TargetType="charts:StockChart" BasedOn="{StaticResource ThemedStockChart}">
+                                          <Style.Triggers>
+                                              <Trigger Property="Data" Value="{x:Null}">
+                                                  <Setter Property="Visibility" Value="Hidden" />
+                                              </Trigger>
+                                          </Style.Triggers>
+                                      </Style>
+                                  </charts:StockChart.Style>
+                              </charts:StockChart>
+                              <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" Text="시뮬레이션을 시작하면 전략 차트가 표시됩니다.">
+                                  <TextBlock.Style>
+                                      <Style TargetType="TextBlock">
+                                          <Setter Property="Visibility" Value="Collapsed"/>
+                                          <Style.Triggers>
+                                              <DataTrigger Binding="{Binding SimulationViewModel.SimulationChart}" Value="{x:Null}">
+                                                  <Setter Property="Visibility" Value="Visible"/>
+                                              </DataTrigger>
+                                          </Style.Triggers>
+                                      </Style>
+                                  </TextBlock.Style>
+                              </TextBlock>
+                          </Grid>
+                      </TabItem>
+                      <TabItem Header="거래별 원장">
+                          <views:PerformanceLedgerPanel CurrentRunOnly="True" Report="{Binding SimulationViewModel.Report}"/>
+                      </TabItem>
+                      <TabItem Header="AI 판단">
+                          <views:InstrumentResearchPanel x:Name="ResearchDetails" />
+                      </TabItem>
+                    </TabControl>
                 </Grid>
             </Border>
         </Grid>

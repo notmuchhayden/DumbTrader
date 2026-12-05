@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace DumbTrader.Services
 {
-    /// <summary>저장된 해외선물 봉과 사용자 main 전략으로 단일 계약의 현금결제 시뮬레이션을 수행한다.</summary>
+    /// <summary>저장된 해외선물 봉과 사용자 전략으로 단일 계약의 현금결제 시뮬레이션을 수행한다.</summary>
     public sealed class OFutureSimulationService
     {
         private sealed record SimulationBar(
@@ -62,6 +62,10 @@ namespace DumbTrader.Services
             StrategyEvolutionOptions.ValidateCosts(costs);
 
             var scriptCode = await _strategyService.LoadMainScriptAsync(assignment, cancellationToken).ConfigureAwait(false);
+            var buyFile = assignment.BuyStrategyPath;
+            var sellFile = assignment.SellStrategyPath;
+            var buyCode = await _strategyService.LoadSideScriptAsync(buyFile, "buy", cancellationToken).ConfigureAwait(false);
+            var sellCode = await _strategyService.LoadSideScriptAsync(sellFile, "sell", cancellationToken).ConfigureAwait(false);
             await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
             var bars = await LoadBarsAsync(db, contract.Symbol, intervalMinutes, cancellationToken).ConfigureAwait(false);
             if (bars.Count == 0)
@@ -138,15 +142,17 @@ namespace DumbTrader.Services
                 }
                 pending = null;
 
+                var trading = barDate >= startDate.Date;
                 var execution = await _strategyService.RunSimulationStepAsync(
-                    scriptCode, contract, simData, db, context, seedMoney + ledger.Realized,
+                    scriptCode, trading ? buyCode : null, trading ? sellCode : null,
+                    contract, simData, db, context, seedMoney + ledger.Realized,
                     Side(), Math.Abs(ledger.Position), cancellationToken).ConfigureAwait(false);
-                if (!execution.Success)
+                if (execution.MainResult is not { Success: true } main)
                     throw new InvalidOperationException($"전략 실행 실패 ({bar.Date} {bar.Time}): {execution.Action}");
 
-                if (barDate >= startDate.Date)
+                if (trading)
                 {
-                    if (execution.MainResult?.FuturePriceLevels is { } levels)
+                    if (main.FuturePriceLevels is { } levels)
                         priceGuide = new(levels, ledger.Position) { Strategy = strategy };
                     else if (priceGuide is not null)
                         priceGuide = priceGuide with { Position = ledger.Position };
@@ -154,19 +160,30 @@ namespace DumbTrader.Services
                     ledger.Mark(bar.Close);
                     lastTradingDate = bar.Timestamp;
                     chartBars.Add(new OFutureChartBar(bar.Timestamp, bar.Open, bar.High, bar.Low, bar.Close, bar.Volume));
-                    if (execution.MainResult?.Traces is { Count: > 0 } values)
+                    if (main.Traces is { Count: > 0 } values)
                         chartTraces.Add(new(contract.Symbol, strategy, bar.Timestamp, values.ToArray())
                             { IntervalMinutes = intervalMinutes });
                     if (execution.Action is "BUY" or "SELL")
                     {
-                        order = BarExecution.Signal(replayBar, instrument, execution.Action, execution.MainResult?.Count ?? 0);
-                        pending = new OFutureChartEvent(order.SignalId, bar.Timestamp, bar.Close,
-                            execution.MainResult?.Count ?? 0, execution.Action, OFutureChartEventKind.Signal,
-                            contract.Symbol, strategy, "모의")
+                        var sideFile = execution.Action == "BUY" ? buyFile : sellFile;
+                        if (execution.OrderResult is { Success: true, Traces.Count: > 0 } side)
+                            chartTraces.Add(new(contract.Symbol, sideFile, bar.Timestamp, side.Traces.ToArray())
+                                { IntervalMinutes = intervalMinutes });
+                        var quantity = execution.Success ? execution.OrderResult?.Count ?? main.Count : main.Count;
+                        var signalOrder = BarExecution.Signal(replayBar, instrument, execution.Action, quantity);
+                        var signal = new OFutureChartEvent(signalOrder.SignalId, bar.Timestamp, bar.Close,
+                            quantity, execution.Action, OFutureChartEventKind.Signal, contract.Symbol, strategy, "모의",
+                            Detail: execution.Success ? null : $"{sideFile} · {execution.OrderResult?.Message}")
                         {
                             RunId = runId, IntervalMinutes = intervalMinutes
                         };
-                        chartEvents.Add(pending);
+                        chartEvents.Add(signal);
+                        if (execution.Success)
+                        {
+                            order = signalOrder;
+                            pending = signal;
+                        }
+                        else orders.Add(signalOrder with { State = "strategy_rejected", Before = ledger.Position, After = ledger.Position });
                     }
                 }
             }
@@ -178,11 +195,14 @@ namespace DumbTrader.Services
             }
 
             var metrics = ledger.Metrics;
+            var sourceHash = buyCode is null && sellCode is null ? RoslynScriptRunner.ComputeHash(scriptCode)
+                : BarExecution.Hash(new { Main = scriptCode, Buy = buyCode, Sell = sellCode });
             var report = new ExecutionReport(runId, DateTimeOffset.UtcNow, "해외선물 상세", strategy,
-                RoslynScriptRunner.ComputeHash(scriptCode), BarExecution.Hash(new { intervalMinutes, bars }),
+                sourceHash, BarExecution.Hash(new { intervalMinutes, bars }),
                 BarExecution.Version, instrument, costs, maxContracts, seedMoney, seedMoney + metrics.NetProfit,
                 (zone is null ? "거래소 현지 시각 · 시간대 미상" : "UTC · " + zone.Id)
                     + (intervalMinutes == 0 ? " · 일봉 날짜 경계 추정" : ""), replayBars.ToArray(), orders.ToArray()) { FeeTerms = terms };
+            cancellationToken.ThrowIfCancellationRequested();
             _archive?.Save(report);
             return new OFutureSimulationRunResult(
                 contract.Symbol,
@@ -207,6 +227,8 @@ namespace DumbTrader.Services
                 Ledger = report,
                 Metrics = metrics,
                 IntervalMinutes = intervalMinutes,
+                BuyFillCount = orders.Count(order => order.Filled > 0 && order.Action == "BUY"),
+                SellFillCount = orders.Count(order => order.Filled > 0 && order.Action == "SELL"),
                 ChartBars = chartBars.AsReadOnly(),
                 ChartEvents = chartEvents.AsReadOnly(),
                 ChartTraces = chartTraces.AsReadOnly(),

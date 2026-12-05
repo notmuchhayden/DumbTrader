@@ -10,7 +10,8 @@ namespace DumbTrader.Services
     /// <summary>해외선물의 사용자 전략 신호를 Roslyn 스크립트로 계산한다. 이 서비스는 주문을 제출하지 않는다.</summary>
     public sealed class OFutureStrategyService
     {
-        private sealed record SavedStrategy(string Symbol, string MainStrategyPath);
+        private sealed record SavedStrategy(string Symbol, string MainStrategyPath,
+            string SellStrategyPath = "", string BuyStrategyPath = "");
 
         private readonly IDbContextFactory<DumbTraderDbContext> _dbFactory;
         private readonly OFutureDataService? _oFutureDataService;
@@ -19,7 +20,7 @@ namespace DumbTrader.Services
         private readonly RoslynScriptRunner _scriptRunner = new();
         private readonly string _configPath;
         private readonly Dictionary<string, OFutureStrategyAssignment> _assignments = new(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<string, string> _savedMainPaths = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, SavedStrategy> _savedStrategies = new(StringComparer.OrdinalIgnoreCase);
         private readonly object _assignmentsLock = new();
         private readonly ConcurrentDictionary<string, byte> _runningSymbols = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, Dictionary<string, object>> _liveContexts = new(StringComparer.OrdinalIgnoreCase);
@@ -58,9 +59,9 @@ namespace DumbTrader.Services
         {
             var assignment = FindAssignment(symbol);
             if (assignment is null)
-                return "전략 설정 없음 · 상세 화면의 ‘전략 / 시뮬레이션’에서 주전략을 선택하세요";
+                return "전략 설정 없음 · 상세 화면의 ‘전략’에서 주전략을 선택하세요";
             if (string.IsNullOrWhiteSpace(assignment.MainStrategyPath))
-                return "전략 미설정 · 상세 화면의 ‘전략 / 시뮬레이션’에서 주전략을 선택하세요";
+                return "전략 미설정 · 상세 화면의 ‘전략’에서 주전략을 선택하세요";
             if (ResolveMainScriptPath(assignment.MainStrategyPath) is null)
                 return $"전략 파일을 찾을 수 없음: {assignment.MainStrategyPath}";
             if (GetStrategyContractMismatch(assignment) is { } mismatch) return mismatch;
@@ -77,10 +78,11 @@ namespace DumbTrader.Services
                 lock (_assignmentsLock)
                 {
                     saved = _assignments.Values
-                        .Select(item => new SavedStrategy(item.Contract.Symbol, item.MainStrategyPath))
+                        .Select(item => new SavedStrategy(item.Contract.Symbol, item.MainStrategyPath,
+                            item.SellStrategyPath, item.BuyStrategyPath))
                         .ToList();
-                    _savedMainPaths.Clear();
-                    foreach (var item in saved) _savedMainPaths[item.Symbol] = item.MainStrategyPath;
+                    _savedStrategies.Clear();
+                    foreach (var item in saved) _savedStrategies[item.Symbol] = item;
                 }
                 File.WriteAllText(_configPath, JsonSerializer.Serialize(saved, new JsonSerializerOptions { WriteIndented = true }));
                 StrategyConfigurationUpdated?.Invoke(this, EventArgs.Empty);
@@ -168,6 +170,15 @@ namespace DumbTrader.Services
             return await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
         }
 
+        internal async Task<string?> LoadSideScriptAsync(string fileName, string side, CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(fileName)) return null;
+            var path = ResolveScriptPath(fileName, side);
+            if (path is null)
+                throw new InvalidOperationException($"{(side == "buy" ? "매수" : "매도")}전략 파일을 찾을 수 없습니다: {fileName}");
+            return await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+        }
+
         public Task<StrategyExecutionResult> RunSimulationStepAsync(
             string scriptCode,
             OFutureContract contract,
@@ -178,9 +189,30 @@ namespace DumbTrader.Services
             string positionSide,
             long positionQuantity,
             CancellationToken cancellationToken = default)
-            => RunMainScriptAsync(scriptCode, contract, bar, dbContext, simulationContext,
-                isSimulation: true, seedMoney: capital, cancellationToken: cancellationToken,
-                positionSide: positionSide, positionQuantity: positionQuantity, offload: false);
+            => RunSimulationStepAsync(scriptCode, null, null, contract, bar, dbContext, simulationContext,
+                capital, positionSide, positionQuantity, cancellationToken);
+
+        internal async Task<StrategyExecutionResult> RunSimulationStepAsync(
+            string mainCode, string? buyCode, string? sellCode, OFutureContract contract, OFutureRealData bar,
+            DumbTraderDbContext db, Dictionary<string, object> context, double capital, string positionSide,
+            long positionQuantity, CancellationToken cancellationToken)
+        {
+            var globals = CreateGlobals(contract, bar, db, context, true, capital, positionSide, positionQuantity);
+            var execution = await RunMainScriptAsync(mainCode, globals, false, cancellationToken).ConfigureAwait(false);
+            if (execution.MainResult is not { Success: true, Message: "BUY" or "SELL" } signal)
+                return execution;
+            var sideCode = signal.Message == "BUY" ? buyCode : sellCode;
+            if (sideCode is null) return execution;
+
+            globals.MainSignal = signal;
+            var value = await _scriptRunner.RunScriptAsync(sideCode, globals, TimeSpan.FromSeconds(20), cancellationToken)
+                .ConfigureAwait(false);
+            if (value is not ScriptResult sideResult)
+                throw new InvalidOperationException("해외선물 매수·매도전략이 ScriptResult를 반환하지 않았습니다.");
+            if (sideResult.Success && sideResult.Message != signal.Message && sideResult.Message != "HOLD")
+                throw new InvalidOperationException($"{signal.Message} 보조전략이 지원하지 않는 신호를 반환했습니다: {sideResult.Message}");
+            return execution with { Success = sideResult.Success && sideResult.Message == signal.Message, OrderResult = sideResult };
+        }
 
         public void ResetLiveContext(string symbol) => _liveContexts.TryRemove(symbol, out _);
 
@@ -246,7 +278,7 @@ namespace DumbTrader.Services
                     result.MainResult?.Count ?? 0, sourceHash, observedAtUtc);
         }
 
-        private async Task<StrategyExecutionResult> RunMainScriptAsync(
+        private Task<StrategyExecutionResult> RunMainScriptAsync(
             string code,
             OFutureContract contract,
             OFutureRealData realData,
@@ -259,8 +291,13 @@ namespace DumbTrader.Services
             long positionQuantity = 0,
             bool offload = true,
             int? completedBarInterval = null)
-        {
-            var globals = new OFutureStrategyGlobals
+            => RunMainScriptAsync(code, CreateGlobals(contract, realData, dbContext, context, isSimulation,
+                seedMoney, positionSide, positionQuantity, completedBarInterval), offload, cancellationToken);
+
+        private OFutureStrategyGlobals CreateGlobals(OFutureContract contract, OFutureRealData realData,
+            DumbTraderDbContext dbContext, Dictionary<string, object> context, bool isSimulation,
+            double seedMoney, string positionSide, long positionQuantity, int? completedBarInterval = null)
+            => new()
             {
                 Contract = contract,
                 RealData = realData,
@@ -275,6 +312,9 @@ namespace DumbTrader.Services
                 Context = context
             };
 
+        private async Task<StrategyExecutionResult> RunMainScriptAsync(string code, OFutureStrategyGlobals globals,
+            bool offload, CancellationToken cancellationToken)
+        {
             var timeout = TimeSpan.FromSeconds(offload ? 5 : 20);
             var scriptValue = offload
                 ? await Task.Run(() => _scriptRunner.RunScriptAsync(code, globals, timeout, cancellationToken),
@@ -287,14 +327,16 @@ namespace DumbTrader.Services
             return new StrategyExecutionResult(scriptResult.Success, scriptResult.Message, scriptResult, null);
         }
 
-        private string? ResolveMainScriptPath(string fileName)
+        private static string? ResolveMainScriptPath(string fileName) => ResolveScriptPath(fileName, "main");
+
+        private static string? ResolveScriptPath(string fileName, string kind)
         {
             if (string.IsNullOrWhiteSpace(fileName) || Path.GetFileName(fileName) != fileName
                 || !string.Equals(Path.GetExtension(fileName), ".cs", StringComparison.OrdinalIgnoreCase))
                 return null;
-            if (StrategySourceFiles.Installed.FindFutureMain(fileName) is { } generated)
+            if (kind == "main" && StrategySourceFiles.Installed.FindFutureMain(fileName) is { } generated)
                 return generated.Path;
-            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "strategy", "ofuture", "main", fileName);
+            var path = Path.Combine(AppContext.BaseDirectory, "strategy", "ofuture", kind, fileName);
             return File.Exists(path) ? path : null;
         }
 
@@ -306,7 +348,7 @@ namespace DumbTrader.Services
                 var saved = JsonSerializer.Deserialize<List<SavedStrategy>>(File.ReadAllText(_configPath));
                 if (saved is null) return;
                 foreach (var item in saved.Where(item => !string.IsNullOrWhiteSpace(item.Symbol)))
-                    _savedMainPaths[item.Symbol] = item.MainStrategyPath ?? string.Empty;
+                    _savedStrategies[item.Symbol] = item;
             }
             catch (Exception ex)
             {
@@ -341,10 +383,13 @@ namespace DumbTrader.Services
                             continue;
                         }
 
+                        var saved = _savedStrategies.GetValueOrDefault(contract.Symbol);
                         var assignment = new OFutureStrategyAssignment
                         {
                             Contract = contract,
-                            MainStrategyPath = _savedMainPaths.GetValueOrDefault(contract.Symbol, string.Empty)
+                            MainStrategyPath = saved?.MainStrategyPath ?? string.Empty,
+                            SellStrategyPath = saved?.SellStrategyPath ?? string.Empty,
+                            BuyStrategyPath = saved?.BuyStrategyPath ?? string.Empty
                         };
                         _assignments[contract.Symbol] = assignment;
                         StrategyContracts.Add(assignment);

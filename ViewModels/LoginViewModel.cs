@@ -11,8 +11,9 @@ namespace DumbTrader.ViewModels
     {
         private readonly IXASessionService _sessionService;
         private readonly LoginService _loginService;
+        private readonly AccountQuerySession _accountQueries;
 
-        private string _username;
+        private string _username = string.Empty;
         public string Username
         {
             get => _username;
@@ -23,7 +24,7 @@ namespace DumbTrader.ViewModels
             }
         }
 
-        private string _password;
+        private string _password = string.Empty;
         public string Password
         {
             get => _password;
@@ -44,12 +45,15 @@ namespace DumbTrader.ViewModels
         public ICommand LoginCommand { get; }
 
         private Window? _loginWindow = null;
+        private bool _isLoggingIn;
 
-        public LoginViewModel(IXASessionService sessionService, LoginService loginService)
+        internal LoginViewModel(IXASessionService sessionService, LoginService loginService, AccountQuerySession accountQueries)
         {
             _sessionService = sessionService;
             _sessionService.AddLoginEventHandler(LoginResultHandler);
+            _sessionService.AddDisconnectEventHandler(LoginDisconnected);
             _loginService = loginService ?? throw new ArgumentNullException(nameof(loginService));
+            _accountQueries = accountQueries;
             
 
             // try to load saved login
@@ -66,12 +70,12 @@ namespace DumbTrader.ViewModels
 
         private bool CanExecuteLogin(object? parameter)
         {
-            return !string.IsNullOrWhiteSpace(Username) && !string.IsNullOrWhiteSpace(Password);
+            return !_isLoggingIn && !string.IsNullOrWhiteSpace(Username) && !string.IsNullOrWhiteSpace(Password);
         }
 
         private void ExecuteLogin(object? parameter)
         {
-            // 실제 서버 연결 및 로그인 코드는 개발 버전에서 비활성화
+            _accountQueries.Clear();
             if (!_sessionService.Connect("demo.ebestsec.co.kr", 20001))
             {
                 int err = _session_service_GetLastErrorFallback();
@@ -79,14 +83,18 @@ namespace DumbTrader.ViewModels
                 return;
             }
 
-            if (_sessionService.Login(Username, Password, "", 0, false))
+            var username = Username;
+            var password = Password;
+            _loginWindow = parameter as Window;
+            SetLoggingIn(true);
+            if (_accountQueries.Login(username, password))
             {
                 if (SavePassword)
                 {
                     var login = new LoginModel
                     {
-                        Id = Username,
-                        Password = Password
+                        Id = username,
+                        Password = password
                     };
                     _loginService.SaveLogin(login);
                 }
@@ -94,43 +102,45 @@ namespace DumbTrader.ViewModels
                 {
                     _loginService.DeleteLogin();
                 }
-
-                if (parameter is Window loginWindow)
-                {
-                    _loginWindow = loginWindow;
-                }
             }
             else
             {
+                _loginWindow = null;
+                SetLoggingIn(false);
                 int err = _sessionService.GetLastError();
                 MessageBox.Show($"로그인 실패: {_sessionService.GetErrorMessage(err)}", "오류", MessageBoxButton.OK, MessageBoxImage.Error);
             }
-
-
-            // 개발 버전: 로그인 버튼 클릭 시 바로 성공 처리
-            //if (parameter is Window loginWindow)
-            //{
-            //    _loginWindow = loginWindow;
-            //    LoginResultHandler("0000", "Success");
-            //}
         }
 
         // 로그인 결과 핸들러
-        void LoginResultHandler(string code, string msg)
+        private void LoginResultHandler(string code, string msg)
         {
+            var window = _loginWindow;
+            _loginWindow = null;
+            SetLoggingIn(false);
             if (code == "0000") // code 0000은 성공을 의미
             {
-                if (_loginWindow != null)
-                {
-                    _loginWindow.DialogResult = true;
-                    _loginWindow.Close();
-                    _loginWindow = null;
-                }
+                _sessionService.RemoveLoginEventHandler(LoginResultHandler);
+                _sessionService.RemoveDisconnectEventHandler(LoginDisconnected);
+                Password = string.Empty;
+                if (window is not null) window.DialogResult = true;
             }
             else
             {
                 MessageBox.Show($"로그인 실패: {msg}", "오류", MessageBoxButton.OK, MessageBoxImage.Error);
             }
+        }
+
+        private void LoginDisconnected()
+        {
+            _loginWindow = null;
+            SetLoggingIn(false);
+        }
+
+        private void SetLoggingIn(bool value)
+        {
+            _isLoggingIn = value;
+            (LoginCommand as RelayCommand)?.RaiseCanExecuteChanged();
         }
 
         private int _session_service_GetLastErrorFallback()

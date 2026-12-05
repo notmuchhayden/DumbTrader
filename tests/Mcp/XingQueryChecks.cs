@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows.Threading;
 using DumbTrader.Mcp;
+using DumbTrader.Models;
 using DumbTrader.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -63,6 +64,7 @@ internal static class XingQueryChecks
             await ReconnectAsync(dispatcher, executor, sessionState, sender, token);
             await TimeoutAndErrorAsync(dispatcher, executor, sender, token);
             await BalanceAccountScopeAsync(dispatcher, executor, session, sender, token);
+            await SummaryBalancesAsync(dispatcher, executor, session, sender, token);
             await StockMappingAsync(dispatcher, executor, sender, token);
             await AnalysisAsync(dispatcher, executor, sender, token);
             Console.WriteLine("Xing TR checks passed (inventory, coalescing and cache, rate limits, MCP grants and continuation, reconnect, account scope, stock storage, analysis evidence).");
@@ -76,7 +78,7 @@ internal static class XingQueryChecks
     }
 
     private static readonly string[] Resources = ["t1101", "t8407", "t1302", "t8410", "t8430", "o3101", "o3103", "o3104",
-        "o3105", "o3106", "o3107", "o3108", "CSPAQ12300", "CIDBQ03000", "FOCCQ33600", "t1702", "t1901", "t1405"];
+        "o3105", "o3106", "o3107", "o3108", "CSPAQ12300", "CFOBQ10500", "CIDBQ03000", "FOCCQ33600", "t1702", "t1901", "t1405"];
 
     private static void VerifyResourceDirectory()
     {
@@ -519,6 +521,73 @@ internal static class XingQueryChecks
         Check(result.Success && result.Rows is [{ Deposit: "250.00", CurrencyCode: "USD" }], "only the selected account's rows are published");
     }
 
+    private static async Task SummaryBalancesAsync(Dispatcher dispatcher, XingQueryExecutor executor, IXASessionService session,
+        FakeBroker sender, CancellationToken token)
+    {
+        var proxy = (SessionProxy)session;
+        using var login = await dispatcher.InvokeAsync(() => new AccountQuerySession(session)).Task;
+        var service = new AccountBalanceService(executor, session, login, new OFutureBalanceService(executor, new LoggingService(), session));
+        const string testPassword = "test1234";
+        var stock = new AccountInfo { AccountNumber = proxy.Accounts[0], AccountDetailName = "종합매매" };
+        var domestic = new AccountInfo { AccountNumber = proxy.Accounts[1], AccountDetailName = "선물옵션" };
+        var overseas = new AccountInfo { AccountNumber = "5555555503", AccountDetailName = "해외선물" };
+        proxy.Accounts = [.. proxy.Accounts, overseas.AccountNumber];
+        await dispatcher.InvokeAsync(() =>
+        {
+            Check(login.Login("fixture", testPassword) && login.Password is null, "password becomes available after authentication only");
+            proxy.CompleteLogin("9000");
+            Check(login.Password is null, "failed login clears the pending password");
+            Check(login.Login("fixture", testPassword), "second login accepted");
+            proxy.Login();
+            Check(login.Password == testPassword, "authenticated session retains its login password for read-only account TRs");
+        }).Task;
+
+        var stockResult = service.QueryAsync(stock, token);
+        await ReplyAsync("CSPAQ12300", stock.AccountNumber, "Pwd", new() { ["Dps"] = "12345" });
+        Check((await stockResult).Sections is [{ Currency: "KRW", Items: [{ Label: "예수금", Value: "12,345" }] }],
+            "stock balance is mapped to its own account");
+
+        var domesticResult = service.QueryAsync(domestic, token);
+        await ReplyAsync("CFOBQ10500", domestic.AccountNumber, "Pwd", new() { ["Mgn"] = "5678" });
+        Check((await domesticResult).Sections is [{ Currency: "KRW", Items: [{ Label: "증거금", Value: "5,678" }] }],
+            "domestic futures margin is mapped from its own balance TR");
+
+        var overseasResult = service.QueryAsync(overseas, token);
+        var request = await sender.NextAsync(token);
+        Check(request.Code == "CIDBQ03000" && request.Input["AcntNo"] == overseas.AccountNumber && request.Input["AcntPwd"] == testPassword,
+            "overseas account uses the login password without another login");
+        await dispatcher.InvokeAsync(() => request.Query.RespondRows("CIDBQ03000OutBlock2",
+            new() { ["AcntNo"] = overseas.AccountNumber, ["CrcyObjCode"] = "USD", ["OvrsFutsDps"] = "125.00" },
+            new() { ["AcntNo"] = overseas.AccountNumber, ["CrcyObjCode"] = "HKD", ["OvrsFutsDps"] = "250.00" })).Task;
+        Check((await overseasResult).Sections.Select(row => row.Currency).SequenceEqual(["USD", "HKD"]), "all account currencies are kept");
+
+        var start = new DateTime(2026, 11, 1);
+        var end = new DateTime(2026, 11, 30);
+        var period = service.QueryStockReturnAsync(stock, start, end, token);
+        await ReplyAsync("FOCCQ33600", stock.AccountNumber, "Pwd", new() { ["InvstErnrat"] = "1.25", ["InvstPlAmt"] = "10" });
+        Check(await period is { Rate: 1.25m, Profit: 10 }, "period return reuses the active password");
+        var unsupported = await service.QueryAsync(new AccountInfo { AccountDetailName = "테스트 기타" }, token);
+        Check(unsupported.Sections.Count == 0 && unsupported.Status.Length > 0 && !sender.TryTake(),
+            "unmapped account type has its own status and sends no balance request");
+
+        await dispatcher.InvokeAsync(proxy.Disconnect).Task;
+        Check(login.Password is null && (await service.QueryAsync(overseas, token)).Sections.Count == 0 && !sender.TryTake(),
+            "disconnect clears the password and blocks balance requests");
+        await dispatcher.InvokeAsync(proxy.Login).Task;
+
+        async Task ReplyAsync(string code, string account, string passwordField, Dictionary<string, string> output)
+        {
+            var sent = await sender.NextAsync(token);
+            Check(sent.Code == code && sent.Input["AcntNo"] == account && sent.Input[passwordField] == testPassword,
+                "request uses the current session's account number and login password");
+            await dispatcher.InvokeAsync(() =>
+            {
+                sent.Query.Output[code + "OutBlock1"] = [new() { ["AcntNo"] = account }];
+                sent.Query.Respond(code + "OutBlock2", output);
+            }).Task;
+        }
+    }
+
     private static async Task StockMappingAsync(Dispatcher dispatcher, XingQueryExecutor executor, FakeBroker sender, CancellationToken token)
     {
         var directory = Directory.CreateTempSubdirectory("dumbtrader-xing-stock-test-");
@@ -719,10 +788,11 @@ internal static class XingQueryChecks
 
     public class SessionProxy : DispatchProxy
     {
-        private readonly Dictionary<string, Delegate> _handlers = [];
+        private readonly Dictionary<string, Delegate?> _handlers = [];
         internal string[] Accounts { get; set; } = [];
-        internal void Disconnect() => _handlers["Disconnect"].DynamicInvoke();
-        internal void Login() => _handlers["Login"].DynamicInvoke("0000", "");
+        internal void Disconnect() => _handlers.GetValueOrDefault("Disconnect")?.DynamicInvoke();
+        internal void Login() => CompleteLogin("0000");
+        internal void CompleteLogin(string code) => _handlers.GetValueOrDefault("Login")?.DynamicInvoke(code, "");
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
@@ -730,8 +800,11 @@ internal static class XingQueryChecks
             if (name == "get_IsConnected") return true;
             if (name == "GetAccountListCount") return Accounts.Length;
             if (name == "GetAccountList") return Accounts[(int)args![0]!];
-            if (name.StartsWith("Add", StringComparison.Ordinal)) _handlers[name[3..^12]] = (Delegate)args![0]!;
-            if (name.StartsWith("Remove", StringComparison.Ordinal)) _handlers.Remove(name[6..^12]);
+            if (name == "Login") return true;
+            if (name.StartsWith("Add", StringComparison.Ordinal))
+                _handlers[name[3..^12]] = Delegate.Combine(_handlers.GetValueOrDefault(name[3..^12]), (Delegate)args![0]!);
+            if (name.StartsWith("Remove", StringComparison.Ordinal))
+                _handlers[name[6..^12]] = Delegate.Remove(_handlers.GetValueOrDefault(name[6..^12]), (Delegate)args![0]!);
             return null;
         }
     }
