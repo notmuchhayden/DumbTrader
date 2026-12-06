@@ -18,6 +18,8 @@ namespace DumbTrader.Services
         public DbSet<StockBrokerOrderEvent> StockBrokerOrderEvents { get; set; }
         // 해외선물 관심계약 목록
         public DbSet<OFutureContract> OFutureContracts { get; set; }
+        // 해외선물 전체 계약 마스터 목록 (o3101)
+        public DbSet<OFutureMasterContract> OFutureMasterContracts { get; set; }
         public DbSet<OFutureMinuteBar> OFutureMinuteBars { get; set; }
         public DbSet<OFutureDailyBar> OFutureDailyBars { get; set; }
         public DbSet<OFutureLatestTradeSnapshot> OFutureLatestTradeSnapshots { get; set; }
@@ -51,6 +53,9 @@ namespace DumbTrader.Services
                 .HasKey(e => new { e.shcode, e.chetime });
 
             modelBuilder.Entity<OFutureContract>()
+                .HasKey(e => e.Symbol);
+
+            modelBuilder.Entity<OFutureMasterContract>()
                 .HasKey(e => e.Symbol);
 
             modelBuilder.Entity<OFutureMinuteBar>()
@@ -121,6 +126,25 @@ namespace DumbTrader.Services
                     "ContractValue" REAL NOT NULL,
                     "OpeningMargin" REAL NOT NULL,
                     "MaintenanceMargin" REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS "OFutureMasterContracts" (
+                    "Symbol" TEXT NOT NULL CONSTRAINT "PK_OFutureMasterContracts" PRIMARY KEY,
+                    "Name" TEXT NOT NULL,
+                    "BaseProductCode" TEXT NOT NULL,
+                    "BaseProductName" TEXT NOT NULL,
+                    "ExchangeCode" TEXT NOT NULL,
+                    "ExchangeName" TEXT NOT NULL,
+                    "CurrencyCode" TEXT NOT NULL,
+                    "ProductCode" TEXT NOT NULL,
+                    "MaturityYear" TEXT NOT NULL,
+                    "MaturityMonth" TEXT NOT NULL,
+                    "ApplicationDate" TEXT NOT NULL,
+                    "TickSize" REAL NOT NULL,
+                    "TickValue" REAL NOT NULL,
+                    "ContractValue" REAL NOT NULL,
+                    "OpeningMargin" REAL NOT NULL,
+                    "MaintenanceMargin" REAL NOT NULL,
+                    "UpdatedAtUtc" TEXT NOT NULL
                 );
                 """);
             Database.ExecuteSqlRaw("""

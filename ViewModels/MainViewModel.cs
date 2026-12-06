@@ -12,7 +12,6 @@ namespace DumbTrader.ViewModels
     public class MainViewModel : ViewModelBase
     {
         private readonly IServiceProvider _serviceProvider;
-        private PerformanceView? _performanceView;
 
         public ICommand ExitCommand { get; }
 
@@ -65,10 +64,29 @@ namespace DumbTrader.ViewModels
                 5 => new OFutureWatchlistView { DataContext = _serviceProvider.GetRequiredService<OFutureWatchlistViewModel>() },
                 6 => new OFutureDetailView { DataContext = _serviceProvider.GetRequiredService<OFutureDetailViewModel>() },
                 7 => new MarketSupervisorView(_serviceProvider),
-                8 => _performanceView ??= new PerformanceView(),
                 _ => null
             };
             CurrentView = view;
+        }
+
+        public void NavigateToInstrumentMonitor(string instrumentId)
+        {
+            if (string.IsNullOrWhiteSpace(instrumentId)) return;
+            var parts = instrumentId.Split('/');
+            if (parts.Length < 3) return;
+            var market = parts[0];
+            var symbol = parts[2].Split('@')[0];
+
+            if (market == "Stock")
+            {
+                SidebarViewModel.SelectedIndex = 1;
+                _serviceProvider.GetRequiredService<StockDashboardViewModel>().SelectBySymbol(symbol);
+            }
+            else if (market == "OFuture")
+            {
+                SidebarViewModel.SelectedIndex = 4;
+                _serviceProvider.GetRequiredService<OFutureDashboardViewModel>().SelectBySymbol(symbol);
+            }
         }
 
         private void ExecuteExit(object? parameter)

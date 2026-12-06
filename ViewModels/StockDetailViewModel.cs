@@ -415,6 +415,17 @@ namespace DumbTrader.ViewModels
             var strategyRoot = Path.Combine(baseDir, "strategy");
 
             LoadStrategyFiles(Path.Combine(strategyRoot, "main"), _mainStrategyFiles, baseDir);
+            if (SupervisorCatalog.TryLoadDefault() is { } catalog)
+            {
+                foreach (var sup in catalog.Strategies.Values
+                    .Where(s => s.Markets.Contains("Stock", StringComparer.Ordinal))
+                    .OrderBy(s => s.Id, StringComparer.OrdinalIgnoreCase))
+                {
+                    var simName = SupervisorCatalog.SimulationFileName(sup);
+                    if (!_mainStrategyFiles.Contains(simName))
+                        _mainStrategyFiles.Add(simName);
+                }
+            }
             LoadStrategyFiles(Path.Combine(strategyRoot, "buy"), _buyStrategyFiles, baseDir);
             LoadStrategyFiles(Path.Combine(strategyRoot, "sell"), _sellStrategyFiles, baseDir);
         }

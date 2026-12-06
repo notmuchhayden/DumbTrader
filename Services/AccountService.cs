@@ -21,6 +21,7 @@ namespace DumbTrader.Services
         private AccountInfo? _pendingStockRefresh;
         private const string ReturnTr = "FOCCQ33600";
         public event EventHandler<AccountInfo>? StockBalanceRefreshRequested;
+        public event EventHandler<StockBrokerOrderEvent>? StockBrokerEventObserved;
 
         // 설정 파일 경로
         private readonly string _accountPath = "account.json";
@@ -59,7 +60,7 @@ namespace DumbTrader.Services
                 _stockRefreshTimer.Stop();
                 var account = _pendingStockRefresh;
                 _pendingStockRefresh = null;
-                if (_session.IsConnected && account is not null && ReferenceEquals(CurrentAccount, account))
+                if (_session.IsConnected && account is not null)
                 {
                     StockBalanceRefreshRequested?.Invoke(this, account);
                 }
@@ -108,11 +109,16 @@ namespace DumbTrader.Services
                     feed.AddReceiveRealDataEventHandler(_ =>
                     {
                         var number = feed.GetFieldData("OutBlock", "accno").Trim();
-                        if (CurrentAccount is not { } account || number.Length == 0
-                            || !string.Equals(number.Replace("-", ""), account.AccountNumber.Trim().Replace("-", ""), StringComparison.Ordinal))
-                            return;
-                        RecordStockBrokerEvent(feed, code, number.Replace("-", ""));
-                        _pendingStockRefresh = account;
+                        var normalized = number.Replace("-", "");
+                        if (normalized.Length == 0) return;
+                        var matched = GetAccounts().FirstOrDefault(a =>
+                            string.Equals(a.AccountNumber.Trim().Replace("-", ""), normalized, StringComparison.Ordinal))
+                            ?? (CurrentAccount is { } current &&
+                                string.Equals(current.AccountNumber.Trim().Replace("-", ""), normalized, StringComparison.Ordinal)
+                                ? current : null);
+                        if (matched is null) return;
+                        RecordStockBrokerEvent(feed, code, normalized);
+                        _pendingStockRefresh = matched;
                         _stockRefreshTimer.Start();
                     });
                     feed.AdviseRealData();
@@ -136,6 +142,7 @@ namespace DumbTrader.Services
                     code == "SC1" ? Number("execprc") : 0,
                     feed.GetFieldData("OutBlock", code == "SC0" ? "expcode" : "shtnIsuno").Trim(),
                     feed.GetFieldData("OutBlock", "bnstp").Trim());
+                StockBrokerEventObserved?.Invoke(this, update);
                 _ = PersistStockBrokerEventAsync(update);
             }
             catch (Exception) { _loggingService.Log($"주식 주문 이벤트를 읽지 못했습니다 ({code})."); }
@@ -238,6 +245,20 @@ namespace DumbTrader.Services
             var accounts = GetAccounts();
             AccountListRefreshed?.Invoke(this, accounts);
             return accounts;
+        }
+
+        public void NotifyAccountTraded(string accountNumber)
+        {
+            if (string.IsNullOrWhiteSpace(accountNumber)) return;
+            var normalized = accountNumber.Trim().Replace("-", "");
+            var matched = GetAccounts().FirstOrDefault(a =>
+                string.Equals(a.AccountNumber.Trim().Replace("-", ""), normalized, StringComparison.Ordinal));
+            if (matched is null) return;
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            if (dispatcher is null || dispatcher.CheckAccess())
+                StockBalanceRefreshRequested?.Invoke(this, matched);
+            else
+                _ = dispatcher.BeginInvoke(() => StockBalanceRefreshRequested?.Invoke(this, matched));
         }
 
         internal static StockAccountSummary? ReadStockSummary(Func<string, string> read)

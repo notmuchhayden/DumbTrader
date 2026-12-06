@@ -13,7 +13,23 @@
             </Grid.RowDefinitions>
 
             <!-- 종목명 -->
-            <TextBlock Grid.Row="0" Text="{Binding hname}" d:Text="삼성전자" Foreground="{DynamicResource Brush.TextPrimary}" FontWeight="Bold" FontSize="18" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" HorizontalAlignment="Stretch" />
+            <DockPanel Grid.Row="0" LastChildFill="True">
+                <Border DockPanel.Dock="Right" Padding="5,1" CornerRadius="4" Margin="4,0,0,0"
+                        VerticalAlignment="Center" Background="#146C43">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsAiManaged}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
+                    <TextBlock Text="AI" Foreground="White" FontSize="10" FontWeight="SemiBold"/>
+                </Border>
+                <TextBlock Text="{Binding hname}" d:Text="삼성전자" Foreground="{DynamicResource Brush.TextPrimary}" FontWeight="Bold" FontSize="18" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" HorizontalAlignment="Stretch" />
+            </DockPanel>
 
             <!-- Top Section: Info + Graph -->
             <Grid Grid.Row="1">
@@ -93,16 +109,16 @@
                 <!-- 전략 상태 정보 표시 -->
                 <StackPanel Grid.Column="2" Orientation="Vertical" Margin="4,0,0,0">
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="전략: " FontSize="12" Foreground="{DynamicResource Brush.TextPrimary}" />
-                        <TextBlock Text="매수추종" FontSize="12" Foreground="{DynamicResource Brush.TextPrimary}"/>
+                        <TextBlock Text="전략: " FontSize="11" Foreground="{DynamicResource Brush.TextSecondary}" />
+                        <TextBlock Text="{Binding StrategyLabel}" d:Text="상승 돌파" FontSize="11" Foreground="{DynamicResource Brush.TextPrimary}" TextTrimming="CharacterEllipsis"/>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="목표가: " FontSize="12" Foreground="{DynamicResource Brush.TextPrimary}"/>
-                        <TextBlock Text="1,210,000" FontSize="12" Foreground="{DynamicResource Brush.TextPrimary}"/>
+                        <TextBlock Text="방어선: " FontSize="11" Foreground="{DynamicResource Brush.TextSecondary}"/>
+                        <TextBlock Text="{Binding StopPriceText}" d:Text="71,500" FontSize="11" Foreground="{DynamicResource Brush.TextPrimary}" TextTrimming="CharacterEllipsis"/>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="수익률: " FontSize="12" Foreground="{DynamicResource Brush.TextPrimary}"/>
-                        <TextBlock Text="+200,000" FontSize="12" Foreground="{DynamicResource Brush.TextPrimary}"/>
+                        <TextBlock Text="상태: " FontSize="11" Foreground="{DynamicResource Brush.TextSecondary}"/>
+                        <TextBlock Text="{Binding ExecutionStateText}" ToolTip="{Binding ExecutionStateText}" d:Text="조건 대기" FontSize="11" Foreground="{DynamicResource Brush.TextPrimary}" TextTrimming="CharacterEllipsis"/>
                     </StackPanel>
                 </StackPanel>
             </Grid>

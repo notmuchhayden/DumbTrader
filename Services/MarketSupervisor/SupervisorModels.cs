@@ -10,7 +10,12 @@ internal sealed record SupervisorAccount(string Number, string Label, string Mar
 }
 
 internal sealed record SupervisorInstrument(string Id, string Market, string Symbol, string Name,
-    string Exchange, string? ContractMonth);
+    string Exchange, string? ContractMonth)
+{
+    internal bool IsEtf { get; init; }
+    internal string? BaseProductCode { get; init; }
+    internal bool IsWatchlist { get; init; }
+}
 
 internal sealed record SupervisorPosition(string Symbol, long LongQuantity, long ShortQuantity,
     long SellableQuantity, decimal AveragePrice);
@@ -26,10 +31,24 @@ internal sealed record SupervisorAccountState(SupervisorAccount Account, long Ep
 }
 
 internal sealed record SupervisorCandidate(SupervisorInstrument Instrument, decimal? LastPrice,
-    decimal? ChangePercent, long? Volume);
+    decimal? ChangePercent, long? Volume)
+{
+    internal decimal? TradingValue { get; init; }
+    internal decimal? VolumeSurgePercent { get; init; }
+    internal decimal? DayOpen { get; init; }
+    internal decimal? DayHigh { get; init; }
+    internal decimal? DayLow { get; init; }
+    internal decimal? BestBid { get; init; }
+    internal decimal? BestAsk { get; init; }
+    internal string[] Sources { get; init; } = [];
+    internal bool IsWatchlist { get; init; }
+}
 
 internal sealed record SupervisorUniverse(IReadOnlyDictionary<string, SupervisorInstrument> Instruments,
-    IReadOnlyList<SupervisorCandidate> Candidates, string Status);
+    IReadOnlyList<SupervisorCandidate> Candidates, string Status)
+{
+    internal int RawScannedCount { get; init; }
+}
 
 internal sealed record SupervisorQuote(SupervisorInstrument Instrument, DateTimeOffset ObservedAt, decimal LastPrice,
     decimal TickSize, string Currency, decimal Floor, decimal Ceiling, SupervisorBar[] Bars)
@@ -37,6 +56,8 @@ internal sealed record SupervisorQuote(SupervisorInstrument Instrument, DateTime
     internal bool Tradable { get; init; }
     internal bool IsFund { get; init; }
     internal decimal EntryMargin { get; init; }
+    internal decimal BestBid { get; init; }
+    internal decimal BestAsk { get; init; }
 }
 
 internal sealed record SupervisorDispatch(bool Attempted, string? BrokerNumber);
@@ -60,7 +81,7 @@ internal sealed record SupervisorEvidence(string Id, string Title, string? Url, 
     internal bool SupportsEntry { get; init; }
 }
 
-internal sealed record SupervisorStatus(string InstrumentId, string AccountLabel, string Direction, string Reason,
+internal sealed record SupervisorStatus(string InstrumentId, string InstrumentName, string AccountLabel, string Direction, string Reason,
     DateTimeOffset? ExpiresAt, string? Strategy, string State, string? LastOrder, string Holding,
     SupervisorEvidence[] Evidence)
 {
@@ -69,7 +90,26 @@ internal sealed record SupervisorStatus(string InstrumentId, string AccountLabel
         "buy" => "매수 우선", "sell" => "축소·청산 우선", "short" => "신규 매도 우선",
         "hold" => "보유 유지", _ => "관망"
     };
+    public decimal? StopLossPrice { get; init; }
+    public decimal? TrailingStopPercent { get; init; }
+    public decimal? LastPrice { get; init; }
+    public string LastPriceText => LastPrice is > 0 and var p ? $"{p:G8}" : "—";
+    public string ProtectionSummary => StopLossPrice is > 0 and var stop && TrailingStopPercent is > 0 and var trail
+        ? $"손절 {stop:G8} · 트레일 {trail:G4}%"
+        : StopLossPrice is > 0 and var s ? $"손절 {s:G8}"
+        : TrailingStopPercent is > 0 and var t ? $"트레일 {t:G4}%"
+        : "—";
 }
+
+internal sealed record SupervisorPipelineSummary(
+    int ScannedCandidates,
+    int TradableCandidates,
+    int PlannedInstruments,
+    int AssignedStrategies,
+    int OpenPositions,
+    int PendingOrders,
+    bool KillSwitchActive,
+    DateTimeOffset? NextAnalysisUtc);
 
 internal interface ISupervisorBroker
 {
@@ -80,4 +120,8 @@ internal interface ISupervisorBroker
     Task<SupervisorQuote> ReadQuoteAsync(SupervisorInstrument instrument, int intervalMinutes, CancellationToken token);
     Task<SupervisorDispatch> SubmitAsync(SupervisorAccountState account, SupervisorQuote quote, SupervisorScriptOrder order,
         Func<bool> stillCurrent, CancellationToken token);
+    Task<bool> CancelAsync(SupervisorAccountState account, SupervisorInstrument instrument, SupervisorBrokerOrder pendingOrder,
+        Func<bool> stillCurrent, CancellationToken token) => Task.FromResult(false);
+    Task<SupervisorDispatch> ModifyAsync(SupervisorAccountState account, SupervisorQuote quote, SupervisorBrokerOrder pendingOrder,
+        decimal newLimitPrice, Func<bool> stillCurrent, CancellationToken token) => Task.FromResult(new SupervisorDispatch(false, null));
 }

@@ -1,8 +1,10 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Threading;
 using DumbTrader.Models;
 using DumbTrader.Services;
+using DumbTrader.ViewModels;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DumbTrader.Views;
@@ -53,6 +55,13 @@ public partial class SupervisorStatusPanel : UserControl
 
     private void Selection_Changed(object sender, SelectionChangedEventArgs e) => ShowDetails();
 
+    private void Rows_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (!AllInstruments || Rows.SelectedItem is not SupervisorStatus row)
+            return;
+        App.ServiceProvider?.GetService<MainViewModel>()?.NavigateToInstrumentMonitor(row.InstrumentId);
+    }
+
     private void ShowDetails()
     {
         if (Details is null) return;
@@ -63,7 +72,7 @@ public partial class SupervisorStatusPanel : UserControl
         }
         var expires = row.ExpiresAt is { } time ? TimeZoneInfo.ConvertTime(time, MarketTime.Seoul).ToString("yyyy-MM-dd HH:mm:ss") : "대기";
         var sources = row.Evidence.Select(item =>
-            $"{item.Title} · {(item.PublishedAt is { } published ? TimeZoneInfo.ConvertTime(published, MarketTime.Seoul).ToString("g") : "발표 시각 미확인")}\n{item.Url}");
-        Details.Text = $"{row.Reason}\n유효 시각 (한국) · {expires}\n{string.Join("\n", sources)}";
+            $"{item.Title} · {(item.PublishedAt is { } published ? TimeZoneInfo.ConvertTime(published, MarketTime.Seoul).ToString("g") : "발표 시각 미확인")}\n{item.Url}".TrimEnd());
+        Details.Text = $"[판단 사유] {row.Reason}\n[방어 기준] {row.ProtectionSummary}   |   [유효 시각 (한국)] {expires}\n\n[인용 근거]\n{string.Join("\n", sources)}";
     }
 }

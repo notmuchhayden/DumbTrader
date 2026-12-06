@@ -56,7 +56,45 @@ internal static class SupervisorChecks
             new(rising, 125, 1, 0, 0, 0, 0, 0, 0, false, false),
             new(SupervisorOrderSide.Buy, 1, 125), now);
         Check(rejected?.Contains("신규 진입", StringComparison.Ordinal) == true, "a disabled entry policy blocks an opening order");
+        await VerifyManualControlAsync(folder, catalog);
         Console.WriteLine("Supervisor strategy catalog, stock/futures execution and restart deduplication passed.");
+    }
+
+    private static async Task VerifyManualControlAsync(string folder, SupervisorCatalog catalog)
+    {
+        var analyst = new WaitingAnalyst();
+        var store = new SupervisorStore(Path.Combine(folder, "manual-supervisor.db"));
+        var broker = new Broker();
+        using var runtime = new MarketSupervisor(broker, analyst, store, catalog, TimeProvider.System, new LoggingService());
+        runtime.Configure([Broker.Stock], auto: false, analyze: false);
+        runtime.Start();
+        Check(!runtime.AnalysisEnabled && !analyst.Started.Task.IsCompleted, "applying an account leaves AI stopped");
+        runtime.Configure([Broker.Stock], auto: false);
+        await analyst.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        runtime.Configure([Broker.Stock], auto: true);
+        Check(runtime.AnalysisEnabled && runtime.Automatic, "enabling orders preserves the current AI run");
+        runtime.StopAnalysis();
+        await analyst.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Check(!runtime.AnalysisEnabled && !runtime.Automatic && runtime.Accounts.Single() == Broker.Stock &&
+            store.Plans(Broker.Stock.Key).Length == 0 && broker.Submissions.IsEmpty, "stop cancels analysis and disarms orders");
+        runtime.Configure(runtime.Accounts, auto: false);
+        await analyst.Restarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Check(runtime.AnalysisEnabled && !runtime.Automatic, "manual restart starts analysis only");
+    }
+
+    private sealed class WaitingAnalyst : ISupervisorAnalyst
+    {
+        internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Restarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<SupervisorPlan[]> PlanAsync(SupervisorAccountState account, SupervisorUniverse universe, CancellationToken token)
+        {
+            if (!Started.TrySetResult()) Restarted.TrySetResult();
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
+            finally { Cancelled.TrySetResult(); }
+            return [];
+        }
     }
 
     internal static async Task CheckAnalystAsync(XingQueryExecutor executor, CancellationToken token)
@@ -65,11 +103,18 @@ internal static class SupervisorChecks
         try
         {
             var options = new StrategyCandidateRepository(root);
-            options.SaveOptions(new() { Model = "supervisor-fixture", WorkRoot = Path.Combine(root, "jobs"),
+            options.SaveOptions(new() { Model = "legacy-fixture", WorkRoot = Path.Combine(root, "jobs"),
                 CliPath = Path.Combine(AppContext.BaseDirectory, "MarketRead.Tests.exe"), TimeoutSeconds = 15 });
             var clock = TimeProvider.System;
             var catalog = new SupervisorCatalog(Path.Combine(AppContext.BaseDirectory, "strategy", "supervisor"));
-            var planner = new CodexSupervisorAnalyst(new(options), options, new(executor, clock), catalog, new NewsFixture(), clock);
+            var storePath = Path.Combine(root, "supervisor.db");
+            var store = new SupervisorStore(storePath);
+            Check(store.LoadCodexSettings() is null, "an existing database starts with inherited model settings");
+            var saved = SupervisorCodexSettings.FromInput(" supervisor-fixture ", "high");
+            store.SaveCodexSettings(saved);
+            var reopened = new SupervisorStore(storePath);
+            Check(reopened.LoadCodexSettings() == saved, "model and effort survive reopening");
+            var planner = new CodexSupervisorAnalyst(new(options), options, new(executor, clock), catalog, new NewsFixture(), clock, reopened);
             var position = new SupervisorPosition("111111", 3, 0, 3, 90);
             var held = new SupervisorInstrument("Stock/KOSPI/111111", "Stock", position.Symbol, "기존 보유", "KOSPI", null);
             var at = clock.GetUtcNow();
@@ -92,6 +137,7 @@ internal static class SupervisorChecks
 
     internal static async Task RespondAsync(string[] args, string input)
     {
+        Check(args.Contains("model_reasoning_effort=\"high\""), "selected reasoning effort reaches the Codex CLI");
         Check(!input.Contains("FIXTURE_PRIVATE_NUMBER", StringComparison.Ordinal), "account number stays out of the model prompt");
         var body = input.Split('\n', StringSplitOptions.RemoveEmptyEntries).Last(line => line.StartsWith('{'));
         using var json = JsonDocument.Parse(body);

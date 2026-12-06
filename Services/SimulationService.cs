@@ -9,20 +9,27 @@ namespace DumbTrader.Services
         private readonly IDbContextFactory<DumbTraderDbContext> _dbFactory;
         private readonly StrategyService _strategyService;
         private readonly LoggingService _loggingService;
-
         private readonly ExecutionLedgerArchive? _archive;
         private readonly StrategyCandidateRepository? _settings;
+        private readonly SupervisorCatalog? _supervisorCatalog;
+        private readonly SupervisorStore? _supervisorStore;
 
         public SimulationService(
             IDbContextFactory<DumbTraderDbContext> dbFactory,
             StrategyService strategyService,
-            LoggingService loggingService, ExecutionLedgerArchive? archive = null, StrategyCandidateRepository? settings = null)
+            LoggingService loggingService,
+            ExecutionLedgerArchive? archive = null,
+            StrategyCandidateRepository? settings = null,
+            SupervisorCatalog? supervisorCatalog = null,
+            SupervisorStore? supervisorStore = null)
         {
             _dbFactory = dbFactory;
             _strategyService = strategyService;
             _loggingService = loggingService;
             _archive = archive;
             _settings = settings;
+            _supervisorCatalog = supervisorCatalog ?? SupervisorCatalog.TryLoadDefault();
+            _supervisorStore = supervisorStore;
         }
 
         public async Task<SimulationRunResult?> RunAsync(
@@ -60,10 +67,10 @@ namespace DumbTrader.Services
                 .OrderBy(x => x.date)
                 .ToListAsync(cancellationToken);
 
-            return await Task.Run(() => RunSimulation(assignment, chartItems, seedMoney, cancellationToken), cancellationToken);
+            return await Task.Run(() => RunSimulationAsync(assignment, chartItems, seedMoney, cancellationToken), cancellationToken);
         }
 
-        private SimulationRunResult RunSimulation(
+        private async Task<SimulationRunResult> RunSimulationAsync(
             StrategyStockInfo watchlist,
             IReadOnlyList<StockChartData> chartItems,
             int seedMoney,
@@ -75,15 +82,32 @@ namespace DumbTrader.Services
             var costs = options.StockCosts;
             var terms = _archive?.Terms(instrument) ?? [];
             var ledger = new StrategyLedger(instrument, costs, seedMoney, options.MaxQuantity);
-            var scripts = _strategyService.CaptureScripts(watchlist.Strategy);
+
+            var mainPath = watchlist.Strategy?.MainStrategyPath ?? "";
+            SupervisorStrategy? supervisorStrategy = null;
+            string? supervisorSource = null;
+            if (_supervisorCatalog is not null && _supervisorCatalog.TryGetBySimulationFile(mainPath, out var resolved))
+            {
+                supervisorStrategy = resolved;
+                supervisorSource = _supervisorCatalog.ReadSource(resolved);
+            }
+
+            var scripts = supervisorSource is not null
+                ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [mainPath] = supervisorSource }
+                : _strategyService.CaptureScripts(watchlist.Strategy);
+            var riskSettings = _supervisorStore?.LoadRiskSettings() ?? SupervisorRiskSettings.Default;
+
             var context = new Dictionary<string, object>();
             var runId = Guid.NewGuid();
             var events = new List<OFutureChartEvent>();
             var traces = new List<StrategyTraceFrame>();
             var orders = new List<ExecutionOrder>();
             var bars = new List<ExecutionBar>();
+            var supervisorWindow = new List<SupervisorBar>(64);
             var asOf = DateTimeOffset.UtcNow;
             ExecutionOrder? pending = null;
+            var isFund = watchlist.Stock.etfgubun == "1";
+
             foreach (var item in chartItems)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -105,27 +129,63 @@ namespace DumbTrader.Services
                     if (fill.Filled > 0)
                         events.Add(new(Guid.NewGuid(), day, bar.Open, fill.Filled, fill.Action,
                             fill.Before == 0 ? OFutureChartEventKind.Entry : OFutureChartEventKind.Exit,
-                            instrument.Symbol, watchlist.Strategy.MainStrategyPath, "일봉 시가 추정", fill.SignalId)
+                            instrument.Symbol, mainPath, "일봉 시가 추정", fill.SignalId)
                             { RunId = runId, IntervalMinutes = 0, PositionBefore = fill.Before, PositionAfter = fill.After });
                 }
                 pending = null;
                 ledger.Mark(bar.Close);
+
+                if (supervisorStrategy is not null && supervisorSource is not null)
+                {
+                    supervisorWindow.Add(new SupervisorBar(closeUtc, item.open, item.high, item.low, item.close, item.jdiff_vol));
+                    if (supervisorWindow.Count > 80)
+                        supervisorWindow.RemoveAt(0);
+
+                    var tick = SupervisorOrderRules.StockTick(item.close, isFund);
+                    var canEnterLong = supervisorStrategy.Directions.Contains("buy", StringComparer.Ordinal);
+                    var input = new SupervisorScriptInput(
+                        supervisorWindow.ToArray(),
+                        item.close,
+                        tick,
+                        Math.Max(0, ledger.Position),
+                        0,
+                        Math.Max(0, ledger.Position),
+                        0,
+                        0,
+                        0,
+                        canEnterLong,
+                        false);
+
+                    var supOrder = await _supervisorCatalog!.EvaluateSourceAsync(supervisorSource, input, cancellationToken).ConfigureAwait(false);
+                    if (supOrder is null) continue;
+
+                    var action = supOrder.Side == SupervisorOrderSide.Buy ? "BUY" : "SELL";
+                    var qty = supOrder.Side == SupervisorOrderSide.Buy && ledger.Position == 0
+                        ? PositionSizer.SizeSimulationEntry(instrument, seedMoney + ledger.Metrics.NetProfit, bar.Close, options.MaxQuantity, supOrder, riskSettings)
+                        : Math.Max(1L, supOrder.Quantity);
+                    var signal = BarExecution.Signal(bar, instrument, action, (int)Math.Min(int.MaxValue, qty));
+                    events.Add(new(signal.SignalId, day, bar.Close, signal.Requested, action, OFutureChartEventKind.Signal,
+                        instrument.Symbol, mainPath, $"카탈로그 전략({supervisorStrategy.Label}) 종가 판단")
+                        { RunId = runId, IntervalMinutes = 0 });
+                    pending = signal;
+                    continue;
+                }
+
                 context["HasPosition"] = ledger.Position != 0;
                 context["PositionQuantity"] = ledger.Position;
                 var execution = _strategyService.RunSimulationStep(watchlist, CreateSimulationData(item), seedMoney, context, scripts);
                 traces.AddRange(execution.ChartTraces(watchlist, day).Select(frame => frame with { IntervalMinutes = 0 }));
                 if (execution.MainResult is not { Success: true, Message: "BUY" or "SELL" } main) continue;
-                var signal = BarExecution.Signal(bar, instrument, main.Message, main.Count);
-                events.Add(new(signal.SignalId, day, bar.Close, main.Count, main.Message, OFutureChartEventKind.Signal,
-                    instrument.Symbol, watchlist.Strategy.MainStrategyPath, "일봉 종가 판단")
+                var legSignal = BarExecution.Signal(bar, instrument, main.Message, main.Count);
+                events.Add(new(legSignal.SignalId, day, bar.Close, main.Count, main.Message, OFutureChartEventKind.Signal,
+                    instrument.Symbol, mainPath, "일봉 종가 판단")
                     { RunId = runId, IntervalMinutes = 0 });
-                if (execution.Success) pending = signal;
-                else orders.Add(signal with { State = "strategy_rejected", Before = ledger.Position, After = ledger.Position });
+                if (execution.Success) pending = legSignal;
+                else orders.Add(legSignal with { State = "strategy_rejected", Before = ledger.Position, After = ledger.Position });
             }
             if (pending is not null) orders.Add(pending with { Before = ledger.Position, After = ledger.Position });
             var m = ledger.Metrics;
-            var strategy = watchlist.Strategy?.MainStrategyPath ?? "";
-            var report = new ExecutionReport(runId, DateTimeOffset.UtcNow, "국내주식 상세", System.IO.Path.GetFileName(strategy),
+            var report = new ExecutionReport(runId, DateTimeOffset.UtcNow, "국내주식 상세", System.IO.Path.GetFileName(mainPath),
                 BarExecution.Hash(scripts.Select(x => new { File = System.IO.Path.GetFileName(x.Key), Source = x.Value })),
                 BarExecution.Hash(bars), BarExecution.Version, instrument, costs, options.MaxQuantity, seedMoney,
                 seedMoney + m.NetProfit, "UTC · 서울 거래 세션", bars.ToArray(), orders.ToArray()) { FeeTerms = terms };

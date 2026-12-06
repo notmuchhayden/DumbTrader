@@ -7,7 +7,9 @@ namespace DumbTrader.Services;
 
 internal sealed partial class XingSupervisorBroker(IXASessionService session, AccountService accounts,
     AccountQuerySession login, XingQueryExecutor queries, StockOrderService stocks, OFutureOrderService futures,
-    IDbContextFactory<DumbTraderDbContext> factory, TimeProvider clock) : ISupervisorBroker
+    IDbContextFactory<DumbTraderDbContext> factory, TimeProvider clock,
+    StockDataService? stockMaster = null, OFutureDataService? futureMaster = null,
+    StrategyService? stockWatchlist = null) : ISupervisorBroker
 {
     public long? Epoch => queries.SessionEpoch;
 

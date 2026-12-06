@@ -11,7 +11,19 @@ internal sealed record SupervisorSubmission(string AccountKey, string Instrument
     public string? StrategyId { get; init; }
     public string? SourceHash { get; init; }
     public DateTimeOffset? PlanIssuedAt { get; init; }
+    public int ReplaceAttempts { get; init; }
 }
+
+internal sealed record SupervisorSavedAccountSelection(string Market, string AccountNumber);
+
+internal sealed record SupervisorPositionProtection(
+    string AccountKey,
+    string InstrumentId,
+    decimal? StopLossPrice,
+    decimal? TrailingStopPercent,
+    decimal PeakPrice,
+    decimal TroughPrice,
+    DateTimeOffset UpdatedAt);
 
 internal sealed class SupervisorStore
 {
@@ -25,6 +37,14 @@ internal sealed class SupervisorStore
         using var command = Sql(db, """
             CREATE TABLE IF NOT EXISTS SupervisorPlans (
                 Account TEXT NOT NULL, Instrument TEXT NOT NULL, Body TEXT NOT NULL, PRIMARY KEY (Account, Instrument));
+            CREATE TABLE IF NOT EXISTS SupervisorCodexSettings (
+                Id INTEGER PRIMARY KEY CHECK (Id = 1), Body TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS SupervisorRiskConfig (
+                Id INTEGER PRIMARY KEY CHECK (Id = 1), Body TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS SupervisorAccountSelections (
+                Market TEXT PRIMARY KEY NOT NULL, AccountNumber TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS SupervisorProtections (
+                Account TEXT NOT NULL, Instrument TEXT NOT NULL, Body TEXT NOT NULL, PRIMARY KEY (Account, Instrument));
             CREATE TABLE IF NOT EXISTS SupervisorAssignments (
                 Account TEXT NOT NULL, Instrument TEXT NOT NULL, Body TEXT NOT NULL, PRIMARY KEY (Account, Instrument));
             CREATE TABLE IF NOT EXISTS SupervisorAssignmentHistory (
@@ -34,6 +54,96 @@ internal sealed class SupervisorStore
                 Account TEXT NOT NULL, Instrument TEXT NOT NULL, Bar INTEGER NOT NULL, At INTEGER NOT NULL,
                 Body TEXT NOT NULL, PRIMARY KEY (Account, Instrument, Bar));
             """);
+        command.ExecuteNonQuery();
+    }
+
+    internal SupervisorCodexSettings? LoadCodexSettings()
+    {
+        using var db = Open();
+        using var command = Sql(db, "SELECT Body FROM SupervisorCodexSettings WHERE Id = 1");
+        return command.ExecuteScalar() is string body ? JsonSerializer.Deserialize<SupervisorCodexSettings>(body) : null;
+    }
+
+    internal void SaveCodexSettings(SupervisorCodexSettings value)
+    {
+        using var db = Open();
+        using var command = Sql(db, """
+            INSERT INTO SupervisorCodexSettings (Id, Body) VALUES (1, $body)
+            ON CONFLICT(Id) DO UPDATE SET Body = excluded.Body
+            """, ("$body", JsonSerializer.Serialize(value)));
+        command.ExecuteNonQuery();
+    }
+
+    internal SupervisorRiskSettings LoadRiskSettings()
+    {
+        using var db = Open();
+        using var command = Sql(db, "SELECT Body FROM SupervisorRiskConfig WHERE Id = 1");
+        return command.ExecuteScalar() is string body && JsonSerializer.Deserialize<SupervisorRiskSettings>(body) is { } parsed
+            ? parsed.Normalize()
+            : SupervisorRiskSettings.Default;
+    }
+
+    internal void SaveRiskSettings(SupervisorRiskSettings value)
+    {
+        using var db = Open();
+        using var command = Sql(db, """
+            INSERT INTO SupervisorRiskConfig (Id, Body) VALUES (1, $body)
+            ON CONFLICT(Id) DO UPDATE SET Body = excluded.Body
+            """, ("$body", JsonSerializer.Serialize(value.Normalize())));
+        command.ExecuteNonQuery();
+    }
+
+    internal SupervisorSavedAccountSelection[] LoadSelectedAccounts()
+    {
+        using var db = Open();
+        using var command = Sql(db, "SELECT Market, AccountNumber FROM SupervisorAccountSelections");
+        using var reader = command.ExecuteReader();
+        var list = new List<SupervisorSavedAccountSelection>();
+        while (reader.Read())
+            list.Add(new(reader.GetString(0), reader.GetString(1)));
+        return list.ToArray();
+    }
+
+    internal void SaveSelectedAccounts(IEnumerable<SupervisorSavedAccountSelection> selections)
+    {
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        using var clear = Sql(db, "DELETE FROM SupervisorAccountSelections");
+        clear.Transaction = tx;
+        clear.ExecuteNonQuery();
+        foreach (var item in selections.Where(s => !string.IsNullOrWhiteSpace(s.Market) && !string.IsNullOrWhiteSpace(s.AccountNumber)))
+        {
+            using var insert = Sql(db, "INSERT INTO SupervisorAccountSelections VALUES ($m, $n)",
+                ("$m", item.Market), ("$n", item.AccountNumber));
+            insert.Transaction = tx;
+            insert.ExecuteNonQuery();
+        }
+        tx.Commit();
+    }
+
+    internal SupervisorPositionProtection? LoadProtection(string account, string instrument)
+    {
+        using var db = Open();
+        using var command = Sql(db, "SELECT Body FROM SupervisorProtections WHERE Account=$a AND Instrument=$i",
+            ("$a", account), ("$i", instrument));
+        return command.ExecuteScalar() is string body ? JsonSerializer.Deserialize<SupervisorPositionProtection>(body) : null;
+    }
+
+    internal void SaveProtection(SupervisorPositionProtection value)
+    {
+        using var db = Open();
+        using var command = Sql(db, """
+            INSERT INTO SupervisorProtections VALUES ($a, $i, $b)
+            ON CONFLICT(Account, Instrument) DO UPDATE SET Body = excluded.Body
+            """, ("$a", value.AccountKey), ("$i", value.InstrumentId), ("$b", JsonSerializer.Serialize(value)));
+        command.ExecuteNonQuery();
+    }
+
+    internal void RemoveProtection(string account, string instrument)
+    {
+        using var db = Open();
+        using var command = Sql(db, "DELETE FROM SupervisorProtections WHERE Account=$a AND Instrument=$i",
+            ("$a", account), ("$i", instrument));
         command.ExecuteNonQuery();
     }
 

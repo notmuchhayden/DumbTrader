@@ -20,6 +20,7 @@ namespace DumbTrader.ViewModels
         private readonly OFutureLiveBarStore _liveBarStore;
         private readonly IXASessionService _sessionService;
         private readonly OFutureStrategyService _strategyService;
+        private readonly MarketSupervisor? _supervisor;
         private readonly ConcurrentDictionary<string, byte> _dashboardSubscriptions = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, (long Generation, CancellationTokenSource Cancellation)> _minuteLookups = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> _minuteLookupCompleted = new(StringComparer.OrdinalIgnoreCase);
@@ -103,7 +104,13 @@ namespace DumbTrader.ViewModels
 
         public OFutureContract? SelectedOFutureContract
         {
-            get => OFutureWatchlist.FirstOrDefault(contract => string.Equals(contract.Symbol, SelectedOFutureCard?.Symbol, StringComparison.OrdinalIgnoreCase));
+            get
+            {
+                if (SelectedOFutureCard?.Symbol is not { Length: > 0 } sym) return null;
+                return OFutureWatchlist.FirstOrDefault(contract => string.Equals(contract.Symbol, sym, StringComparison.OrdinalIgnoreCase))
+                    ?? _oFutureDataService.FindMasterOrWatchlistContract(sym)
+                    ?? new OFutureContract { Symbol = sym, Name = SelectedOFutureCard.Name };
+            }
             set
             {
                 var card = value is null ? null : OFutureCards.FirstOrDefault(item => string.Equals(item.Symbol, value.Symbol, StringComparison.OrdinalIgnoreCase));
@@ -212,6 +219,7 @@ namespace DumbTrader.ViewModels
             _strategyService.StrategySignalUpdated -= OnStrategySignalUpdated;
             _strategyService.StrategyConfigurationUpdated -= OnStrategyConfigurationUpdated;
             _oFutureRealDataService.OrderBookUpdated -= OnOFutureOrderBookUpdated;
+            if (_supervisor is not null) _supervisor.StateChanged -= OnSupervisorStateChanged;
             await DrainChartWritesAsync().ConfigureAwait(false);
         }
 
@@ -221,7 +229,8 @@ namespace DumbTrader.ViewModels
             LoggingService loggingService,
             OFutureChartStoreService chartStore,
             IXASessionService sessionService,
-            OFutureStrategyService strategyService, OFutureLiveBarStore liveBarStore)
+            OFutureStrategyService strategyService, OFutureLiveBarStore liveBarStore,
+            MarketSupervisor? supervisor = null)
         {
             _oFutureDataService = oFutureDataService;
             _oFutureRealDataService = oFutureRealDataService;
@@ -231,6 +240,9 @@ namespace DumbTrader.ViewModels
             _liveBarStore.BatchStored += OnLiveBatchStored;
             _sessionService = sessionService;
             _strategyService = strategyService;
+            _supervisor = supervisor;
+            if (_supervisor is not null)
+                _supervisor.StateChanged += OnSupervisorStateChanged;
             _tradeFlushTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             _tradeFlushTimer.Tick += (_, _) =>
             {
@@ -302,22 +314,78 @@ namespace DumbTrader.ViewModels
             });
         }
 
+        private void OnSupervisorStateChanged()
+        {
+            if (_isShuttingDown) return;
+            OnUiThread(() =>
+            {
+                if (_isShuttingDown) return;
+                RebuildOFutureCards(SelectedOFutureCard?.Symbol);
+                _chartMarkersDirty = true;
+            });
+        }
+
+        public void SelectBySymbol(string symbol)
+        {
+            if (string.IsNullOrWhiteSpace(symbol)) return;
+            RebuildOFutureCards(symbol);
+            var card = OFutureCards.FirstOrDefault(c => string.Equals(c.Symbol, symbol, StringComparison.OrdinalIgnoreCase));
+            if (card is not null)
+                SelectedOFutureCard = card;
+        }
+
         private void RebuildOFutureCards(string? selectedSymbol = null)
         {
-            OFutureCards.Clear();
-            foreach (var contract in OFutureWatchlist)
+            var aiItems = _supervisor?.GetActiveMarketItems("OFuture") ?? [];
+            var aiBySymbol = aiItems.ToDictionary(x => x.Instrument.Symbol, StringComparer.OrdinalIgnoreCase);
+
+            var contracts = OFutureWatchlist.ToList();
+            foreach (var (inst, _) in aiItems)
             {
-                var card = new OFutureCardViewModel(contract);
+                if (contracts.Any(c => string.Equals(c.Symbol, inst.Symbol, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                var resolved = _oFutureDataService.FindMasterOrWatchlistContract(inst.Symbol)
+                    ?? new OFutureContract { Symbol = inst.Symbol, Name = inst.Name, ExchangeCode = inst.Exchange };
+                contracts.Add(resolved);
+            }
+
+            var desiredSymbols = contracts.Select(c => c.Symbol).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            for (var i = OFutureCards.Count - 1; i >= 0; i--)
+            {
+                if (!desiredSymbols.Contains(OFutureCards[i].Symbol))
+                    OFutureCards.RemoveAt(i);
+            }
+
+            foreach (var contract in contracts)
+            {
+                var card = OFutureCards.FirstOrDefault(c => string.Equals(c.Symbol, contract.Symbol, StringComparison.OrdinalIgnoreCase));
+                if (card is null)
+                {
+                    card = new OFutureCardViewModel(contract);
+                    OFutureCards.Add(card);
+                }
                 card.Update(
                     _oFutureRealDataService.GetLatestTrade(contract.Symbol),
                     _oFutureRealDataService.GetLatestOrderBook(contract.Symbol));
-                OFutureCards.Add(card);
+
+                if (aiBySymbol.TryGetValue(contract.Symbol, out var aiEntry))
+                {
+                    card.IsAiManaged = true;
+                    card.AiSummaryText = $"{aiEntry.Status.Strategy ?? aiEntry.Status.DirectionLabel} · {aiEntry.Status.State}";
+                }
+                else
+                {
+                    card.IsAiManaged = false;
+                    card.AiSummaryText = string.Empty;
+                }
             }
 
-            SelectedOFutureCard = selectedSymbol is null
-                ? OFutureCards.FirstOrDefault()
+            var nextSelection = selectedSymbol is null
+                ? SelectedOFutureCard ?? OFutureCards.FirstOrDefault()
                 : OFutureCards.FirstOrDefault(card => string.Equals(card.Symbol, selectedSymbol, StringComparison.OrdinalIgnoreCase))
-                    ?? OFutureCards.FirstOrDefault();
+                    ?? SelectedOFutureCard ?? OFutureCards.FirstOrDefault();
+            if (!ReferenceEquals(SelectedOFutureCard, nextSelection))
+                SelectedOFutureCard = nextSelection;
             if (SelectedOFutureCard is null) LoadSelectedOFutureChartData();
         }
 
@@ -1006,16 +1074,23 @@ namespace DumbTrader.ViewModels
                 traces: SelectedChartTraces());
         }
 
-        private IEnumerable<OFutureChartEvent> SelectedChartEvents() =>
-            _chartEvents.ForSymbol(_isActive ? SelectedOFutureCard?.Symbol : null);
+        private IEnumerable<OFutureChartEvent> SelectedChartEvents()
+        {
+            if (!_isActive || SelectedOFutureCard?.Symbol is not { } symbol) return [];
+            var manual = _chartEvents.ForSymbol(symbol);
+            var ai = _supervisor?.GetChartEvents("OFuture", symbol) ?? [];
+            return manual.Concat(ai).OrderBy(e => e.Timestamp);
+        }
 
         private IEnumerable<StrategyTraceFrame> SelectedChartTraces() =>
             _chartTraces.ForSymbol(_isActive ? SelectedOFutureCard?.Symbol : null);
 
         private OFuturePriceGuide? SelectedPriceGuide() =>
-            SelectedOFutureCard?.Symbol is { } symbol &&
-            _completedBarStrategies.TryGetValue(symbol, out var evaluator)
-                ? evaluator.PriceGuide : null;
+            SelectedOFutureCard?.Symbol is { } symbol
+                ? (_completedBarStrategies.TryGetValue(symbol, out var evaluator) && evaluator.PriceGuide is { } manual
+                    ? manual
+                    : _supervisor?.GetFuturePriceGuide(symbol))
+                : null;
 
         internal static string? LatestMinuteTradeDate(
             IReadOnlyList<OFutureMinuteChartData> oneMinuteBars, IReadOnlyList<OFutureMinuteChartData> tenMinuteBars)

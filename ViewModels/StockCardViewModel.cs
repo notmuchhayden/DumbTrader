@@ -130,6 +130,34 @@ namespace DumbTrader.ViewModels
             set => SetProperty(ref _offerho, value);
         }
 
+        private bool _isAiManaged;
+        public bool IsAiManaged
+        {
+            get => _isAiManaged;
+            set => SetProperty(ref _isAiManaged, value);
+        }
+
+        private string _strategyLabel = "미지정";
+        public string StrategyLabel
+        {
+            get => _strategyLabel;
+            set => SetProperty(ref _strategyLabel, value);
+        }
+
+        private string _stopPriceText = "—";
+        public string StopPriceText
+        {
+            get => _stopPriceText;
+            set => SetProperty(ref _stopPriceText, value);
+        }
+
+        private string _executionStateText = "대기";
+        public string ExecutionStateText
+        {
+            get => _executionStateText;
+            set => SetProperty(ref _executionStateText, value);
+        }
+
         public void AddMinutePrice(long currentPrice)
         {
             if (minutePrices.Count >= MarketSecondCapacity)

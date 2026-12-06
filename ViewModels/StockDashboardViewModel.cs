@@ -33,6 +33,7 @@ namespace DumbTrader.ViewModels
         private IReadOnlyList<StockMinuteBar> _savedMinutes = [];
         private readonly StockMinuteBarStore _minuteStore;
         private readonly StockDataService _stockDataService;
+        private readonly MarketSupervisor? _supervisor;
         private DateTime _minuteSaveDue;
         private DateTime _minutePruneDue;
         private bool _minuteSaveRunning;
@@ -101,7 +102,8 @@ namespace DumbTrader.ViewModels
             IDbContextFactory<DumbTraderDbContext> dbFactory,
             StockRealDataService stockRealDataService,
             LoggingService loggingService, StockDataService stockDataService,
-            StockMinuteBarStore minuteStore)
+            StockMinuteBarStore minuteStore,
+            MarketSupervisor? supervisor = null)
         {
             _strategyService = strategyService;
             _dbFactory = dbFactory;
@@ -110,6 +112,9 @@ namespace DumbTrader.ViewModels
             _strategyWork = new(loggingService.Log);
             _minuteStore = minuteStore;
             _stockDataService = stockDataService;
+            _supervisor = supervisor;
+            if (_supervisor is not null)
+                _supervisor.StateChanged += OnSupervisorStateChanged;
             stockDataService.StockMinuteBarsUpdated += (_, bars) =>
                 _ = _dispatcher.InvokeAsync(() => ApplyServerMinuteBars(bars));
             var chartTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
@@ -151,10 +156,31 @@ namespace DumbTrader.ViewModels
 
         private void OnWatchlistChanged(object? sender, NotifyCollectionChangedEventArgs e)
         {
+            SyncStockCards();
             if (_isReceivingRealData)
             {
                 StartRealData(null);
             }
+        }
+
+        private void OnSupervisorStateChanged()
+        {
+            if (_shuttingDown) return;
+            _ = _dispatcher.InvokeAsync(() =>
+            {
+                if (_shuttingDown) return;
+                SyncStockCards();
+                _chartDirty = true;
+            });
+        }
+
+        public void SelectBySymbol(string symbol)
+        {
+            if (string.IsNullOrWhiteSpace(symbol)) return;
+            SyncStockCards();
+            var match = StockCards.FirstOrDefault(c => string.Equals(c.shcode, symbol, StringComparison.OrdinalIgnoreCase));
+            if (match is not null)
+                SelectedStockCard = match;
         }
 
         // Watchlist의 변경에 따라 실시간 데이터 구독을 관리하는 메서드
@@ -207,22 +233,78 @@ namespace DumbTrader.ViewModels
         /// Watchlist의 각 종목에 대해 StockCardViewModel을 생성하고,
         /// DB에서 최신 차트 데이터를 조회하여 초기값을 설정합니다.
         /// </summary>
-        private void InitStockCards()
-        {
-            StockCards.Clear();
+        private void InitStockCards() => SyncStockCards();
 
+        private void SyncStockCards()
+        {
+            var previousSelected = SelectedStockCard?.shcode;
+            var aiItems = _supervisor?.GetActiveMarketItems("Stock") ?? [];
+            var aiBySymbol = aiItems.ToDictionary(x => x.Instrument.Symbol, StringComparer.OrdinalIgnoreCase);
+
+            var desiredSymbols = new List<(string Symbol, string Name, string? ManualStrategy)>();
             foreach (var item in Watchlist)
             {
-                var card = new StockCardViewModel
-                {
-                    hname = item.Stock.hname,
-                    shcode = item.Stock.shcode
-                };
+                if (string.IsNullOrWhiteSpace(item.Stock?.shcode)) continue;
+                desiredSymbols.Add((item.Stock.shcode, item.Stock.hname, item.Strategy?.MainStrategyPath));
+            }
+            foreach (var (inst, _) in aiItems)
+            {
+                if (desiredSymbols.Any(d => string.Equals(d.Symbol, inst.Symbol, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                desiredSymbols.Add((inst.Symbol, inst.Name, null));
+            }
 
-                // latestData를 실시간 데이터 포맷(RealS3_K3_Data)으로 변환
-                var realData = new RealS3_K3_Data();
-                card.UpdateFromRealData(realData);
-                StockCards.Add(card);
+            var desiredSet = desiredSymbols.Select(d => d.Symbol).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            for (var i = StockCards.Count - 1; i >= 0; i--)
+            {
+                if (!desiredSet.Contains(StockCards[i].shcode))
+                    StockCards.RemoveAt(i);
+            }
+
+            foreach (var (symbol, name, manualStrategy) in desiredSymbols)
+            {
+                var card = StockCards.FirstOrDefault(c => string.Equals(c.shcode, symbol, StringComparison.OrdinalIgnoreCase));
+                if (card is null)
+                {
+                    card = new StockCardViewModel
+                    {
+                        hname = name,
+                        shcode = symbol
+                    };
+                    if (_latestQuotes.TryGetValue(symbol, out var cachedQuote))
+                        card.UpdateFromRealData(cachedQuote);
+                    StockCards.Add(card);
+                }
+                else if (!string.IsNullOrWhiteSpace(name) && string.IsNullOrWhiteSpace(card.hname))
+                {
+                    card.hname = name;
+                }
+
+                if (aiBySymbol.TryGetValue(symbol, out var aiEntry))
+                {
+                    card.IsAiManaged = true;
+                    card.StrategyLabel = aiEntry.Status.Strategy ?? aiEntry.Status.DirectionLabel;
+                    card.StopPriceText = aiEntry.Status.StopLossPrice is > 0 and var stop
+                        ? $"{stop:N0}"
+                        : aiEntry.Status.TrailingStopPercent is > 0 and var trail ? $"트레일 {trail:G4}%" : "자동계산";
+                    card.ExecutionStateText = aiEntry.Status.State;
+                    if (card.price == 0 && aiEntry.Status.LastPrice is > 0 and var lp)
+                        card.price = (long)lp;
+                }
+                else
+                {
+                    card.IsAiManaged = false;
+                    card.StrategyLabel = string.IsNullOrWhiteSpace(manualStrategy) ? "미지정" : manualStrategy;
+                    card.StopPriceText = "—";
+                    card.ExecutionStateText = _isReceivingRealData ? "수신 중" : "대기";
+                }
+            }
+
+            if (SelectedStockCard is null && StockCards.Count > 0)
+            {
+                SelectedStockCard = previousSelected is not null
+                    ? StockCards.FirstOrDefault(c => string.Equals(c.shcode, previousSelected, StringComparison.OrdinalIgnoreCase)) ?? StockCards[0]
+                    : StockCards[0];
             }
         }
 
@@ -336,9 +418,17 @@ namespace DumbTrader.ViewModels
             var stock = assignment?.Stock;
             var instrument = StockChartDataAdapter.Instrument(card.shcode, card.hname, stock?.gubun, ChartPeriod);
             var guide = _levels.GetValueOrDefault(card.shcode);
-            var levels = assignment?.Strategy.MainStrategyPath == guide.Strategy ? guide.Levels : null;
-            DisplayChart = StockChartDataAdapter.Create(instrument, rows, _signals.ForSymbol(card.shcode), levels,
-                _traces.ForSymbol(card.shcode), guide.Strategy);
+            var manualLevels = assignment?.Strategy.MainStrategyPath == guide.Strategy ? guide.Levels : null;
+            var aiLevels = _supervisor?.GetStockChartLevels(card.shcode) ?? [];
+            var combinedLevels = (manualLevels ?? []).Concat(aiLevels).ToArray();
+            var aiEvents = _supervisor?.GetChartEvents("Stock", card.shcode) ?? [];
+            var combinedSignals = _signals.ForSymbol(card.shcode).Concat(aiEvents).OrderBy(e => e.Timestamp).ToArray();
+            var strategyName = aiLevels.Count > 0 ? $"AI:{card.StrategyLabel}" : guide.Strategy;
+            if (SelectedStockCard?.shcode == card.shcode && card.IsAiManaged)
+                StrategySignalText = $"[AI 운용] {card.StrategyLabel} · {card.ExecutionStateText}";
+            DisplayChart = StockChartDataAdapter.Create(instrument, rows, combinedSignals,
+                combinedLevels.Length > 0 ? combinedLevels : null,
+                _traces.ForSymbol(card.shcode), strategyName);
         }
 
         private async Task LoadSelectedChartDataAsync()
@@ -357,6 +447,8 @@ namespace DumbTrader.ViewModels
                 });
                 if (_shuttingDown || version != _dailyLoadVersion) return;
                 _selectedChartData = rows;
+                if (rows.Count == 0)
+                    _stockDataService.RequestStockChartData(symbol, DateTime.Today.AddYears(-1), DateTime.Today);
                 _chartDirty = true;
             }
             catch (Exception ex) { _loggingService.Log($"[주식 차트] {symbol} · 일봉 조회 실패: {ex.Message}"); }

@@ -7,7 +7,7 @@
              Foreground="{DynamicResource Brush.TextPrimary}">
     <DockPanel Margin="16">
         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-            <TextBlock Text="AI 운용" FontSize="23" FontWeight="SemiBold" Margin="0,0,0,12"/>
+            <TextBlock Text="AI 운용" FontSize="23" FontWeight="SemiBold" Margin="0,0,0,10"/>
             <WrapPanel>
                 <StackPanel Width="220" Margin="0,0,10,8">
                     <TextBlock Text="국내주식 계좌"/>
@@ -22,13 +22,42 @@
                                  AutomationProperties.Name="해외선물 계좌 암호(선택)" ToolTip="해외선물 계좌 암호(선택)"/>
                 </StackPanel>
             </WrapPanel>
-            <TextBlock Text="계좌 암호를 비우면 현재 Xing 로그인 암호를 사용합니다." Margin="0,0,0,7"/>
+            <TextBlock Text="계좌 암호를 비우면 현재 Xing 로그인 암호를 사용합니다. 선택한 계좌는 자동 저장됩니다."
+                       Foreground="{DynamicResource Brush.TextSecondary}" FontSize="12" Margin="0,0,0,7"/>
             <WrapPanel>
-                <Button Style="{StaticResource ActionButton}" Content="계좌 적용 및 분석" Click="Apply_Click" Margin="0,0,8,8"/>
+                <Button Style="{StaticResource ActionButton}" Content="계좌 적용" Click="Apply_Click" Margin="0,0,8,8"/>
+                <Button x:Name="Analysis" Click="Analysis_Click" Margin="0,0,8,8" MinWidth="122">
+                    <Button.Style>
+                        <Style TargetType="Button" BasedOn="{StaticResource ActionButton}">
+                            <Setter Property="Content" Value="▶ AI 운용 시작"/>
+                            <Setter Property="AutomationProperties.Name" Value="AI 운용 시작"/>
+                            <Style.Triggers>
+                                <Trigger Property="Tag" Value="Running">
+                                    <Setter Property="Content" Value="■ AI 운용 정지"/>
+                                    <Setter Property="AutomationProperties.Name" Value="AI 운용 정지"/>
+                                    <Setter Property="Background" Value="#146C43"/>
+                                    <Setter Property="BorderBrush" Value="#146C43"/>
+                                    <Setter Property="Foreground" Value="White"/>
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                </Button>
                 <Button x:Name="Auto" Style="{StaticResource ActionButton}" Content="자동 매매 시작" Click="Auto_Click" Margin="0,0,8,8"/>
+                <Button x:Name="ReanalyzeButton" Style="{StaticResource ActionButton}" Content="즉시 재분석" Click="Reanalyze_Click" Margin="0,0,8,8"/>
+                <Button x:Name="ResetKillSwitchButton" Style="{StaticResource ActionButton}" Content="손실 한도 해제"
+                        Click="ResetKillSwitch_Click" Margin="0,0,8,8" Visibility="Collapsed"/>
                 <Button Style="{StaticResource ActionButton}" Content="계좌 다시 조회" Click="Accounts_Click" Margin="0,0,8,8"/>
             </WrapPanel>
-            <TextBlock x:Name="Status" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+            <Border Background="{DynamicResource Brush.Card}" BorderBrush="{DynamicResource Brush.Border}"
+                    BorderThickness="1" CornerRadius="6" Padding="10,7" Margin="0,2,0,4">
+                <StackPanel>
+                    <TextBlock x:Name="AnalysisState" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
+                    <TextBlock x:Name="PipelineSummaryText" FontSize="12" Foreground="{DynamicResource Brush.TextSecondary}"
+                               Margin="0,3,0,0" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="Status" Margin="0,3,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                </StackPanel>
+            </Border>
         </StackPanel>
         <TabControl>
             <TabItem Header="운용 현황">
@@ -37,13 +66,79 @@
             <TabItem Header="전략 카탈로그">
                 <DataGrid x:Name="CatalogGrid" IsReadOnly="True" AutoGenerateColumns="False" Margin="8">
                     <DataGrid.Columns>
+                        <DataGridTextColumn Header="전략 ID" Binding="{Binding Id}" Width="Auto"/>
                         <DataGridTextColumn Header="전략" Binding="{Binding Label}" Width="*"/>
                         <DataGridTextColumn Header="국면" Binding="{Binding Regime}" Width="*"/>
                         <DataGridTextColumn Header="시장" Binding="{Binding Markets}" Width="*"/>
+                        <DataGridTextColumn Header="지원 방향" Binding="{Binding Directions}" Width="Auto"/>
                         <DataGridTextColumn Header="봉 주기(분)" Binding="{Binding IntervalMinutes}" Width="Auto"/>
                         <DataGridTextColumn Header="파일" Binding="{Binding File}" Width="*"/>
                     </DataGrid.Columns>
                 </DataGrid>
+            </TabItem>
+            <TabItem Header="설정">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <WrapPanel Margin="12">
+                        <GroupBox Header="AI 분석 모델 설정" Width="380" Margin="0,0,16,12" Padding="10">
+                            <StackPanel>
+                                <Label Content="Codex 모델" Target="{Binding ElementName=CodexModel}" Padding="0" Margin="0,0,0,5"/>
+                                <ComboBox x:Name="CodexModel" IsEditable="True" IsTextSearchEnabled="False" MinWidth="260"
+                                          AutomationProperties.Name="Codex 모델"/>
+                                <TextBlock Text="모델 ID를 직접 입력할 수도 있습니다. 비워 두면 기본 모델을 사용합니다."
+                                           Foreground="{DynamicResource Brush.TextSecondary}" TextWrapping="Wrap" Margin="0,5,0,12"/>
+                                <Label Content="추론 강도" Target="{Binding ElementName=CodexEffort}" Padding="0" Margin="0,0,0,5"/>
+                                <ComboBox x:Name="CodexEffort" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                          AutomationProperties.Name="Codex 추론 강도"/>
+                                <Button Style="{StaticResource ActionButton}" Content="AI 설정 저장" Click="SaveCodexSettings_Click"
+                                        HorizontalAlignment="Left" Margin="0,12,0,0"/>
+                                <TextBlock x:Name="CodexSettingsStatus" TextWrapping="Wrap" Margin="0,6,0,0"
+                                           AutomationProperties.LiveSetting="Polite"/>
+                            </StackPanel>
+                        </GroupBox>
+
+                        <GroupBox Header="포지션 사이징 · 리스크 한도" Width="420" Margin="0,0,16,12" Padding="10">
+                            <StackPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="120"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="종목당 최대 투자 비중 (%)" VerticalAlignment="Center" Margin="0,0,8,8"/>
+                                    <TextBox x:Name="MaxPositionPctInput" Grid.Row="0" Grid.Column="1" Margin="0,0,0,8" AutomationProperties.Name="종목당 최대 투자 비중"/>
+
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="계좌당 최대 동시 보유 종목 수" VerticalAlignment="Center" Margin="0,0,8,8"/>
+                                    <TextBox x:Name="MaxConcurrentInput" Grid.Row="1" Grid.Column="1" Margin="0,0,0,8" AutomationProperties.Name="최대 동시 보유 종목 수"/>
+
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="1회 거래 최대 손실 한도 (%)" VerticalAlignment="Center" Margin="0,0,8,8"/>
+                                    <TextBox x:Name="MaxRiskPctInput" Grid.Row="2" Grid.Column="1" Margin="0,0,0,8" AutomationProperties.Name="1회 최대 손실 한도"/>
+
+                                    <TextBlock Grid.Row="3" Grid.Column="0" Text="일일 손실 킬 스위치 한도 (%)" VerticalAlignment="Center" Margin="0,0,8,8"/>
+                                    <TextBox x:Name="DailyLossPctInput" Grid.Row="3" Grid.Column="1" Margin="0,0,0,8" AutomationProperties.Name="일일 손실 킬 스위치 한도"/>
+
+                                    <TextBlock Grid.Row="4" Grid.Column="0" Text="미체결 진입 자동 취소 시간 (초)" VerticalAlignment="Center" Margin="0,0,8,8"/>
+                                    <TextBox x:Name="CancelEntrySecInput" Grid.Row="4" Grid.Column="1" Margin="0,0,0,8" AutomationProperties.Name="미체결 진입 자동 취소 시간"/>
+
+                                    <TextBlock Grid.Row="5" Grid.Column="0" Text="미체결 청산 호가 정정 시간 (초)" VerticalAlignment="Center" Margin="0,0,8,8"/>
+                                    <TextBox x:Name="ReplaceExitSecInput" Grid.Row="5" Grid.Column="1" Margin="0,0,0,8" AutomationProperties.Name="미체결 청산 호가 정정 시간"/>
+                                </Grid>
+
+                                <Button Style="{StaticResource ActionButton}" Content="리스크 설정 저장" Click="SaveRiskSettings_Click"
+                                        HorizontalAlignment="Left" Margin="0,8,0,0"/>
+                                <TextBlock x:Name="RiskSettingsStatus" TextWrapping="Wrap" Margin="0,6,0,0"
+                                           AutomationProperties.LiveSetting="Polite"/>
+                            </StackPanel>
+                        </GroupBox>
+                    </WrapPanel>
+                </ScrollViewer>
             </TabItem>
         </TabControl>
     </DockPanel>

@@ -8,7 +8,7 @@ var close = Bars[^1].Close;
 if (width <= TickSize * 4)
     return null;
 if (LongQuantity > 0 && SellableQuantity > 0 && (close < lower || close >= upper - width * 0.2m))
-    return new SupervisorScriptOrder(SupervisorOrderSide.Sell, SellableQuantity, SellLimit);
+    return ExitLong(tag: "range-exit");
 if (CanEnterLong && LongQuantity == 0 && ShortQuantity == 0 && close >= lower && close <= lower + width * 0.2m)
-    return new SupervisorScriptOrder(SupervisorOrderSide.Buy, 1, BuyLimit);
+    return EnterLong(stopLossPrice: lower - width * 0.15m, trailingStopPercent: 1.8m, allocationHint: 0.85m, tag: "range-buy");
 return null;

@@ -268,42 +268,88 @@ namespace DumbTrader.Services
         }
 
 
+        private long? _syncedMasterEpoch;
+
         // 종목 리스트 요청 (t8430)
         public bool RequestStockList()
         {
             return _queries.TryReadResource("t8430",
                 query => XingTrInput.Set(query, "t8430InBlock", ("gubun", "0")), t8430ReceiveData);
         }
+
+        public async Task<int> SyncStockMasterAsync(bool force = false, CancellationToken cancellationToken = default)
+        {
+            var epoch = _queries.SessionEpoch;
+            if (!force)
+            {
+                await using var checkDb = await _contexts.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+                var existingCount = await checkDb.Stocks.CountAsync(cancellationToken).ConfigureAwait(false);
+                if (existingCount > 0 && epoch is not null && _syncedMasterEpoch == epoch)
+                    return existingCount;
+                if (epoch is null)
+                    return existingCount;
+            }
+            else if (epoch is null)
+            {
+                return 0;
+            }
+
+            var syncedCount = 0;
+            await _queries.ReadAsync("t8430",
+                (query, _) => XingTrInput.Set(query, "t8430InBlock", ("gubun", "0")),
+                query => new XingTrResponse("t8430", query),
+                response =>
+                {
+                    syncedCount = SaveStockListResponse(response);
+                    _syncedMasterEpoch = epoch;
+                    StockListUpdated?.Invoke(this, EventArgs.Empty);
+                    return false;
+                },
+                cancellationToken,
+                XingRequestPriority.Interactive).ConfigureAwait(false);
+            return syncedCount;
+        }
+
         // 종목 리스트 가져오기
         private void t8430ReceiveData(XingTrResponse t8430)
         {
+            SaveStockListResponse(t8430);
+            _syncedMasterEpoch = _queries.SessionEpoch;
+            // 종목 리스트 업데이트 이벤트 발생
+            StockListUpdated?.Invoke(this, EventArgs.Empty);
+        }
+
+        private int SaveStockListResponse(XingTrResponse t8430)
+        {
             using var db = _contexts.CreateDbContext();
+            var existingMap = db.Stocks.ToDictionary(s => s.shcode, StringComparer.Ordinal);
             int count = t8430.GetBlockCount("t8430OutBlock");
+            var saved = 0;
             for (int i = 0; i < count; i++)
             {
+                var shcode = t8430.GetFieldData("t8430OutBlock", "shcode", i).Trim();
+                if (string.IsNullOrWhiteSpace(shcode)) continue;
                 var stock = new StockInfo
                 {
-                    shcode = t8430.GetFieldData("t8430OutBlock", "shcode", i).Trim(),
+                    shcode = shcode,
                     hname = t8430.GetFieldData("t8430OutBlock", "hname", i).Trim(),
                     expcode = t8430.GetFieldData("t8430OutBlock", "expcode", i).Trim(),
                     etfgubun = t8430.GetFieldData("t8430OutBlock", "etfgubun", i).Trim(),
                     gubun = t8430.GetFieldData("t8430OutBlock", "gubun", i).Trim()
                 };
-                // DB에 저장
-                var existingStock = db.Stocks.Find(stock.shcode);
-                if (existingStock == null)
+                if (!existingMap.TryGetValue(shcode, out var existingStock))
                 {
                     db.Stocks.Add(stock);
+                    existingMap[shcode] = stock;
                 }
                 else
                 {
                     db.Entry(existingStock).CurrentValues.SetValues(stock);
                 }
+                saved++;
             }
             db.SaveChanges();
-
-            // 종목 리스트 업데이트 이벤트 발생
-            StockListUpdated?.Invoke(this, EventArgs.Empty);
+            return saved;
         }
 
         public async Task<List<StockInfo>> GetStockListAsync()

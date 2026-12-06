@@ -62,6 +62,9 @@ namespace DumbTrader.Services
                 return "전략 설정 없음 · 상세 화면의 ‘전략’에서 주전략을 선택하세요";
             if (string.IsNullOrWhiteSpace(assignment.MainStrategyPath))
                 return "전략 미설정 · 상세 화면의 ‘전략’에서 주전략을 선택하세요";
+            if (SupervisorCatalog.TryLoadDefault() is { } supCatalog &&
+                supCatalog.TryGetBySimulationFile(assignment.MainStrategyPath, out var supStrategy))
+                return $"AI 카탈로그 전략 준비됨: {supStrategy.Label} · {supStrategy.IntervalMinutes}분봉 (시뮬레이션 및 AI 운용 호환)";
             if (ResolveMainScriptPath(assignment.MainStrategyPath) is null)
                 return $"전략 파일을 찾을 수 없음: {assignment.MainStrategyPath}";
             if (GetStrategyContractMismatch(assignment) is { } mismatch) return mismatch;
@@ -100,6 +103,7 @@ namespace DumbTrader.Services
             var assignment = FindAssignment(realData.Symbol);
             if (assignment is null || string.IsNullOrWhiteSpace(assignment.MainStrategyPath)) return null;
             if (NamedCompletedBarStrategy(assignment.MainStrategyPath) is not null) return null;
+            if (SupervisorCatalog.IsSimulationFileName(assignment.MainStrategyPath, out _)) return null;
             if (!_runningSymbols.TryAdd(realData.Symbol, 0)) return null;
 
             try
@@ -336,6 +340,9 @@ namespace DumbTrader.Services
                 return null;
             if (kind == "main" && StrategySourceFiles.Installed.FindFutureMain(fileName) is { } generated)
                 return generated.Path;
+            if (kind == "main" && SupervisorCatalog.TryLoadDefault() is { } catalog &&
+                catalog.TryGetBySimulationFile(fileName, out var sup))
+                return catalog.FullScriptPath(sup);
             var path = Path.Combine(AppContext.BaseDirectory, "strategy", "ofuture", kind, fileName);
             return File.Exists(path) ? path : null;
         }

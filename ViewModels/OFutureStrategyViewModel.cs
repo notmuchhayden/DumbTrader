@@ -32,7 +32,7 @@ public sealed class OFutureStrategyViewModel : ViewModelBase
     public IReadOnlyList<string> SellStrategyFiles { get; }
     public IReadOnlyList<string> BuyStrategyFiles { get; }
     public IReadOnlyList<SimulationPeriod> SimulationPeriods { get; } =
-        [new("일봉", 0), new("1분봉", 1), new("10분봉", 10)];
+        [new("일봉", 0), new("1분봉", 1), new("5분봉", 5), new("10분봉", 10)];
 
     public string SelectedMainStrategyFile
     {
@@ -134,7 +134,10 @@ public sealed class OFutureStrategyViewModel : ViewModelBase
         _simulationService = simulationService;
         _loggingService = loggingService;
         _selectedPeriod = SimulationPeriods[0];
-        MainStrategyFiles = LoadFiles("main", StrategySourceFiles.Installed.FutureMainNames());
+        var catalogNames = SupervisorCatalog.TryLoadDefault()?.Strategies.Values
+            .Where(s => s.Markets.Contains("OFuture", StringComparer.Ordinal))
+            .Select(SupervisorCatalog.SimulationFileName) ?? [];
+        MainStrategyFiles = LoadFiles("main", StrategySourceFiles.Installed.FutureMainNames().Concat(catalogNames));
         SellStrategyFiles = LoadFiles("sell");
         BuyStrategyFiles = LoadFiles("buy");
         StartSimulationCommand = new AsyncRelayCommand(RunSimulationAsync);
@@ -162,8 +165,19 @@ public sealed class OFutureStrategyViewModel : ViewModelBase
 
     private void SelectRequiredPeriod()
     {
-        if (_selectedAssignment is { } assignment && OFutureStrategyService.CompletedBarInterval(assignment) is { } interval)
-            SetProperty(ref _selectedPeriod, SimulationPeriods.First(period => period.IntervalMinutes == interval), nameof(SelectedPeriod));
+        if (_selectedAssignment is not { } assignment) return;
+        if (OFutureStrategyService.CompletedBarInterval(assignment) is { } interval &&
+            SimulationPeriods.FirstOrDefault(period => period.IntervalMinutes == interval) is { } matching)
+        {
+            SetProperty(ref _selectedPeriod, matching, nameof(SelectedPeriod));
+            return;
+        }
+        if (SupervisorCatalog.TryLoadDefault() is { } catalog &&
+            catalog.TryGetBySimulationFile(assignment.MainStrategyPath, out var sup) &&
+            SimulationPeriods.FirstOrDefault(period => period.IntervalMinutes == sup.IntervalMinutes) is { } supPeriod)
+        {
+            SetProperty(ref _selectedPeriod, supPeriod, nameof(SelectedPeriod));
+        }
     }
 
     internal void ResetSimulation()

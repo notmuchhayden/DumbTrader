@@ -14,8 +14,7 @@ namespace DumbTrader.ViewModels
             "해외선물 모니터",
             "해외선물 관심계약",
             "해외선물 상세",
-            "AI 운용",
-            "성과 검증"
+            "AI 운용"
         };
 
         private int _selectedIndex;

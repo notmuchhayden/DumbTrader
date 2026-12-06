@@ -4,7 +4,7 @@ var close = Bars[^1].Close;
 var fast = Bars.TakeLast(5).Average(bar => bar.Close);
 var slow = Bars.TakeLast(20).Average(bar => bar.Close);
 if (ShortQuantity > 0 && (close > slow || fast > slow))
-    return new SupervisorScriptOrder(SupervisorOrderSide.Buy, ShortQuantity, BuyLimit);
+    return ExitShort(tag: "trend-short-exit");
 if (CanEnterShort && LongQuantity == 0 && ShortQuantity == 0 && close < fast && fast < slow)
-    return new SupervisorScriptOrder(SupervisorOrderSide.Sell, 1, SellLimit);
+    return EnterShort(stopLossPrice: slow, trailingStopPercent: 2.5m, allocationHint: 1.0m, tag: "trend-short-entry");
 return null;

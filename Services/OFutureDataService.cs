@@ -9,7 +9,9 @@ namespace DumbTrader.Services
     public sealed class OFutureDataService
     {
         private readonly DumbTraderDbContext _dbContext;
+        private readonly IDbContextFactory<DumbTraderDbContext>? _dbFactory;
         private readonly XingQueryExecutor _queries;
+        private long? _syncedMasterEpoch;
         private readonly ConcurrentDictionary<string, IReadOnlyList<OFutureChartData>> _charts = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<(string Symbol, int IntervalMinutes), IReadOnlyList<OFutureMinuteChartData>> _minuteCharts = new();
         private readonly ConcurrentDictionary<(string Symbol, string QueryType), IReadOnlyList<OFutureDailyTradeData>> _dailyTrades = new();
@@ -99,11 +101,70 @@ namespace DumbTrader.Services
             return removed;
         }
 
-        public OFutureDataService(DumbTraderDbContext dbContext, XingQueryExecutor queries)
+        public OFutureDataService(DumbTraderDbContext dbContext, XingQueryExecutor queries,
+            IDbContextFactory<DumbTraderDbContext>? dbFactory = null)
         {
             _dbContext = dbContext;
+            _dbFactory = dbFactory;
             _queries = queries;
             _watchlist.AddRange(_dbContext.OFutureContracts.AsNoTracking().ToList());
+            try
+            {
+                var cachedMaster = _dbContext.OFutureMasterContracts.AsNoTracking().ToList();
+                if (cachedMaster.Count > 0)
+                    _contracts = cachedMaster.Select(row => row.ToContract()).ToArray();
+            }
+            catch
+            {
+                // EnsureCreatedAndExtended 실행 전이거나 구버전 테스트 픽스처인 경우 무시
+            }
+        }
+
+        public OFutureContract? FindMasterOrWatchlistContract(string symbol)
+        {
+            if (string.IsNullOrWhiteSpace(symbol)) return null;
+            lock (_contractsLock)
+            {
+                var master = _contracts.FirstOrDefault(item => string.Equals(item.Symbol, symbol, StringComparison.OrdinalIgnoreCase));
+                if (master is not null) return master;
+            }
+            lock (_watchlistLock)
+            {
+                return _watchlist.FirstOrDefault(item => string.Equals(item.Symbol, symbol, StringComparison.OrdinalIgnoreCase));
+            }
+        }
+
+        public async Task<int> SyncContractMasterAsync(bool force = false, CancellationToken cancellationToken = default)
+        {
+            var epoch = _queries.SessionEpoch;
+            if (!force)
+            {
+                int cachedCount;
+                lock (_contractsLock) cachedCount = _contracts.Count;
+                if (cachedCount > 0 && epoch is not null && _syncedMasterEpoch == epoch)
+                    return cachedCount;
+                if (epoch is null)
+                    return cachedCount;
+            }
+            else if (epoch is null)
+            {
+                return 0;
+            }
+
+            var syncedCount = 0;
+            await _queries.ReadAsync("o3101",
+                (query, _) => XingTrInput.Set(query, "o3101InBlock", ("gubun", "0")),
+                query => new XingTrResponse("o3101", query),
+                response =>
+                {
+                    syncedCount = ApplyAndSaveContractList(response);
+                    _syncedMasterEpoch = epoch;
+                    ContractListUpdated?.Invoke(this, EventArgs.Empty);
+                    return false;
+                },
+                cancellationToken,
+                XingRequestPriority.Interactive).ConfigureAwait(false);
+            return syncedCount;
         }
 
         /// <summary>해외선물 계약 목록 조회. gubun 값은 거래소 API의 구분코드를 그대로 전달한다.</summary>
@@ -237,12 +298,64 @@ namespace DumbTrader.Services
         // 해외선물 종목마스터 조회
         private void ReceiveContractList(XingTrResponse query)
         {
+            ApplyAndSaveContractList(query);
+            _syncedMasterEpoch = _queries.SessionEpoch;
+            ContractListUpdated?.Invoke(this, EventArgs.Empty);
+        }
+
+        private int ApplyAndSaveContractList(XingTrResponse query)
+        {
             var contracts = new List<OFutureContract>();
             var count = Math.Max(0, query.GetBlockCount("o3101OutBlock"));
             for (var i = 0; i < count; i++)
-                contracts.Add(ReadContract(query, "o3101OutBlock", i));
-            lock (_contractsLock) _contracts = contracts;
-            ContractListUpdated?.Invoke(this, EventArgs.Empty);
+            {
+                var contract = ReadContract(query, "o3101OutBlock", i);
+                if (!string.IsNullOrWhiteSpace(contract.Symbol))
+                    contracts.Add(contract);
+            }
+            var deduped = contracts
+                .GroupBy(c => c.Symbol, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.Last())
+                .ToArray();
+            lock (_contractsLock) _contracts = deduped;
+
+            try
+            {
+                var nowUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+                if (_dbFactory is not null)
+                {
+                    using var db = _dbFactory.CreateDbContext();
+                    PersistMasterContracts(db, deduped, nowUtc);
+                }
+                else
+                {
+                    PersistMasterContracts(_dbContext, deduped, nowUtc);
+                }
+            }
+            catch
+            {
+                // 메모리 캐시는 유지하고 DB 저장 실패는 비치명적으로 처리
+            }
+            return deduped.Length;
+        }
+
+        private static void PersistMasterContracts(DumbTraderDbContext db, IReadOnlyList<OFutureContract> contracts, string updatedAtUtc)
+        {
+            var existing = db.OFutureMasterContracts.ToDictionary(c => c.Symbol, StringComparer.OrdinalIgnoreCase);
+            foreach (var item in contracts)
+            {
+                var entity = OFutureMasterContract.FromContract(item, updatedAtUtc);
+                if (!existing.TryGetValue(item.Symbol, out var tracked))
+                {
+                    db.OFutureMasterContracts.Add(entity);
+                    existing[item.Symbol] = entity;
+                }
+                else
+                {
+                    db.Entry(tracked).CurrentValues.SetValues(entity);
+                }
+            }
+            db.SaveChanges();
         }
 
         // 해외선물차트 (N분) 조회

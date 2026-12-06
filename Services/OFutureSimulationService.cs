@@ -15,18 +15,25 @@ namespace DumbTrader.Services
 
         private readonly IDbContextFactory<DumbTraderDbContext> _dbFactory;
         private readonly OFutureStrategyService _strategyService;
-
         private readonly ExecutionLedgerArchive? _archive;
         private readonly StrategyCandidateRepository? _settings;
+        private readonly SupervisorCatalog? _supervisorCatalog;
+        private readonly SupervisorStore? _supervisorStore;
 
         public OFutureSimulationService(
             IDbContextFactory<DumbTraderDbContext> dbFactory,
-            OFutureStrategyService strategyService, ExecutionLedgerArchive? archive = null, StrategyCandidateRepository? settings = null)
+            OFutureStrategyService strategyService,
+            ExecutionLedgerArchive? archive = null,
+            StrategyCandidateRepository? settings = null,
+            SupervisorCatalog? supervisorCatalog = null,
+            SupervisorStore? supervisorStore = null)
         {
             _dbFactory = dbFactory;
             _strategyService = strategyService;
             _archive = archive;
             _settings = settings;
+            _supervisorCatalog = supervisorCatalog ?? SupervisorCatalog.TryLoadDefault();
+            _supervisorStore = supervisorStore;
         }
 
         public async Task<OFutureSimulationRunResult> RunAsync(
@@ -48,8 +55,8 @@ namespace DumbTrader.Services
                 throw new InvalidOperationException("시뮬레이션 자본금은 0보다 커야 합니다.");
             if (maxContracts is < 1 or > 1000)
                 throw new InvalidOperationException("계약 수는 1~1000 범위여야 합니다.");
-            if (intervalMinutes is not (0 or 1 or 10))
-                throw new InvalidOperationException("시뮬레이션 주기는 일봉, 1분봉 또는 10분봉이어야 합니다.");
+            if (intervalMinutes is not (0 or 1 or 5 or 10))
+                throw new InvalidOperationException("시뮬레이션 주기는 일봉, 1분봉, 5분봉 또는 10분봉이어야 합니다.");
             if (OFutureStrategyService.GetStrategyContractMismatch(assignment) is { } mismatch)
                 throw new InvalidOperationException(mismatch);
             if (OFutureStrategyService.CompletedBarInterval(assignment) is { } requiredInterval && requiredInterval != intervalMinutes)
@@ -88,6 +95,11 @@ namespace DumbTrader.Services
             var runId = Guid.NewGuid();
             OFutureChartEvent? pending = null;
             var strategy = assignment.MainStrategyPath;
+            SupervisorStrategy? supervisorStrategy = null;
+            if (_supervisorCatalog is not null && _supervisorCatalog.TryGetBySimulationFile(strategy, out var resolvedSup))
+                supervisorStrategy = resolvedSup;
+            var riskSettings = _supervisorStore?.LoadRiskSettings() ?? SupervisorRiskSettings.Default;
+            var supervisorWindow = new List<SupervisorBar>(64);
             var replayBars = new List<ExecutionBar>();
             var orders = new List<ExecutionOrder>();
             var zone = MarketTime.FutureZone(contract.ExchangeCode);
@@ -143,6 +155,60 @@ namespace DumbTrader.Services
                 pending = null;
 
                 var trading = barDate >= startDate.Date;
+                if (supervisorStrategy is not null)
+                {
+                    supervisorWindow.Add(new SupervisorBar(replayBar.CloseUtc, (decimal)bar.Open, (decimal)bar.High,
+                        (decimal)bar.Low, (decimal)bar.Close, bar.Volume));
+                    if (supervisorWindow.Count > 80)
+                        supervisorWindow.RemoveAt(0);
+
+                    if (trading)
+                    {
+                        barsProcessed++;
+                        ledger.Mark(bar.Close);
+                        lastTradingDate = bar.Timestamp;
+                        chartBars.Add(new OFutureChartBar(bar.Timestamp, bar.Open, bar.High, bar.Low, bar.Close, bar.Volume));
+
+                        var canLong = supervisorStrategy.Directions.Contains("buy", StringComparer.Ordinal);
+                        var canShort = supervisorStrategy.Directions.Contains("short", StringComparer.Ordinal);
+                        var longQty = Math.Max(0L, ledger.Position);
+                        var shortQty = Math.Max(0L, -ledger.Position);
+                        var supInput = new SupervisorScriptInput(
+                            supervisorWindow.ToArray(),
+                            (decimal)bar.Close,
+                            (decimal)contract.TickSize,
+                            longQty,
+                            shortQty,
+                            longQty,
+                            0,
+                            0,
+                            0,
+                            canLong,
+                            canShort);
+
+                        var supOrder = await _supervisorCatalog!.EvaluateSourceAsync(scriptCode, supInput, cancellationToken).ConfigureAwait(false);
+                        if (supOrder is not null)
+                        {
+                            var action = supOrder.Side == SupervisorOrderSide.Buy ? "BUY" : "SELL";
+                            var isEntry = SupervisorOrderRules.IsEntry(supInput, supOrder);
+                            var quantity = isEntry
+                                ? PositionSizer.SizeSimulationEntry(instrument, seedMoney + ledger.Metrics.NetProfit, bar.Close, maxContracts, supOrder, riskSettings)
+                                : Math.Max(1L, supOrder.Quantity);
+                            var signalOrder = BarExecution.Signal(replayBar, instrument, action, (int)Math.Min(int.MaxValue, quantity));
+                            var signal = new OFutureChartEvent(signalOrder.SignalId, bar.Timestamp, bar.Close,
+                                signalOrder.Requested, action, OFutureChartEventKind.Signal, contract.Symbol, strategy, "모의",
+                                Detail: $"카탈로그({supervisorStrategy.Label})")
+                            {
+                                RunId = runId, IntervalMinutes = intervalMinutes
+                            };
+                            chartEvents.Add(signal);
+                            order = signalOrder;
+                            pending = signal;
+                        }
+                    }
+                    continue;
+                }
+
                 var execution = await _strategyService.RunSimulationStepAsync(
                     scriptCode, trading ? buyCode : null, trading ? sellCode : null,
                     contract, simData, db, context, seedMoney + ledger.Realized,
@@ -254,6 +320,35 @@ namespace DumbTrader.Services
                 .Where(item => item.Symbol == symbol && item.IntervalMinutes == intervalMinutes)
                 .OrderBy(item => item.TradeDate).ThenBy(item => item.TradeTime)
                 .ToListAsync(cancellationToken).ConfigureAwait(false);
+            if (minute.Count == 0 && intervalMinutes == 5)
+            {
+                var oneMinute = await db.OFutureMinuteBars.AsNoTracking()
+                    .Where(item => item.Symbol == symbol && item.IntervalMinutes == 1)
+                    .OrderBy(item => item.TradeDate).ThenBy(item => item.TradeTime)
+                    .ToListAsync(cancellationToken).ConfigureAwait(false);
+                return oneMinute
+                    .Where(item => item.TradeTime.Length >= 4 && double.IsFinite(item.Close) && item.Close > 0)
+                    .GroupBy(item =>
+                    {
+                        var hh = item.TradeTime[..2];
+                        var mm = int.TryParse(item.TradeTime.Substring(2, 2), out var m) ? m / 5 * 5 : 0;
+                        return $"{item.TradeDate}{hh}{mm:D2}00";
+                    }, StringComparer.Ordinal)
+                    .OrderBy(g => g.Key, StringComparer.Ordinal)
+                    .Select(g =>
+                    {
+                        var items = g.ToArray();
+                        return new SimulationBar(
+                            g.Key[..8],
+                            g.Key.Substring(8, 6),
+                            items[0].Open,
+                            items.Max(x => x.High),
+                            items.Min(x => x.Low),
+                            items[^1].Close,
+                            items.Sum(x => x.Volume));
+                    })
+                    .Where(IsValid).ToList();
+            }
             return minute.Select(item => new SimulationBar(item.TradeDate, item.TradeTime, item.Open,
                     item.High, item.Low, item.Close, item.Volume))
                 .Where(IsValid).ToList();

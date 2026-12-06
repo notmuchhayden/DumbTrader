@@ -107,6 +107,20 @@ namespace DumbTrader.ViewModels
             private set => SetProperty(ref _isAtOrAboveOpen, value);
         }
 
+        private bool _isAiManaged;
+        public bool IsAiManaged
+        {
+            get => _isAiManaged;
+            set => SetProperty(ref _isAiManaged, value);
+        }
+
+        private string _aiSummaryText = string.Empty;
+        public string AiSummaryText
+        {
+            get => _aiSummaryText;
+            set => SetProperty(ref _aiSummaryText, value);
+        }
+
         public OFutureCardViewModel(OFutureContract contract)
         {
             Name = contract.Name;

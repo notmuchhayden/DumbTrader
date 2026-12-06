@@ -48,10 +48,7 @@ namespace DumbTrader
             services.AddSingleton(theme);
             
 
-            var performanceOnly = e.Args.Contains("--performance", StringComparer.OrdinalIgnoreCase);
             var databasePath = Path.GetFullPath("dumbtrader.db");
-            if (performanceOnly && !File.Exists(databasePath))
-                databasePath = Path.Combine(AppContext.BaseDirectory, "dumbtrader.db");
             var database = new SqliteConnectionStringBuilder { DataSource = databasePath };
             services.AddDbContextFactory<Services.DumbTraderDbContext>(options => options.UseSqlite(database.ToString()));
             services.AddSingleton(TimeProvider.System);
@@ -67,6 +64,9 @@ namespace DumbTrader
             var supervisorRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DumbTrader", "supervisor");
             services.AddSingleton(_ => new SupervisorStore(Path.Combine(supervisorRoot, "supervisor.db")));
             services.AddSingleton(_ => new SupervisorCatalog(Path.Combine(AppContext.BaseDirectory, "strategy", "supervisor")));
+            services.AddSingleton<MarketRegimeAnalyzer>();
+            services.AddSingleton<MarketFeedCoordinator>();
+            services.AddSingleton<SupervisorOrderManager>();
             services.AddSingleton<ISupervisorNews, SupervisorNews>();
             services.AddSingleton<ISupervisorBroker, XingSupervisorBroker>();
             services.AddSingleton<ISupervisorAnalyst, CodexSupervisorAnalyst>();
@@ -112,7 +112,8 @@ namespace DumbTrader
             services.AddSingleton<Services.OFutureChartStoreService>();
             services.AddSingleton(sp => new Services.OFutureDataService(
                 sp.GetRequiredService<Services.DumbTraderDbContext>(),
-                sp.GetRequiredService<Services.XingQueryExecutor>()));
+                sp.GetRequiredService<Services.XingQueryExecutor>(),
+                sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<Services.DumbTraderDbContext>>()));
             services.AddSingleton<Services.OFutureStrategyService>();
             services.AddSingleton<Services.OFutureSimulationService>();
             services.AddSingleton(_ => new Services.StrategyCandidateRepository());
@@ -141,7 +142,7 @@ namespace DumbTrader
                 sp.GetRequiredService<Services.LoginService>(), sp.GetRequiredService<AccountQuerySession>()));
 
             // 메인 ViewModel 등록
-            services.AddTransient<ViewModels.MainViewModel>();
+            services.AddSingleton<ViewModels.MainViewModel>();
             // 사이드바 ViewModel 등록
             services.AddTransient<ViewModels.SidebarViewModel>();
             // 요약 ViewModel 등록
@@ -160,7 +161,8 @@ namespace DumbTrader
                 sp.GetRequiredService<Services.StockRealDataService>(),
                 sp.GetRequiredService<Services.LoggingService>(),
                 sp.GetRequiredService<Services.StockDataService>(),
-                sp.GetRequiredService<Services.StockMinuteBarStore>()
+                sp.GetRequiredService<Services.StockMinuteBarStore>(),
+                sp.GetRequiredService<MarketSupervisor>()
             ));
             // 해외선물 대시보드 ViewModel 등록
             services.AddSingleton<ViewModels.OFutureDashboardViewModel>(sp => _dashboardViewModel = new ViewModels.OFutureDashboardViewModel(
@@ -170,7 +172,8 @@ namespace DumbTrader
                 sp.GetRequiredService<Services.OFutureChartStoreService>(),
                 sp.GetRequiredService<Services.IXASessionService>(),
                 sp.GetRequiredService<Services.OFutureStrategyService>(),
-                sp.GetRequiredService<OFutureLiveBarStore>()
+                sp.GetRequiredService<OFutureLiveBarStore>(),
+                sp.GetRequiredService<MarketSupervisor>()
             ));
             // 계정관리 ViewModel 등록
             services.AddTransient<ViewModels.AccountViewModel>();
@@ -196,7 +199,12 @@ namespace DumbTrader
             ));
             services.AddTransient<ViewModels.OFutureStrategyViewModel>();
             // Splash ViewModel 등록
-            services.AddTransient(sp => new ViewModels.SplashViewModel());
+            services.AddTransient(sp => new ViewModels.SplashViewModel(
+                sp.GetRequiredService<Services.IXASessionService>(),
+                sp.GetRequiredService<Services.StockDataService>(),
+                sp.GetRequiredService<Services.OFutureDataService>(),
+                sp.GetRequiredService<Services.AccountService>(),
+                sp.GetRequiredService<Services.LoggingService>()));
 
             // View 등록 ========================================
             // SummaryView 등록
@@ -204,14 +212,6 @@ namespace DumbTrader
 
             _serviceProvider = services.BuildServiceProvider();
             ServiceProvider = _serviceProvider;
-
-            if (performanceOnly)
-            {
-                ShutdownMode = ShutdownMode.OnMainWindowClose;
-                MainWindow = new Views.PerformanceWindow();
-                MainWindow.Show();
-                return;
-            }
 
             // 데이터베이스와 테이블 자동 생성
             _serviceProvider.GetRequiredService<Services.DumbTraderDbContext>().EnsureCreatedAndExtended();

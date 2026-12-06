@@ -68,7 +68,32 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
              new("RcvTm", "tradeTimeKorea", "HHmmss"), new("LstngYr", "contractYear", "year", true),
              new("LstngM", "contractMonth", "month", true)], ["instrumentId"], [new("symbol", "symbol")],
             "해외선물 표준 계약 ID로 조회. 통화는 currency 필드를 사용", SymbolField: "Symbol", Market: "OFuture", FreshSeconds: 10,
-            ContractDetails: true)
+            ContractDetails: true),
+        new("stock.minute_bars", "t8412", "국내주식 장중 분봉", "분봉 장중 단기 추세 돌파 변동성 minute bars intraday",
+            "t8412InBlock", "t8412OutBlock1",
+            [new("date", "tradeDate", "YYYYMMDD"), new("time", "tradeTime", "HHmmss"),
+             new("open", "open", "KRW", true), new("high", "high", "KRW", true),
+             new("low", "low", "KRW", true), new("close", "close", "KRW", true),
+             new("jdiff_vol", "volume", "주", true)],
+            ["instrumentId"],
+            [new("shcode", "symbol"), new("ncnt", "minuteInterval"), new("qrycnt", "constant", "40"),
+             new("nday", "constant", "0"), new("sdate", "constant", ""), new("stime", "constant", ""),
+             new("edate", "constant", "99999999"), new("etime", "constant", ""),
+             new("cts_date", "constant", ""), new("cts_time", "constant", ""),
+             new("comp_yn", "constant", "N"), new("krx_mmk_gubun", "constant", "K")],
+            "국내주식 최근 40개 분봉. 선택적으로 category에 1, 5, 10(기본 5분)을 지정 가능",
+            SymbolField: "shcode", FreshSeconds: 20, SymbolHeader: "t8412OutBlock"),
+        new("future.minute_bars", "o3103", "해외선물 장중 분봉", "해외선물 분봉 장중 추세 돌파 변동성 futures minute bars intraday",
+            "o3103InBlock", "o3103OutBlock1",
+            [new("date", "tradeDate", "YYYYMMDD"), new("time", "tradeTime", "HHmmss"),
+             new("open", "open", "currency", true), new("high", "high", "currency", true),
+             new("low", "low", "currency", true), new("close", "close", "currency", true),
+             new("volume", "volume", "contracts", true)],
+            ["instrumentId"],
+            [new("shcode", "symbol"), new("ncnt", "minuteInterval"), new("readcnt", "constant", "40"),
+             new("cts_date", "constant", ""), new("cts_time", "constant", "")],
+            "해외선물 최근 40개 분봉(현지 거래소 시각). 선택적으로 category에 1, 5, 10(기본 5분)을 지정 가능",
+            SymbolField: "shcode", Market: "OFuture", FreshSeconds: 20, SymbolHeader: "o3103OutBlock")
     ];
 
     private static string Version
@@ -257,6 +282,16 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
             arguments.Add("category", input.Category switch
             {
                 "warning" => "1", "halt" => "2", "liquidation" => "3", _ => throw Invalid("지원하는 목록 종류를 선택하세요.")
+            });
+        else if (definition.Bindings.Any(b => b.Source == "minuteInterval"))
+            arguments.Add("minuteInterval", input.Category switch
+            {
+                null or "" or "5" or "5m" => "5",
+                "1" or "1m" => "1",
+                "10" or "10m" => "10",
+                "15" or "15m" => "15",
+                "30" or "30m" => "30",
+                _ => throw Invalid("분봉 주기는 1, 5, 10, 15, 30 중 하나여야 합니다.")
             });
         else if (input.Category is not null) throw Invalid("이 조회는 목록 종류를 받지 않습니다.");
         return definition.Bindings.Select(binding => (binding.Field,

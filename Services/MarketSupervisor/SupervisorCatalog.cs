@@ -6,6 +6,8 @@ namespace DumbTrader.Services;
 
 internal sealed class SupervisorCatalog
 {
+    public const string SimulationPrefix = "supervisor_";
+
     private readonly string _root;
     private readonly RoslynScriptRunner _scripts = new();
 
@@ -21,7 +23,51 @@ internal sealed class SupervisorCatalog
         Strategies = strategies.ToDictionary(item => item.Id, StringComparer.Ordinal);
     }
 
+    internal static SupervisorCatalog? TryLoadDefault()
+    {
+        try
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "strategy", "supervisor");
+            return Directory.Exists(path) && File.Exists(Path.Combine(path, "catalog.json"))
+                ? new SupervisorCatalog(path)
+                : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     internal IReadOnlyDictionary<string, SupervisorStrategy> Strategies { get; }
+
+    internal static string SimulationFileName(SupervisorStrategy strategy) => $"{SimulationPrefix}{strategy.Id}.cs";
+
+    internal static bool IsSimulationFileName(string? fileName, out string strategyId)
+    {
+        strategyId = string.Empty;
+        if (string.IsNullOrWhiteSpace(fileName)) return false;
+        var name = Path.GetFileName(fileName);
+        if (!name.StartsWith(SimulationPrefix, StringComparison.OrdinalIgnoreCase) ||
+            !name.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            return false;
+        strategyId = name.Substring(SimulationPrefix.Length, name.Length - SimulationPrefix.Length - 3);
+        return strategyId.Length > 0;
+    }
+
+    internal bool TryGetBySimulationFile(string? fileName, out SupervisorStrategy strategy)
+    {
+        if (IsSimulationFileName(fileName, out var id) && Strategies.TryGetValue(id, out var found))
+        {
+            strategy = found;
+            return true;
+        }
+        strategy = default!;
+        return false;
+    }
+
+    internal string ReadSource(SupervisorStrategy strategy) => File.ReadAllText(ScriptPath(strategy.File));
+
+    internal string FullScriptPath(SupervisorStrategy strategy) => ScriptPath(strategy.File);
 
     internal static bool Supports(SupervisorStrategy strategy, string market, string direction) =>
         strategy.Markets.Contains(market, StringComparer.Ordinal) &&
@@ -41,10 +87,14 @@ internal sealed class SupervisorCatalog
         return new(accountKey, instrumentId, strategy.Id, source, RoslynScriptRunner.ComputeHash(source), now);
     }
 
-    internal async Task<SupervisorScriptOrder?> EvaluateAsync(SupervisorAssignment assignment,
+    internal Task<SupervisorScriptOrder?> EvaluateAsync(SupervisorAssignment assignment,
+        SupervisorScriptInput input, CancellationToken token) =>
+        EvaluateSourceAsync(assignment.Source, input, token);
+
+    internal async Task<SupervisorScriptOrder?> EvaluateSourceAsync(string source,
         SupervisorScriptInput input, CancellationToken token)
     {
-        var result = await _scripts.RunScriptAsync(assignment.Source, input, TimeSpan.FromSeconds(5), token).ConfigureAwait(false);
+        var result = await _scripts.RunScriptAsync(source, input, TimeSpan.FromSeconds(5), token).ConfigureAwait(false);
         return result switch
         {
             null => null,

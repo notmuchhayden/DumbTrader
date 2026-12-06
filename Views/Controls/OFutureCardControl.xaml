@@ -12,7 +12,23 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <TextBlock Grid.Row="0" Text="{Binding Name}" d:Text="E-mini S&amp;P 500" Foreground="{DynamicResource Brush.TextPrimary}" FontWeight="Bold" FontSize="15" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" HorizontalAlignment="Stretch" />
+            <DockPanel Grid.Row="0" LastChildFill="True">
+                <Border DockPanel.Dock="Right" Padding="5,1" CornerRadius="4" Margin="4,0,0,0"
+                        VerticalAlignment="Center" Background="#146C43">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsAiManaged}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
+                    <TextBlock Text="AI" Foreground="White" FontSize="10" FontWeight="SemiBold"/>
+                </Border>
+                <TextBlock Text="{Binding Name}" d:Text="E-mini S&amp;P 500" Foreground="{DynamicResource Brush.TextPrimary}" FontWeight="Bold" FontSize="15" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" HorizontalAlignment="Stretch" />
+            </DockPanel>
 
             <Grid Grid.Row="1">
                 <Grid.ColumnDefinitions>
@@ -70,9 +86,10 @@
                     </StackPanel>
                 </StackPanel>
                 <StackPanel Grid.Column="2" Margin="4,0,0,0">
-                    <TextBlock Text="거래량" FontSize="10" Foreground="{DynamicResource Brush.TextSecondary}" />
+                    <TextBlock Text="거래량 · 운용" FontSize="10" Foreground="{DynamicResource Brush.TextSecondary}" />
                     <TextBlock Text="{Binding Volume, StringFormat={}{0:N0}}" FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}" />
                     <TextBlock Text="{Binding TradeTime}" FontSize="10" Foreground="{DynamicResource Brush.TextSecondary}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{Binding AiSummaryText}" ToolTip="{Binding AiSummaryText}" FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}" TextTrimming="CharacterEllipsis" />
                 </StackPanel>
             </Grid>
         </Grid>

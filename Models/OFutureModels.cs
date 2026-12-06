@@ -24,6 +24,69 @@ namespace DumbTrader.Models
         public double MaintenanceMargin { get; set; }
     }
 
+    /// <summary>o3101로 동기화한 해외선물 전체 계약 마스터 테이블 엔티티 (관심계약 목록과 분리 보관).</summary>
+    public sealed class OFutureMasterContract
+    {
+        public string Symbol { get; set; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
+        public string BaseProductCode { get; set; } = string.Empty;
+        public string BaseProductName { get; set; } = string.Empty;
+        public string ExchangeCode { get; set; } = string.Empty;
+        public string ExchangeName { get; set; } = string.Empty;
+        public string CurrencyCode { get; set; } = string.Empty;
+        public string ProductCode { get; set; } = string.Empty;
+        public string MaturityYear { get; set; } = string.Empty;
+        public string MaturityMonth { get; set; } = string.Empty;
+        public string ApplicationDate { get; set; } = string.Empty;
+        public double TickSize { get; set; }
+        public double TickValue { get; set; }
+        public double ContractValue { get; set; }
+        public double OpeningMargin { get; set; }
+        public double MaintenanceMargin { get; set; }
+        public string UpdatedAtUtc { get; set; } = string.Empty;
+
+        public OFutureContract ToContract() => new()
+        {
+            Symbol = Symbol,
+            Name = Name,
+            BaseProductCode = BaseProductCode,
+            BaseProductName = BaseProductName,
+            ExchangeCode = ExchangeCode,
+            ExchangeName = ExchangeName,
+            CurrencyCode = CurrencyCode,
+            ProductCode = ProductCode,
+            MaturityYear = MaturityYear,
+            MaturityMonth = MaturityMonth,
+            ApplicationDate = ApplicationDate,
+            TickSize = TickSize,
+            TickValue = TickValue,
+            ContractValue = ContractValue,
+            OpeningMargin = OpeningMargin,
+            MaintenanceMargin = MaintenanceMargin
+        };
+
+        public static OFutureMasterContract FromContract(OFutureContract contract, string updatedAtUtc) => new()
+        {
+            Symbol = contract.Symbol,
+            Name = contract.Name,
+            BaseProductCode = contract.BaseProductCode,
+            BaseProductName = contract.BaseProductName,
+            ExchangeCode = contract.ExchangeCode,
+            ExchangeName = contract.ExchangeName,
+            CurrencyCode = contract.CurrencyCode,
+            ProductCode = contract.ProductCode,
+            MaturityYear = contract.MaturityYear,
+            MaturityMonth = contract.MaturityMonth,
+            ApplicationDate = contract.ApplicationDate,
+            TickSize = contract.TickSize,
+            TickValue = contract.TickValue,
+            ContractValue = contract.ContractValue,
+            OpeningMargin = contract.OpeningMargin,
+            MaintenanceMargin = contract.MaintenanceMargin,
+            UpdatedAtUtc = updatedAtUtc
+        };
+    }
+
     /// <summary>해외선물 현재 호가/시세 (o3106).</summary>
     public sealed class OFutureQuote
     {

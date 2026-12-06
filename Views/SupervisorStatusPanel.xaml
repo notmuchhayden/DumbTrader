@@ -6,14 +6,19 @@
             <RowDefinition Height="2*"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
-        <DataGrid x:Name="Rows" AutoGenerateColumns="False" IsReadOnly="True" SelectionChanged="Selection_Changed">
+        <DataGrid x:Name="Rows" AutoGenerateColumns="False" IsReadOnly="True"
+                  SelectionChanged="Selection_Changed" MouseDoubleClick="Rows_MouseDoubleClick"
+                  ToolTip="종목 행을 더블클릭하면 해당 시장 모니터 차트로 바로 이동합니다.">
             <DataGrid.Columns>
                 <DataGridTextColumn Header="종목·계약" Binding="{Binding InstrumentId}" Width="*"/>
+                <DataGridTextColumn Header="종목명·계약명" Binding="{Binding InstrumentName}" Width="*" MinWidth="100"/>
                 <DataGridTextColumn Header="계좌" Binding="{Binding AccountLabel}" Width="*"/>
                 <DataGridTextColumn Header="방향" Binding="{Binding DirectionLabel}" Width="Auto"/>
+                <DataGridTextColumn Header="현재가" Binding="{Binding LastPriceText}" Width="Auto"/>
                 <DataGridTextColumn Header="보유 상태" Binding="{Binding Holding}" Width="Auto"/>
                 <DataGridTextColumn Header="적용 전략" Binding="{Binding Strategy}" Width="*"/>
-                <DataGridTextColumn Header="실행 상태" Binding="{Binding State}" Width="*"/>
+                <DataGridTextColumn Header="손절·트레일링" Binding="{Binding ProtectionSummary}" Width="*"/>
+                <DataGridTextColumn Header="실행 상태" Binding="{Binding State}" Width="1.2*"/>
                 <DataGridTextColumn Header="최근 주문" Binding="{Binding LastOrder}" Width="*"/>
             </DataGrid.Columns>
         </DataGrid>
