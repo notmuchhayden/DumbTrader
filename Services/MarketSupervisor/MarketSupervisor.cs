@@ -35,6 +35,7 @@ internal sealed class MarketSupervisor : IDisposable
     private readonly MarketFeedCoordinator? _feedCoordinator;
     private readonly SupervisorOrderManager _orderManager;
     private readonly AccountService? _accountService;
+    private readonly SupervisorReasoningLogBuffer? _reasoningLogs;
 
     private readonly object _settingsGate = new();
     private readonly CancellationTokenSource _stop = new();
@@ -59,7 +60,7 @@ internal sealed class MarketSupervisor : IDisposable
 
     public event Action? StateChanged;
 
-    internal MarketSupervisor(
+    public MarketSupervisor(
         ISupervisorBroker broker,
         ISupervisorAnalyst analyst,
         SupervisorStore store,
@@ -69,7 +70,8 @@ internal sealed class MarketSupervisor : IDisposable
         MarketReadState? market = null,
         MarketFeedCoordinator? feedCoordinator = null,
         SupervisorOrderManager? orderManager = null,
-        AccountService? accountService = null)
+        AccountService? accountService = null,
+        SupervisorReasoningLogBuffer? reasoningLogs = null)
     {
         _broker = broker;
         _analyst = analyst;
@@ -81,6 +83,7 @@ internal sealed class MarketSupervisor : IDisposable
         _feedCoordinator = feedCoordinator;
         _orderManager = orderManager ?? new SupervisorOrderManager(store, log);
         _accountService = accountService;
+        _reasoningLogs = reasoningLogs;
         _riskSettings = store.LoadRiskSettings();
     }
 
@@ -90,6 +93,9 @@ internal sealed class MarketSupervisor : IDisposable
     internal bool Automatic => Volatile.Read(ref _settings) is { Auto: true } options && IsCurrent(options);
     internal string Message => Volatile.Read(ref _message);
     internal SupervisorRiskSettings RiskSettings => Volatile.Read(ref _riskSettings);
+    internal (long Version, AiReasoningSessionLog[] Sessions) GetReasoningLogsSnapshot() =>
+        _reasoningLogs?.Snapshot() ?? (0, []);
+    internal void ClearReasoningLogs() => _reasoningLogs?.Clear();
     internal Task<SupervisorAccount[]> ListAccountsAsync(CancellationToken token) => _broker.ListAccountsAsync(token);
 
     internal void UpdateRiskSettings(SupervisorRiskSettings settings)

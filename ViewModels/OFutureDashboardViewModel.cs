@@ -229,8 +229,19 @@ namespace DumbTrader.ViewModels
             LoggingService loggingService,
             OFutureChartStoreService chartStore,
             IXASessionService sessionService,
+            OFutureStrategyService strategyService, OFutureLiveBarStore liveBarStore)
+            : this(oFutureDataService, oFutureRealDataService, loggingService, chartStore, sessionService, strategyService, liveBarStore, null)
+        {
+        }
+
+        internal OFutureDashboardViewModel(
+            OFutureDataService oFutureDataService,
+            OFutureRealDataService oFutureRealDataService,
+            LoggingService loggingService,
+            OFutureChartStoreService chartStore,
+            IXASessionService sessionService,
             OFutureStrategyService strategyService, OFutureLiveBarStore liveBarStore,
-            MarketSupervisor? supervisor = null)
+            MarketSupervisor? supervisor)
         {
             _oFutureDataService = oFutureDataService;
             _oFutureRealDataService = oFutureRealDataService;

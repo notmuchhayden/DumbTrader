@@ -3,124 +3,297 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    mc:Ignorable="d" d:DesignWidth="270" d:DesignHeight="200">
-    <Border Style="{StaticResource StockCard}">
-        <Grid Margin="4">
+    mc:Ignorable="d" d:DesignWidth="300" d:DesignHeight="344">
+    <UserControl.Resources>
+        <Style x:Key="ChangeColoredTextStyle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding ChangeSign}" Value="1">
+                    <Setter Property="Foreground" Value="#EF5350"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding ChangeSign}" Value="-1">
+                    <Setter Property="Foreground" Value="#42A5F5"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="OrderBookPriceTextStyle" TargetType="TextBlock">
+            <Setter Property="HorizontalAlignment" Value="Center"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="FontSize" Value="10"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding PriceSign}" Value="1">
+                    <Setter Property="Foreground" Value="#EF5350"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding PriceSign}" Value="-1">
+                    <Setter Property="Foreground" Value="#42A5F5"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="TickColoredTextStyle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="9.5"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Foreground" Value="#42A5F5"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsBuy}" Value="True">
+                    <Setter Property="Foreground" Value="#EF5350"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </UserControl.Resources>
+
+    <Border Style="{StaticResource StockCard}" Padding="5,4">
+        <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="16"/>
+                <RowDefinition Height="130"/>
+                <RowDefinition Height="130"/>
+                <RowDefinition Height="18"/>
             </Grid.RowDefinitions>
 
-            <!-- 종목명 -->
-            <DockPanel Grid.Row="0" LastChildFill="True">
-                <Border DockPanel.Dock="Right" Padding="5,1" CornerRadius="4" Margin="4,0,0,0"
-                        VerticalAlignment="Center" Background="#146C43">
-                    <Border.Style>
-                        <Style TargetType="Border">
-                            <Setter Property="Visibility" Value="Collapsed"/>
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding IsAiManaged}" Value="True">
-                                    <Setter Property="Visibility" Value="Visible"/>
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </Border.Style>
-                    <TextBlock Text="AI" Foreground="White" FontSize="10" FontWeight="SemiBold"/>
-                </Border>
-                <TextBlock Text="{Binding hname}" d:Text="삼성전자" Foreground="{DynamicResource Brush.TextPrimary}" FontWeight="Bold" FontSize="18" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" HorizontalAlignment="Stretch" />
+            <!-- 1. 상단 헤더: 종목명/코드 + 현재가/등락 -->
+            <DockPanel Grid.Row="0" Margin="0,0,0,3" LastChildFill="True">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding PriceText}" d:Text="77,300" FontSize="12.5" FontWeight="Bold"
+                               Style="{StaticResource ChangeColoredTextStyle}" Margin="0,0,4,0"/>
+                    <TextBlock Text="{Binding RateText}" d:Text="+0.52%" FontSize="10.5" FontWeight="SemiBold"
+                               Style="{StaticResource ChangeColoredTextStyle}" VerticalAlignment="Center" Margin="0,0,3,0"/>
+                    <TextBlock Text="{Binding ChangeText}" d:Text="▲400" FontSize="9.5"
+                               Style="{StaticResource ChangeColoredTextStyle}" VerticalAlignment="Center"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Padding="4,0" CornerRadius="3" Margin="0,0,4,0" VerticalAlignment="Center" Background="#146C43">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsAiManaged}" Value="True">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <TextBlock Text="AI" Foreground="White" FontSize="9" FontWeight="SemiBold"/>
+                    </Border>
+                    <TextBlock Text="{Binding hname}" d:Text="키움증권" Foreground="{DynamicResource Brush.TextPrimary}"
+                               FontWeight="Bold" FontSize="12.5" MaxWidth="112" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding shcode}" d:Text="039490" Foreground="{DynamicResource Brush.TextSecondary}"
+                               FontSize="9.5" Margin="3,1,0,0" VerticalAlignment="Center"/>
+                </StackPanel>
             </DockPanel>
 
-            <!-- Top Section: Info + Graph -->
-            <Grid Grid.Row="1">
+            <!-- 2. 호가창 헤더 -->
+            <Grid Grid.Row="1" Background="{DynamicResource Brush.CardAlt}">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="96"/>
-                    <ColumnDefinition Width="148"/>
-                </Grid.ColumnDefinitions>
-
-                <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                    <!-- 현재가 -->
-                    <TextBlock Text="{Binding price}" d:Text="1,200,000" Foreground="{DynamicResource Brush.TextPrimary}" FontSize="16" Margin="0,4,0,0"/>
-                    <!-- Change & Rate -->
-                    <StackPanel Orientation="Vertical" Margin="0,4,0,0">
-                        <!-- 전일대비 -->
-                        <TextBlock Text="{Binding change}" d:Text="▲20,000" FontSize="14"/>
-                        <!-- 등락율 -->
-                        <TextBlock Text="{Binding drate, StringFormat={}{0:F2}%}" d:Text="+2.3%" FontSize="14" Margin="0,2,0,0"/>
-                    </StackPanel>
-                </StackPanel>
-
-                <!-- 그래프 -->
-                <Border Grid.Column="1" Background="{DynamicResource Brush.CardAlt}" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" CornerRadius="6" Padding="1">
-                    <Polyline Width="140" Height="90"
-                              Stretch="Fill"
-                              StrokeThickness="0.5"
-                              StrokeLineJoin="Miter"
-                              StrokeStartLineCap="Flat"
-                              StrokeEndLineCap="Flat"
-                              Style="{StaticResource PriceDirectionLine}"
-                              Points="{Binding pricePoints}"
-                              d:Points="0,40 20,30 40,34 60,22 80,18 100,8"/>
-                </Border>
-            </Grid>
-
-            <!-- Bottom Section: Detailed Info -->
-            <Grid Grid.Row="2" Margin="0,4,0,0">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="72"/>
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
+                <Border Grid.ColumnSpan="3" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1,1,1,0"/>
+                <TextBlock Grid.Column="0" Text="매도잔량" FontSize="9.5" FontWeight="SemiBold"
+                           Foreground="#42A5F5" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                <Border Grid.Column="1" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1,0">
+                    <TextBlock Text="{Binding OrderBookTime}" d:Text="14:45:03" FontSize="9.5"
+                               Foreground="{DynamicResource Brush.TextSecondary}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+                <TextBlock Grid.Column="2" Text="매수잔량" FontSize="9.5" FontWeight="SemiBold"
+                           Foreground="#EF5350" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Grid>
 
-                <!-- Bid/Ask (Left) -->
-                <StackPanel Grid.Column="0" Orientation="Vertical" HorizontalAlignment="Left">
-                    <TextBlock Text="호가" HorizontalAlignment="Center" FontSize="10" Foreground="{DynamicResource Brush.TextSecondary}"/>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                        <TextBlock Text="매수: " FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}"/>
-                        <!-- 매수호가 -->
-                        <TextBlock Text="{Binding bidho}" d:Text="1,200,000" FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}"/>
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                        <TextBlock Text="매도: " FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}"/>
-                        <!-- 매도호가 -->
-                        <TextBlock Text="{Binding offerho}" d:Text="1,200,000" FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}"/>
-                    </StackPanel>
-                </StackPanel>
+            <!-- 3. 상단 10행: 좌측(매도잔량+호가 10단) / 우측(시가,고가,저가,기준,전략정보) -->
+            <Grid Grid.Row="2">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="72"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border Grid.ColumnSpan="3" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1,1,1,1"/>
 
-                <!-- Open/High/Low (Right) -->
-                <StackPanel Grid.Column="1" Orientation="Vertical" Margin="4,0,0,0">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="시가: " FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}" />
-                        <!-- 시가 -->
-                        <TextBlock Text="{Binding open}" d:Text="1,200,000" FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}"/>
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="고가: " FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}" />
-                        <!-- 고가 -->
-                        <TextBlock Text="{Binding high}" d:Text="1,210,000" FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}"/>
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="저가: " FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}" />
-                        <!-- 저가 -->
-                        <TextBlock Text="{Binding low}" d:Text="1,110,000" FontSize="10" Foreground="{DynamicResource Brush.TextPrimary}"/>
-                    </StackPanel>
-                </StackPanel>
+                <!-- 매도 10호가 (10 -> 1 순): 좌+중 2열 차지 -->
+                <ItemsControl Grid.Column="0" Grid.ColumnSpan="2" ItemsSource="{Binding AskLevels}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Grid Height="12.8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="72"/>
+                                </Grid.ColumnDefinitions>
+                                <!-- 매도 잔량 + 우측 기준 막대 -->
+                                <Grid Grid.Column="0" Background="#143B82F6">
+                                    <Border Background="#383B82F6" RenderTransformOrigin="1,0.5" HorizontalAlignment="Stretch">
+                                        <Border.RenderTransform>
+                                            <ScaleTransform ScaleX="{Binding VolumeRatio}"/>
+                                        </Border.RenderTransform>
+                                    </Border>
+                                    <TextBlock Text="{Binding VolumeText}" FontSize="9.5" Padding="0,0,4,0"
+                                               Foreground="{DynamicResource Brush.TextPrimary}"
+                                               HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                </Grid>
+                                <!-- 매도 호가 가격 -->
+                                <Border Grid.Column="1" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1,0,1,0">
+                                    <Grid>
+                                        <Border BorderBrush="#EF5350" BorderThickness="1">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsCurrentPrice}" Value="True">
+                                                            <Setter Property="Visibility" Value="Visible"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                        </Border>
+                                        <TextBlock Text="{Binding PriceText}" Style="{StaticResource OrderBookPriceTextStyle}"/>
+                                    </Grid>
+                                </Border>
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
 
-                <!-- 전략 상태 정보 표시 -->
-                <StackPanel Grid.Column="2" Orientation="Vertical" Margin="4,0,0,0">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="전략: " FontSize="11" Foreground="{DynamicResource Brush.TextSecondary}" />
-                        <TextBlock Text="{Binding StrategyLabel}" d:Text="상승 돌파" FontSize="11" Foreground="{DynamicResource Brush.TextPrimary}" TextTrimming="CharacterEllipsis"/>
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="방어선: " FontSize="11" Foreground="{DynamicResource Brush.TextSecondary}"/>
-                        <TextBlock Text="{Binding StopPriceText}" d:Text="71,500" FontSize="11" Foreground="{DynamicResource Brush.TextPrimary}" TextTrimming="CharacterEllipsis"/>
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="상태: " FontSize="11" Foreground="{DynamicResource Brush.TextSecondary}"/>
-                        <TextBlock Text="{Binding ExecutionStateText}" ToolTip="{Binding ExecutionStateText}" d:Text="조건 대기" FontSize="11" Foreground="{DynamicResource Brush.TextPrimary}" TextTrimming="CharacterEllipsis"/>
-                    </StackPanel>
+                <!-- 우측 상단 요약 + 전략 패널 -->
+                <StackPanel Grid.Column="2" Margin="4,2,3,2" VerticalAlignment="Center">
+                    <DockPanel Margin="0,0,0,1">
+                        <TextBlock Text="시가" FontSize="9.5" Foreground="{DynamicResource Brush.TextSecondary}"/>
+                        <TextBlock Text="{Binding open, StringFormat=N0}" FontSize="9.5" HorizontalAlignment="Right" Foreground="{DynamicResource Brush.TextPrimary}"/>
+                    </DockPanel>
+                    <DockPanel Margin="0,0,0,1">
+                        <TextBlock Text="고가" FontSize="9.5" Foreground="{DynamicResource Brush.TextSecondary}"/>
+                        <TextBlock Text="{Binding high, StringFormat=N0}" FontSize="9.5" HorizontalAlignment="Right" Foreground="#EF5350"/>
+                    </DockPanel>
+                    <DockPanel Margin="0,0,0,1">
+                        <TextBlock Text="저가" FontSize="9.5" Foreground="{DynamicResource Brush.TextSecondary}"/>
+                        <TextBlock Text="{Binding low, StringFormat=N0}" FontSize="9.5" HorizontalAlignment="Right" Foreground="#42A5F5"/>
+                    </DockPanel>
+                    <DockPanel Margin="0,0,0,3">
+                        <TextBlock Text="기준" FontSize="9.5" Foreground="{DynamicResource Brush.TextSecondary}"/>
+                        <TextBlock Text="{Binding BasePrice, StringFormat=N0}" FontSize="9.5" HorizontalAlignment="Right" Foreground="{DynamicResource Brush.TextPrimary}"/>
+                    </DockPanel>
+                    <Border Height="1" Background="{DynamicResource Brush.Border}" Margin="0,1,0,3"/>
+                    <DockPanel Margin="0,0,0,1">
+                        <TextBlock Text="전략" FontSize="9.5" Foreground="{DynamicResource Brush.TextSecondary}" Margin="0,0,3,0"/>
+                        <TextBlock Text="{Binding StrategyLabel}" FontSize="9.5" HorizontalAlignment="Right"
+                                   Foreground="{DynamicResource Brush.TextPrimary}" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
+                    <DockPanel Margin="0,0,0,1">
+                        <TextBlock Text="방어" FontSize="9.5" Foreground="{DynamicResource Brush.TextSecondary}" Margin="0,0,3,0"/>
+                        <TextBlock Text="{Binding StopPriceText}" FontSize="9.5" HorizontalAlignment="Right"
+                                   Foreground="{DynamicResource Brush.TextPrimary}" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
+                    <DockPanel>
+                        <TextBlock Text="상태" FontSize="9.5" Foreground="{DynamicResource Brush.TextSecondary}" Margin="0,0,3,0"/>
+                        <TextBlock Text="{Binding ExecutionStateText}" ToolTip="{Binding ExecutionStateText}" FontSize="9.5" HorizontalAlignment="Right"
+                                   Foreground="{DynamicResource Brush.TextPrimary}" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
                 </StackPanel>
+            </Grid>
+
+            <!-- 4. 하단 10행: 좌측(체결가/체결량) / 우측(매수호가 10단+잔량) -->
+            <Grid Grid.Row="3">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="72"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border Grid.ColumnSpan="3" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1,0,1,1"/>
+
+                <!-- 좌측 하단 최근 체결 틱 (최대 10건) -->
+                <Grid Grid.Column="0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="13"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Grid Grid.Row="0" Background="{DynamicResource Brush.CardAlt}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="38"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="체결가" FontSize="8.5" Foreground="{DynamicResource Brush.TextSecondary}"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Column="1" Text="체결량" FontSize="8.5" Foreground="{DynamicResource Brush.TextSecondary}"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Grid>
+                    <ItemsControl Grid.Row="1" ItemsSource="{Binding RecentTicks}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Height="11.6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="38"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="{Binding PriceText}" Padding="2,0" HorizontalAlignment="Right"
+                                               Style="{StaticResource TickColoredTextStyle}"/>
+                                    <TextBlock Grid.Column="1" Text="{Binding VolumeText}" Padding="0,0,3,0" HorizontalAlignment="Right"
+                                               Style="{StaticResource TickColoredTextStyle}"/>
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </Grid>
+
+                <!-- 매수 10호가 (1 -> 10 순): 중+우 2열 차지 -->
+                <ItemsControl Grid.Column="1" Grid.ColumnSpan="2" ItemsSource="{Binding BidLevels}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Grid Height="12.8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="72"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <!-- 매수 호가 가격 -->
+                                <Border Grid.Column="0" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1,0,1,0">
+                                    <Grid>
+                                        <Border BorderBrush="#EF5350" BorderThickness="1">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsCurrentPrice}" Value="True">
+                                                            <Setter Property="Visibility" Value="Visible"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                        </Border>
+                                        <TextBlock Text="{Binding PriceText}" Style="{StaticResource OrderBookPriceTextStyle}"/>
+                                    </Grid>
+                                </Border>
+                                <!-- 매수 잔량 + 좌측 기준 막대 -->
+                                <Grid Grid.Column="1" Background="#14EF4444">
+                                    <Border Background="#38EF4444" RenderTransformOrigin="0,0.5" HorizontalAlignment="Stretch">
+                                        <Border.RenderTransform>
+                                            <ScaleTransform ScaleX="{Binding VolumeRatio}"/>
+                                        </Border.RenderTransform>
+                                    </Border>
+                                    <TextBlock Text="{Binding VolumeText}" FontSize="9.5" Padding="4,0,0,0"
+                                               Foreground="{DynamicResource Brush.TextPrimary}"
+                                               HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                                </Grid>
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </Grid>
+
+            <!-- 5. 최하단 총잔량 바 -->
+            <Grid Grid.Row="4" Background="{DynamicResource Brush.CardAlt}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="72"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border Grid.ColumnSpan="3" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1,0,1,1"/>
+                <TextBlock Grid.Column="0" Text="{Binding TotalOfferRem, StringFormat=N0}" FontSize="9.5" FontWeight="SemiBold"
+                           Foreground="#42A5F5" HorizontalAlignment="Right" VerticalAlignment="Center" Padding="0,0,4,0"/>
+                <Border Grid.Column="1" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1,0">
+                    <TextBlock Text="총잔량" FontSize="9.5" Foreground="{DynamicResource Brush.TextSecondary}"
+                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+                <TextBlock Grid.Column="2" Text="{Binding TotalBidRem, StringFormat=N0}" FontSize="9.5" FontWeight="SemiBold"
+                           Foreground="#EF5350" HorizontalAlignment="Left" VerticalAlignment="Center" Padding="4,0,0,0"/>
             </Grid>
         </Grid>
     </Border>

@@ -21,19 +21,29 @@ namespace DumbTrader
         protected override void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
+            DispatcherUnhandledException += (_, args) =>
+            {
+                try
+                {
+                    (_serviceProvider?.GetService(typeof(LoggingService)) as LoggingService)?.Log($"처리되지 않은 UI 예외: {args.Exception}");
+                }
+                catch { }
+                MessageBox.Show($"실행 중 오류가 발생했습니다:\n{args.Exception.Message}", "DumbTrader 오류", MessageBoxButton.OK, MessageBoxImage.Error);
+                args.Handled = true;
+                Shutdown();
+            };
             var theme = new ApplicationTheme(this, Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DumbTrader", "ui-theme"));
             theme.Load();
 
-            // Ensure strategy folders exist: strategy/main, strategy/sell, strategy/buy
+            // Ensure strategy folders exist: strategy/stock, strategy/ofuture, strategy/supervisor
             try
             {
                 var baseDir = AppDomain.CurrentDomain.BaseDirectory ?? Environment.CurrentDirectory;
                 var strategyRoot = Path.Combine(baseDir, "strategy");
-                Directory.CreateDirectory(Path.Combine(strategyRoot, "main"));
-                Directory.CreateDirectory(Path.Combine(strategyRoot, "sell"));
-                Directory.CreateDirectory(Path.Combine(strategyRoot, "buy"));
-                Directory.CreateDirectory(Path.Combine(strategyRoot, "ofuture", "main"));
+                Directory.CreateDirectory(Path.Combine(strategyRoot, "stock"));
+                Directory.CreateDirectory(Path.Combine(strategyRoot, "ofuture"));
+                Directory.CreateDirectory(Path.Combine(strategyRoot, "supervisor"));
             }
             catch (Exception ex)
             {
@@ -67,6 +77,8 @@ namespace DumbTrader
             services.AddSingleton<MarketRegimeAnalyzer>();
             services.AddSingleton<MarketFeedCoordinator>();
             services.AddSingleton<SupervisorOrderManager>();
+            services.AddSingleton(_ => new SupervisorReasoningLogBuffer());
+            services.AddSingleton<ISupervisorReasoningSink>(sp => sp.GetRequiredService<SupervisorReasoningLogBuffer>());
             services.AddSingleton<ISupervisorNews, SupervisorNews>();
             services.AddSingleton<ISupervisorBroker, XingSupervisorBroker>();
             services.AddSingleton<ISupervisorAnalyst, CodexSupervisorAnalyst>();
@@ -176,7 +188,10 @@ namespace DumbTrader
                 sp.GetRequiredService<MarketSupervisor>()
             ));
             // 계정관리 ViewModel 등록
-            services.AddTransient<ViewModels.AccountViewModel>();
+            services.AddTransient(sp => new ViewModels.AccountViewModel(
+                sp.GetRequiredService<Services.AccountService>(),
+                sp.GetRequiredService<AccountBalanceService>(),
+                sp.GetRequiredService<Services.StockRealDataService>()));
             // 관심종목관리 ViewModel 등록
             services.AddTransient(sp => new ViewModels.StockWatchlistViewModel(
                 sp.GetRequiredService<Services.StockDataService>(),

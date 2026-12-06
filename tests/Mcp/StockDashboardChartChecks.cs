@@ -146,7 +146,7 @@ internal static class StockDashboardChartChecks
             new StockChartData { open = 100, high = 100, low = 100, close = 100 }).ToList();
         foreach (var name in new[] { "main01.cs", "main02.cs", "main03.cs" })
         {
-            var file = Path.Combine(AppContext.BaseDirectory, "strategy", "main", name);
+            var file = Path.Combine(AppContext.BaseDirectory, "strategy", "stock", name);
             var result = await scripts.RunScriptFromFileAsync(file, globals) as ScriptResult;
             Check(result is { Success: true, Message: "HOLD" } && result.Traces.Any(point =>
                 point.Kind == StrategyTraceKind.Line && point.Value == 100), $"{name} emits its own evaluated moving average on HOLD.");

@@ -6,7 +6,7 @@
              xmlns:controls="clr-namespace:DumbTrader.Views"
              xmlns:charts="clr-namespace:DumbTrader.Charts;assembly=DumbTrader.Charts"
              mc:Ignorable="d" Background="{DynamicResource Brush.Background}">
-    <Grid Margin="16">
+    <Grid Margin="10,6,10,10">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="2*" />
@@ -14,23 +14,33 @@
             <RowDefinition Height="3*" />
         </Grid.RowDefinitions>
 
-        <Border Grid.Row="0" Style="{StaticResource PanelSurface}" Margin="0,0,0,12">
-            <DockPanel>
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                    <Button Content="수신 시작" Style="{StaticResource PrimaryButton}" Command="{Binding StartReceivingCommand}" Margin="6,0" />
-                    <Button Content="수신 정지" Command="{Binding StopReceivingCommand}" />
-                </StackPanel>
-                <StackPanel>
-                    <TextBlock Style="{StaticResource TitleLarge}" Text="국내주식 모니터" />
-                    <TextBlock Text="{Binding StrategySignalText}" Style="{StaticResource LabelText}" TextTrimming="CharacterEllipsis" />
-                </StackPanel>
-            </DockPanel>
-        </Border>
+        <!-- 상단 중앙: 납작한 수신 시작/정지 토글 버튼 -->
+        <Grid Grid.Row="0" Margin="0,0,0,4">
+            <Button HorizontalAlignment="Center"
+                    Command="{Binding ToggleReceivingCommand}"
+                    Height="24" MinWidth="110" Padding="14,1" FontSize="12" FontWeight="SemiBold"
+                    AutomationProperties.Name="실시간 시세 수신 토글">
+                <Button.Style>
+                    <Style TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
+                        <Setter Property="Content" Value="▶ 수신 시작" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsReceivingRealData}" Value="True">
+                                <Setter Property="Content" Value="■ 수신 정지" />
+                                <Setter Property="Background" Value="#146C43" />
+                                <Setter Property="BorderBrush" Value="#146C43" />
+                                <Setter Property="Foreground" Value="White" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Button.Style>
+            </Button>
+        </Grid>
 
-        <ListBox Grid.Row="1" ItemsSource="{Binding StockCards}" Margin="0,4,0,0" 
+        <!-- 호가창 카드 목록 -->
+        <ListBox Grid.Row="1" ItemsSource="{Binding StockCards}" Margin="0"
                  SelectedItem="{Binding SelectedStockCard, Mode=TwoWay}"
                  BorderThickness="0" Background="Transparent"
-                 ScrollViewer.VerticalScrollBarVisibility="Auto" 
+                 ScrollViewer.VerticalScrollBarVisibility="Auto"
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
             <ListBox.ItemsPanel>
                 <ItemsPanelTemplate>
@@ -40,11 +50,10 @@
             <ListBox.ItemContainerStyle>
                 <Style TargetType="ListBoxItem">
                     <Setter Property="Padding" Value="0" />
-                    <Setter Property="Margin" Value="0,0,16,16" />
+                    <Setter Property="Margin" Value="0,0,10,10" />
                     <Setter Property="BorderThickness" Value="2" />
                     <Setter Property="BorderBrush" Value="Transparent" />
                     <Setter Property="Background" Value="Transparent" />
-                    <!-- focus visual 제거 -->
                     <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
                     <Setter Property="Template">
                         <Setter.Value>
@@ -59,11 +68,9 @@
                         </Setter.Value>
                     </Setter>
                     <Style.Triggers>
-                        <!-- 선택 상태 -->
                         <Trigger Property="IsSelected" Value="True">
                             <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
                         </Trigger>
-                        <!-- 마우스 호버 상태 -->
                         <MultiTrigger>
                             <MultiTrigger.Conditions>
                                 <Condition Property="IsMouseOver" Value="True"/>
@@ -76,10 +83,10 @@
             </ListBox.ItemContainerStyle>
             <ListBox.ItemTemplate>
                 <DataTemplate>
-                    <controls:StockCardControl Width="270" Height="200">
+                    <controls:StockCardControl Width="300" Height="344">
                         <controls:StockCardControl.InputBindings>
-                            <MouseBinding MouseAction="LeftClick" 
-                                          Command="{Binding DataContext.SelectStockCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" 
+                            <MouseBinding MouseAction="LeftClick"
+                                          Command="{Binding DataContext.SelectStockCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                           CommandParameter="{Binding}" />
                         </controls:StockCardControl.InputBindings>
                     </controls:StockCardControl>
@@ -87,39 +94,56 @@
             </ListBox.ItemTemplate>
         </ListBox>
 
-        <GridSplitter Grid.Row="2" Height="4" HorizontalAlignment="Stretch" VerticalAlignment="Center" Background="{DynamicResource Brush.Border}" Margin="0,6"/>
+        <GridSplitter Grid.Row="2" Height="4" HorizontalAlignment="Stretch" VerticalAlignment="Center" Background="{DynamicResource Brush.Border}" Margin="0,4"/>
 
-        <Border Grid.Row="3" Style="{StaticResource PanelSurface}" Padding="8">
-        <DockPanel>
-            <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,4">
-                <ComboBox Width="90" ItemsSource="{Binding ChartPeriods}" SelectedItem="{Binding ChartPeriod, Mode=TwoWay}" />
-                <TextBlock Margin="10,0,0,0" VerticalAlignment="Center" Text="△ 매수 신호   ▽ 매도 신호   ● 페이퍼 진입   ◆ 페이퍼 청산" />
-                <TextBlock Margin="10,0,0,0" VerticalAlignment="Center" Text="1분봉 최근 7일 · 서버 보정 30분">
-                    <TextBlock.Style>
-                        <Style TargetType="TextBlock">
-                            <Setter Property="Visibility" Value="Collapsed" />
+        <!-- 하단 차트 영역 -->
+        <Border Grid.Row="3" Style="{StaticResource PanelSurface}" Padding="6,4">
+            <DockPanel>
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4" LastChildFill="True">
+                    <Button x:Name="LatestButton" DockPanel.Dock="Right" Content="최신으로"
+                            Click="LatestButton_Click" IsEnabled="False"
+                            Height="22" Padding="10,1" FontSize="11.5" Margin="8,0,0,0"
+                            VerticalAlignment="Center"/>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <ComboBox Width="76" Height="22" Padding="6,1" FontSize="11.5"
+                                  ItemsSource="{Binding ChartPeriods}" SelectedItem="{Binding ChartPeriod, Mode=TwoWay}" />
+                        <TextBlock x:Name="ChartTitleText" Margin="10,0,0,0" VerticalAlignment="Center"
+                                   FontWeight="SemiBold" FontSize="12.5" Foreground="{DynamicResource Brush.TextPrimary}" />
+                        <TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontSize="11"
+                                   Foreground="{DynamicResource Brush.TextSecondary}"
+                                   Text="△ 매수 신호  ▽ 매도 신호  ● 페이퍼 진입  ◆ 페이퍼 청산" />
+                        <TextBlock Margin="8,0,0,0" VerticalAlignment="Center" FontSize="11"
+                                   Foreground="{DynamicResource Brush.TextSecondary}"
+                                   Text="· 1분봉 최근 7일 (서버 보정 30분)">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ChartPeriod}" Value="1분봉">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <TextBlock x:Name="ChartSummaryText" Margin="12,0,0,0" VerticalAlignment="Center"
+                                   FontSize="11" Foreground="{DynamicResource Brush.TextSecondary}"
+                                   TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                </DockPanel>
+                <charts:StockChart x:Name="DashboardChart" ShowHeader="False" Data="{Binding DisplayChart}" InitialVisibleBars="61">
+                    <charts:StockChart.Style>
+                        <Style TargetType="charts:StockChart" BasedOn="{StaticResource ThemedStockChart}">
+                            <Setter Property="ShowIndicators" Value="False" />
                             <Style.Triggers>
-                                <DataTrigger Binding="{Binding ChartPeriod}" Value="1분봉">
-                                    <Setter Property="Visibility" Value="Visible" />
+                                <DataTrigger Binding="{Binding ChartPeriod}" Value="일봉">
+                                    <Setter Property="ShowIndicators" Value="True" />
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>
-                    </TextBlock.Style>
-                </TextBlock>
-            </StackPanel>
-            <charts:StockChart x:Name="DashboardChart" Data="{Binding DisplayChart}" InitialVisibleBars="61">
-                <charts:StockChart.Style>
-                    <Style TargetType="charts:StockChart" BasedOn="{StaticResource ThemedStockChart}">
-                        <Setter Property="ShowIndicators" Value="False" />
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding ChartPeriod}" Value="일봉">
-                                <Setter Property="ShowIndicators" Value="True" />
-                            </DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </charts:StockChart.Style>
-            </charts:StockChart>
-        </DockPanel>
+                    </charts:StockChart.Style>
+                </charts:StockChart>
+            </DockPanel>
         </Border>
     </Grid>
 </UserControl>

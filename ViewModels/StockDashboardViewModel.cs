@@ -39,6 +39,8 @@ namespace DumbTrader.ViewModels
         private bool _minuteSaveRunning;
         private long _minuteLoadVersion;
         private readonly Dictionary<string, RealS3_K3_Data> _latestQuotes = new();
+        private readonly Dictionary<string, StockCurrentAskBidPriceData> _latestAskBids = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, StockRealOrderBookData> _latestOrderBooks = new(StringComparer.OrdinalIgnoreCase);
         private DateTime _sessionDate;
         private bool _chartDirty;
         private string _chartPeriod = "일봉";
@@ -53,6 +55,11 @@ namespace DumbTrader.ViewModels
             }
         }
         private bool _isReceivingRealData = false;
+        public bool IsReceivingRealData
+        {
+            get => _isReceivingRealData;
+            private set => SetProperty(ref _isReceivingRealData, value);
+        }
         private string _strategySignalText = string.Empty;
         public string StrategySignalText { get => _strategySignalText; private set => SetProperty(ref _strategySignalText, value); }
 
@@ -97,13 +104,23 @@ namespace DumbTrader.ViewModels
         public ICommand StartReceivingCommand { get; }
         // 실시간 데이터 수신 중지 명령
         public ICommand StopReceivingCommand { get; }
+        public ICommand ToggleReceivingCommand { get; }
 
         public StockDashboardViewModel(StrategyService strategyService,
             IDbContextFactory<DumbTraderDbContext> dbFactory,
             StockRealDataService stockRealDataService,
             LoggingService loggingService, StockDataService stockDataService,
+            StockMinuteBarStore minuteStore)
+            : this(strategyService, dbFactory, stockRealDataService, loggingService, stockDataService, minuteStore, null)
+        {
+        }
+
+        internal StockDashboardViewModel(StrategyService strategyService,
+            IDbContextFactory<DumbTraderDbContext> dbFactory,
+            StockRealDataService stockRealDataService,
+            LoggingService loggingService, StockDataService stockDataService,
             StockMinuteBarStore minuteStore,
-            MarketSupervisor? supervisor = null)
+            MarketSupervisor? supervisor)
         {
             _strategyService = strategyService;
             _dbFactory = dbFactory;
@@ -137,6 +154,8 @@ namespace DumbTrader.ViewModels
             Watchlist = _strategyService.StrategyStocks;
 
             _stockRealDataService.RealDataUpdated += OnRealDataUpdated;
+            _stockRealDataService.OrderBookUpdated += OnOrderBookUpdated;
+            stockDataService.CurrentAskBidPriceDataUpdated += OnAskBidDataUpdated;
             stockDataService.StockChartDataInfoUpdated += (_, chart) => _ = _dispatcher.InvokeAsync(() =>
             {
                 if (SelectedStockCard?.shcode != chart.shcode) return;
@@ -147,6 +166,7 @@ namespace DumbTrader.ViewModels
             Watchlist.CollectionChanged += OnWatchlistChanged;
             StartReceivingCommand = new RelayCommand(StartRealData);
             StopReceivingCommand = new RelayCommand(StopRealData);
+            ToggleReceivingCommand = new RelayCommand(ToggleRealData);
             SelectStockCommand = new RelayCommand(SelectStock);
 
             InitStockCards();
@@ -184,6 +204,12 @@ namespace DumbTrader.ViewModels
         }
 
         // Watchlist의 변경에 따라 실시간 데이터 구독을 관리하는 메서드
+        private void ToggleRealData(object? parameter)
+        {
+            if (IsReceivingRealData) StopRealData(parameter);
+            else StartRealData(parameter);
+        }
+
         private void StartRealData(object? parameter)
         {
             // 새로 추가된 종목 구독
@@ -192,6 +218,7 @@ namespace DumbTrader.ViewModels
                 MarketType marketType = item.Stock.gubun == "2" ? MarketType.KOSDAQ : MarketType.KOSPI;
 
                 _stockRealDataService.SubscribeStockRealData(item.Stock.shcode, marketType);
+                _stockDataService.RequestCurrentAskBidPrice(item.Stock.shcode);
             }
 
             // Watchlist에서 제거된 종목 구독 해제
@@ -204,7 +231,7 @@ namespace DumbTrader.ViewModels
                 }
             }
 
-            _isReceivingRealData = true;
+            IsReceivingRealData = true;
 
             _loggingService.Log("실시간 데이터 수신 시작");
         }
@@ -212,7 +239,7 @@ namespace DumbTrader.ViewModels
         private void StopRealData(object? parameter)
         {
             _stockRealDataService.UnsubscribeDashboard();
-            _isReceivingRealData = false;
+            IsReceivingRealData = false;
             Interlocked.Increment(ref _strategyGeneration);
             _strategyWork.ClearPending();
             _pendingStrategyLevels.Clear();
@@ -273,6 +300,12 @@ namespace DumbTrader.ViewModels
                     };
                     if (_latestQuotes.TryGetValue(symbol, out var cachedQuote))
                         card.UpdateFromRealData(cachedQuote);
+                    if (_latestAskBids.TryGetValue(symbol, out var cachedAskBid))
+                        card.UpdateFromAskBid(cachedAskBid);
+                    if (_latestOrderBooks.TryGetValue(symbol, out var cachedBook))
+                        card.UpdateFromOrderBook(cachedBook);
+                    else if (!_latestAskBids.ContainsKey(symbol))
+                        _stockDataService.RequestCurrentAskBidPrice(symbol);
                     StockCards.Add(card);
                 }
                 else if (!string.IsNullOrWhiteSpace(name) && string.IsNullOrWhiteSpace(card.hname))
@@ -308,6 +341,32 @@ namespace DumbTrader.ViewModels
             }
         }
 
+        private void OnAskBidDataUpdated(object? sender, StockCurrentAskBidPriceData e)
+        {
+            if (_shuttingDown || string.IsNullOrWhiteSpace(e.shcode)) return;
+            if (!_dispatcher.CheckAccess())
+            {
+                _ = _dispatcher.InvokeAsync(() => OnAskBidDataUpdated(sender, e));
+                return;
+            }
+            _latestAskBids[e.shcode] = e;
+            var card = StockCards.FirstOrDefault(c => string.Equals(c.shcode, e.shcode, StringComparison.OrdinalIgnoreCase));
+            card?.UpdateFromAskBid(e);
+        }
+
+        private void OnOrderBookUpdated(object? sender, StockRealOrderBookData e)
+        {
+            if (_shuttingDown || string.IsNullOrWhiteSpace(e.shcode)) return;
+            if (!_dispatcher.CheckAccess())
+            {
+                _ = _dispatcher.InvokeAsync(() => OnOrderBookUpdated(sender, e));
+                return;
+            }
+            _latestOrderBooks[e.shcode] = e;
+            var card = StockCards.FirstOrDefault(c => string.Equals(c.shcode, e.shcode, StringComparison.OrdinalIgnoreCase));
+            card?.UpdateFromOrderBook(e);
+        }
+
         private void OnRealDataUpdated(object? sender, RealS3_K3_Data e)
         {
             if (_shuttingDown) return;
@@ -337,8 +396,7 @@ namespace DumbTrader.ViewModels
                     var assignment = new StrategyStockInfo
                     {
                         Stock = item.Stock,
-                        Strategy = new() { MainStrategyPath = strategy.MainStrategyPath,
-                            BuyStrategyPath = strategy.BuyStrategyPath, SellStrategyPath = strategy.SellStrategyPath }
+                        Strategy = new() { MainStrategyPath = strategy.MainStrategyPath }
                     };
                     var generation = _strategyGeneration;
                     var date = StockMinuteBarStore.MarketNow.Date;

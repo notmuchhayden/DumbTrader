@@ -18,22 +18,32 @@ namespace DumbTrader.Services
         private XARealService _S3_ = new XARealService();
         // KOSDAQ 체결
         private XARealService _K3_ = new XARealService();
+        // KOSPI 호가잔량
+        private XARealService _H1_ = new XARealService();
+        // KOSDAQ 호가잔량
+        private XARealService _HA_ = new XARealService();
         // Subscribed shcode 저장
         private Dictionary<string, MarketType> _subscribtions = new Dictionary<string, MarketType>();
         private readonly Dictionary<string, HashSet<string>> _subscriptionOwners = new();
         public IReadOnlyDictionary<string, MarketType> Subscriptions => _subscribtions;
 
         // S3_/K3_ 실시간 체결 데이터 업데이트 이벤트
-        public event EventHandler<RealS3_K3_Data>? RealDataUpdated; 
+        public event EventHandler<RealS3_K3_Data>? RealDataUpdated;
+        // H1_/HA_ 실시간 호가잔량 업데이트 이벤트
+        public event EventHandler<StockRealOrderBookData>? OrderBookUpdated;
 
         public StockRealDataService()
         {
             
             _S3_.LoadFromResFile("Res\\S3_.res");
             _K3_.LoadFromResFile("Res\\K3_.res");
+            _H1_.LoadFromResFile("Res\\H1_.res");
+            _HA_.LoadFromResFile("Res\\HA_.res");
 
             _S3_.AddReceiveRealDataEventHandler(S3K3_ReceiveRealData);
             _K3_.AddReceiveRealDataEventHandler(S3K3_ReceiveRealData);
+            _H1_.AddReceiveRealDataEventHandler(H1HA_ReceiveRealData);
+            _HA_.AddReceiveRealDataEventHandler(H1HA_ReceiveRealData);
         }
 
         // 단일 종목 실시간 데이터 구독
@@ -48,11 +58,15 @@ namespace DumbTrader.Services
             {
                 _S3_.SetFieldData("InBlock", "shcode", shcode);
                 _S3_.AdviseRealData();
+                _H1_.SetFieldData("InBlock", "shcode", shcode);
+                _H1_.AdviseRealData();
             }
             else if (marketType == MarketType.KOSDAQ)
             {
                 _K3_.SetFieldData("InBlock", "shcode", shcode);
                 _K3_.AdviseRealData();
+                _HA_.SetFieldData("InBlock", "shcode", shcode);
+                _HA_.AdviseRealData();
             }
             _subscribtions[shcode] = marketType;
             if (owners is null) _subscriptionOwners.Add(shcode, [owner]);
@@ -67,10 +81,12 @@ namespace DumbTrader.Services
             if (marketType == MarketType.KOSPI)
             {
                 _S3_.UnadviseRealDataWithKey(stockCode);
+                _H1_.UnadviseRealDataWithKey(stockCode);
             }
             else if (marketType == MarketType.KOSDAQ)
             {
                 _K3_.UnadviseRealDataWithKey(stockCode);
+                _HA_.UnadviseRealDataWithKey(stockCode);
             }
             _subscribtions.Remove(stockCode);
             _subscriptionOwners.Remove(stockCode);
@@ -80,6 +96,8 @@ namespace DumbTrader.Services
         {
             _S3_.UnadviseRealData();
             _K3_.UnadviseRealData();
+            _H1_.UnadviseRealData();
+            _HA_.UnadviseRealData();
             _subscribtions.Clear();
             _subscriptionOwners.Clear();
         }
@@ -127,6 +145,41 @@ namespace DumbTrader.Services
 
             // 실시간 데이터 업데이트 이벤트 발생
             RealDataUpdated?.Invoke(this, realData);
+        }
+
+        private void H1HA_ReceiveRealData(string trcode)
+        {
+            var feed = trcode == "HA_" ? _HA_ : _H1_;
+            var shcode = feed.GetFieldData("OutBlock", "shcode").Trim();
+            if (string.IsNullOrWhiteSpace(shcode)) return;
+
+            static int ParseInt(string text) => int.TryParse(text.Trim(), out var v) ? v : 0;
+            static long ParseLong(string text) => long.TryParse(text.Trim(), out var v) ? v : 0;
+
+            var offerho10 = new int[10];
+            var bidho10 = new int[10];
+            var offerrem10 = new long[10];
+            var bidrem10 = new long[10];
+            for (var i = 0; i < 10; i++)
+            {
+                offerho10[i] = ParseInt(feed.GetFieldData("OutBlock", $"offerho{i + 1}"));
+                bidho10[i] = ParseInt(feed.GetFieldData("OutBlock", $"bidho{i + 1}"));
+                offerrem10[i] = ParseLong(feed.GetFieldData("OutBlock", $"offerrem{i + 1}"));
+                bidrem10[i] = ParseLong(feed.GetFieldData("OutBlock", $"bidrem{i + 1}"));
+            }
+
+            var data = new StockRealOrderBookData
+            {
+                shcode = shcode,
+                hotime = feed.GetFieldData("OutBlock", "hotime").Trim(),
+                offerho10 = offerho10,
+                bidho10 = bidho10,
+                offerrem10 = offerrem10,
+                bidrem10 = bidrem10,
+                totofferrem = ParseLong(feed.GetFieldData("OutBlock", "totofferrem")),
+                totbidrem = ParseLong(feed.GetFieldData("OutBlock", "totbidrem"))
+            };
+            OrderBookUpdated?.Invoke(this, data);
         }
     }
 }

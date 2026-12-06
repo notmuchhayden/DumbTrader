@@ -24,9 +24,18 @@ namespace DumbTrader.Services
             IDbContextFactory<DumbTraderDbContext> dbFactory,
             OFutureStrategyService strategyService,
             ExecutionLedgerArchive? archive = null,
-            StrategyCandidateRepository? settings = null,
-            SupervisorCatalog? supervisorCatalog = null,
-            SupervisorStore? supervisorStore = null)
+            StrategyCandidateRepository? settings = null)
+            : this(dbFactory, strategyService, archive, settings, null, null)
+        {
+        }
+
+        internal OFutureSimulationService(
+            IDbContextFactory<DumbTraderDbContext> dbFactory,
+            OFutureStrategyService strategyService,
+            ExecutionLedgerArchive? archive,
+            StrategyCandidateRepository? settings,
+            SupervisorCatalog? supervisorCatalog,
+            SupervisorStore? supervisorStore)
         {
             _dbFactory = dbFactory;
             _strategyService = strategyService;
@@ -69,10 +78,6 @@ namespace DumbTrader.Services
             StrategyEvolutionOptions.ValidateCosts(costs);
 
             var scriptCode = await _strategyService.LoadMainScriptAsync(assignment, cancellationToken).ConfigureAwait(false);
-            var buyFile = assignment.BuyStrategyPath;
-            var sellFile = assignment.SellStrategyPath;
-            var buyCode = await _strategyService.LoadSideScriptAsync(buyFile, "buy", cancellationToken).ConfigureAwait(false);
-            var sellCode = await _strategyService.LoadSideScriptAsync(sellFile, "sell", cancellationToken).ConfigureAwait(false);
             await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
             var bars = await LoadBarsAsync(db, contract.Symbol, intervalMinutes, cancellationToken).ConfigureAwait(false);
             if (bars.Count == 0)
@@ -157,8 +162,9 @@ namespace DumbTrader.Services
                 var trading = barDate >= startDate.Date;
                 if (supervisorStrategy is not null)
                 {
-                    supervisorWindow.Add(new SupervisorBar(replayBar.CloseUtc, (decimal)bar.Open, (decimal)bar.High,
-                        (decimal)bar.Low, (decimal)bar.Close, bar.Volume));
+                    supervisorWindow.Add(new SupervisorBar(
+                        ChartTime(intervalMinutes == 0 ? stamp.AddDays(1) : stamp.AddMinutes(intervalMinutes)),
+                        (decimal)bar.Open, (decimal)bar.High, (decimal)bar.Low, (decimal)bar.Close, bar.Volume));
                     if (supervisorWindow.Count > 80)
                         supervisorWindow.RemoveAt(0);
 
@@ -210,7 +216,7 @@ namespace DumbTrader.Services
                 }
 
                 var execution = await _strategyService.RunSimulationStepAsync(
-                    scriptCode, trading ? buyCode : null, trading ? sellCode : null,
+                    scriptCode,
                     contract, simData, db, context, seedMoney + ledger.Realized,
                     Side(), Math.Abs(ledger.Position), cancellationToken).ConfigureAwait(false);
                 if (execution.MainResult is not { Success: true } main)
@@ -231,25 +237,16 @@ namespace DumbTrader.Services
                             { IntervalMinutes = intervalMinutes });
                     if (execution.Action is "BUY" or "SELL")
                     {
-                        var sideFile = execution.Action == "BUY" ? buyFile : sellFile;
-                        if (execution.OrderResult is { Success: true, Traces.Count: > 0 } side)
-                            chartTraces.Add(new(contract.Symbol, sideFile, bar.Timestamp, side.Traces.ToArray())
-                                { IntervalMinutes = intervalMinutes });
-                        var quantity = execution.Success ? execution.OrderResult?.Count ?? main.Count : main.Count;
+                        var quantity = main.Count;
                         var signalOrder = BarExecution.Signal(replayBar, instrument, execution.Action, quantity);
                         var signal = new OFutureChartEvent(signalOrder.SignalId, bar.Timestamp, bar.Close,
-                            quantity, execution.Action, OFutureChartEventKind.Signal, contract.Symbol, strategy, "모의",
-                            Detail: execution.Success ? null : $"{sideFile} · {execution.OrderResult?.Message}")
+                            quantity, execution.Action, OFutureChartEventKind.Signal, contract.Symbol, strategy, "모의")
                         {
                             RunId = runId, IntervalMinutes = intervalMinutes
                         };
                         chartEvents.Add(signal);
-                        if (execution.Success)
-                        {
-                            order = signalOrder;
-                            pending = signal;
-                        }
-                        else orders.Add(signalOrder with { State = "strategy_rejected", Before = ledger.Position, After = ledger.Position });
+                        order = signalOrder;
+                        pending = signal;
                     }
                 }
             }
@@ -261,8 +258,7 @@ namespace DumbTrader.Services
             }
 
             var metrics = ledger.Metrics;
-            var sourceHash = buyCode is null && sellCode is null ? RoslynScriptRunner.ComputeHash(scriptCode)
-                : BarExecution.Hash(new { Main = scriptCode, Buy = buyCode, Sell = sellCode });
+            var sourceHash = RoslynScriptRunner.ComputeHash(scriptCode);
             var report = new ExecutionReport(runId, DateTimeOffset.UtcNow, "해외선물 상세", strategy,
                 sourceHash, BarExecution.Hash(new { intervalMinutes, bars }),
                 BarExecution.Version, instrument, costs, maxContracts, seedMoney, seedMoney + metrics.NetProfit,

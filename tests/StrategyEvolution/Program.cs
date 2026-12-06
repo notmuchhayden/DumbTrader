@@ -90,13 +90,11 @@ static void VerifyWorkspaceTheme(string root)
             var tabs = detailTabs.Items.Cast<System.Windows.Controls.TabItem>().ToArray();
             Check(tabs.Select(tab => tab.Header).SequenceEqual(new[] { "과거 데이터", "시뮬레이션 차트", "거래별 원장", "AI 판단" }) &&
                 detail.FindName("MainStrategySelector") is System.Windows.Controls.ComboBox &&
-                detail.FindName("SellStrategySelector") is System.Windows.Controls.ComboBox &&
-                detail.FindName("BuyStrategySelector") is System.Windows.Controls.ComboBox &&
                 detail.FindName("HistoryChart") is DumbTrader.Charts.StockChart &&
                 detail.FindName("SimulationChart") is DumbTrader.Charts.StockChart &&
                 tabs[2].Content is DumbTrader.Views.PerformanceLedgerPanel { CurrentRunOnly: true } &&
                 tabs[3].Content is DumbTrader.Views.SupervisorStatusPanel,
-                "futures detail shows script selectors, replay chart, current ledger and AI status");
+                "futures detail shows script selector, replay chart, current ledger and AI status");
             detail.DataContext = new FutureDetailThemeSample();
             detail.FontFamily = (System.Windows.Media.FontFamily)app.FindResource("AppFont");
             var details = (System.Windows.Controls.WrapPanel)detail.FindName("DetailSettings");
@@ -104,9 +102,7 @@ static void VerifyWorkspaceTheme(string root)
             ArrangeDetail(detail, 1328);
             Check(groups.Length == 4 && groups.All(group => group.TranslatePoint(default, details).Y == 0) && details.ActualHeight <= 180,
                 $"futures detail uses one compact header row at desktop width ({details.ActualHeight} px)");
-            var selectorsAligned = new[] { "MainStrategySelector", "SellStrategySelector", "BuyStrategySelector" }
-                .Select(name => ((System.Windows.FrameworkElement)detail.FindName(name)).TranslatePoint(default, details).X)
-                .Distinct().Count() == 1;
+            var selectorsAligned = detail.FindName("MainStrategySelector") is System.Windows.FrameworkElement;
             Check(selectorsAligned && !Descendants(groups[0]).OfType<System.Windows.Controls.TextBox>().Any(),
                 "strategy selections align and the contract uses read-only text rows");
             SaveDetailPreview(details, ".futures.png");
@@ -127,7 +123,7 @@ static void VerifyWorkspaceTheme(string root)
             Check(stockGroups.Length == 4 && stockGroups.All(group => group.TranslatePoint(default, stockSettings).Y == 0) && stockSettings.ActualHeight <= 150,
                 $"stock detail uses one compact header row at desktop width ({stockSettings.ActualHeight} px)");
             var stockSelectors = Descendants(stockStrategy).OfType<System.Windows.Controls.ComboBox>().ToArray();
-            Check(stockSelectors.Length == 3 && stockSelectors.Select(combo => combo.TranslatePoint(default, stockSettings).X).Distinct().Count() == 1 &&
+            Check(stockSelectors.Length == 1 &&
                 !Descendants(stockStrategy).OfType<System.Windows.Controls.Button>().Any() &&
                 !Descendants(stockGroups[0]).OfType<System.Windows.Controls.TextBox>().Any(),
                 "the three stock strategy selectors align beside the read-only stock information");
@@ -249,7 +245,7 @@ static async Task VerifyStoredFutureChartsAsync(string path, string? symbol)
     {
         var interval = contract.Symbol == "HBIX26" ? 10 : 0;
         var script = $"{(interval == 0 ? "daily" : "minute10")}_{contract.Symbol}.cs";
-        if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "strategy", "ofuture", "main", script))) continue;
+        if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "strategy", "ofuture", script))) continue;
         var assignment = new OFutureStrategyAssignment { Contract = contract, MainStrategyPath = script };
         var result = await simulator.RunAsync(assignment, 1_000_000, start, interval, 1);
         var bars = result.ChartBars.ToDictionary(bar => bar.Timestamp);
@@ -770,13 +766,13 @@ static async Task VerifyStockChartReplayAsync(string root)
         };
         """);
     var assignment = new StrategyStockInfo { Stock = new StockInfo { shcode = symbol },
-        Strategy = new StrategyInfo { MainStrategyPath = main, BuyStrategyPath = order, SellStrategyPath = order } };
+        Strategy = new StrategyInfo { MainStrategyPath = main } };
     var log = new LoggingService();
     var result = await new SimulationService(factory, new StrategyService(factory, log, null!), log)
         .RunAsync(assignment, 1000, firstDay) ?? throw new Exception("Missing stock simulation snapshot.");
     Check(result.ChartBars.Count == 5 && result.ChartTraces.Count(f => f.Strategy == main) == 5 &&
-        result.ChartTraces.Count(f => f.Strategy == order) == 3 && result.ChartTraces.All(f => f.IntervalMinutes == 0),
-        "Stock daily replay records successful stages on HOLD and rejected follow-up orders.");
+        result.ChartTraces.All(f => f.IntervalMinutes == 0),
+        "Stock daily replay records successful stages on HOLD and signal bars.");
     var signals = result.ChartEvents.Where(e => e.Kind == OFutureChartEventKind.Signal).ToDictionary(e => e.Id);
     var fills = result.ChartEvents.Where(e => e.Kind != OFutureChartEventKind.Signal).ToArray();
     Check(signals.Count == 4 && signals.Values.All(e => e.Quantity == 1) &&
@@ -975,29 +971,6 @@ static async Task VerifyOneMinuteChartReplayAsync()
         && events.Select(e => e.Kind).SequenceEqual(new[] { OFutureChartEventKind.Signal, OFutureChartEventKind.Entry,
             OFutureChartEventKind.Signal, OFutureChartEventKind.Exit }),
         "one-minute signals and fills land on the decision and execution candles across midnight");
-
-    var buyFile = Path.Combine(AppContext.BaseDirectory, "strategy", "ofuture", "buy", $"test-{Guid.NewGuid():N}.cs");
-    var sellFile = Path.Combine(AppContext.BaseDirectory, "strategy", "ofuture", "sell", Path.GetFileName(buyFile));
-    try
-    {
-        await File.WriteAllTextAsync(buyFile, "return new ScriptResult(true, \"BUY\", MainSignal!.Count + 1);");
-        await File.WriteAllTextAsync(sellFile, "return new ScriptResult(true, \"HOLD\", 0);");
-        assignment.BuyStrategyPath = Path.GetFileName(buyFile);
-        assignment.SellStrategyPath = Path.GetFileName(sellFile);
-        var filtered = await new OFutureSimulationService(factory, service)
-            .RunAsync(assignment, 100_000, start.Date.AddDays(1), 1, 2);
-        var orders = filtered.Ledger!.Orders;
-        Check(orders.Length == 2 && orders[0] is { Action: "BUY", Requested: 2, Filled: 2 } &&
-            orders[1] is { Action: "SELL", State: "strategy_rejected", Filled: 0 } &&
-            filtered is { BuyFillCount: 1, SellFillCount: 0, PositionSide: "LONG", PositionQuantity: 2 },
-            "futures replay uses the selected buy quantity and records a sell rejected by the selected sell script");
-        Check(result.Ledger!.SourceHash != filtered.Ledger.SourceHash, "replay provenance includes both side scripts");
-    }
-    finally
-    {
-        File.Delete(buyFile);
-        File.Delete(sellFile);
-    }
 }
 
 static void VerifyRenderedChartMarkers(OFutureSimulationRunResult result)
@@ -1229,11 +1202,7 @@ sealed class FutureDetailThemeSample
 sealed class FutureStrategyThemeSample
 {
     public string[] MainStrategyFiles { get; } = ["main01.cs"];
-    public string[] SellStrategyFiles { get; } = ["sell01.cs"];
-    public string[] BuyStrategyFiles { get; } = ["buy01.cs"];
     public string SelectedMainStrategyFile { get; set; } = "main01.cs";
-    public string SelectedSellStrategyFile { get; set; } = "sell01.cs";
-    public string SelectedBuyStrategyFile { get; set; } = "buy01.cs";
     public string StrategyStatus => "전략 준비됨: main01.cs · OVC 신호 대기 · 주문 미전송";
     public double SimulationSeedMoney { get; set; } = 10_000;
     public DateTime SimulationStartDate { get; set; } = new(2025, 12, 5);
@@ -1254,11 +1223,7 @@ sealed class StockDetailThemeSample
     };
     public StrategyStockInfo[] Watchlist => [SelectedWatchlist];
     public string[] MainStrategyFiles { get; } = ["main01.cs"];
-    public string[] SellStrategyFiles { get; } = ["sell01.cs"];
-    public string[] BuyStrategyFiles { get; } = ["buy01.cs"];
     public string SelectedMainStrategyFile { get; set; } = "main01.cs";
-    public string SelectedSellStrategyFile { get; set; } = "sell01.cs";
-    public string SelectedBuyStrategyFile { get; set; } = "buy01.cs";
     public int SimulationSeedMoney => 50_000_000;
     public DateTime SimulationStartDate { get; set; } = new(2010, 1, 1);
     public string SimStockName => SelectedWatchlist.Stock.hname;

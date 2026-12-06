@@ -98,12 +98,8 @@ namespace DumbTrader.Services
         {
             var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (strategy is null) return result;
-            foreach (var (file, kind) in new[] { (strategy.MainStrategyPath, "main"),
-                (strategy.BuyStrategyPath, "buy"), (strategy.SellStrategyPath, "sell") })
-            {
-                var path = GetScriptFullPath(file, kind);
-                if (File.Exists(path)) result[path] = File.ReadAllText(path);
-            }
+            var path = GetScriptFullPath(strategy.MainStrategyPath, "stock");
+            if (File.Exists(path)) result[path] = File.ReadAllText(path);
             return result;
         }
 
@@ -123,7 +119,7 @@ namespace DumbTrader.Services
                 if (item.Strategy == null)
                     return FailedExecution();
 
-                var mainFullPath = GetScriptFullPath(item.Strategy.MainStrategyPath, "main");
+                var mainFullPath = GetScriptFullPath(item.Strategy.MainStrategyPath, "stock");
                 if (string.IsNullOrEmpty(mainFullPath))
                     return FailedExecution();
                 scriptName = Path.GetFileName(mainFullPath);
@@ -138,9 +134,6 @@ namespace DumbTrader.Services
                     LogStrategyProblem(shcode, $"[{scope}] {scriptName} · {authored.Details.Symbol} 전용 전략");
                     return FailedExecution();
                 }
-
-                var sellFullPath = GetScriptFullPath(item.Strategy.SellStrategyPath, "sell");
-                var buyFullPath = GetScriptFullPath(item.Strategy.BuyStrategyPath, "buy");
 
                 using var dbContext = _dbFactory.CreateDbContext();
                 var globals = new StrategyGlobals
@@ -172,12 +165,7 @@ namespace DumbTrader.Services
                             RoslynScriptRunner.ComputeHash(mainCode), DateTimeOffset.UtcNow);
                     var action = LoggingService.TradeActionLabel(scriptResult.Message);
                     _loggingService.Log($"[주식 전략 신호] {scope} · {shcode} · {scriptName} · {action} {scriptResult.Count}주 · 기준가 {realData.price:N0} · 시각 {realData.chetime}");
-                    if (isSimulation && authored is not null)
-                        return new StrategyExecutionResult(true, scriptResult.Message, scriptResult, null);
-                    stage = $"{action} 스크립트";
-                    var orderScript = scriptResult.Message == "BUY" ? buyFullPath : sellFullPath;
-                    scriptName = Path.GetFileName(orderScript);
-                    return RunOrderScript(scriptResult.Message, orderScript, globals, scriptResult, scripts);
+                    return new StrategyExecutionResult(true, scriptResult.Message, scriptResult, null);
                 }
 
                 return new StrategyExecutionResult(scriptResult.Success, scriptResult.Message, scriptResult, null);
@@ -203,32 +191,6 @@ namespace DumbTrader.Services
         }
 
         public void ResetContext(string shcode) => _liveContexts.TryRemove(shcode, out _);
-
-        private StrategyExecutionResult RunOrderScript(
-            string action,
-            string scriptPath,
-            StrategyGlobals globals,
-            ScriptResult mainResult, Dictionary<string, string>? scripts)
-        {
-            if (string.IsNullOrWhiteSpace(scriptPath) || !(scripts?.ContainsKey(scriptPath) ?? File.Exists(scriptPath)))
-            {
-                LogStrategyProblem(globals.Stock.shcode, $"{LoggingService.TradeActionLabel(action)} 스크립트 파일 없음 · {Path.GetFileName(scriptPath)}");
-                return new StrategyExecutionResult(false, action, mainResult, null);
-            }
-
-            var orderResult = (scripts is null ? RunScript(scriptPath, globals) :
-                Task.Run(() => _scriptRunner.RunScriptAsync(scripts[scriptPath], globals, TimeSpan.FromSeconds(5)))
-                    .GetAwaiter().GetResult()) as ScriptResult;
-            var scope = globals.IsSimulation ? "시뮬레이션" : "실시간";
-            var outcome = orderResult is null ? "응답 없음" : orderResult.Success ? "성공" : "실패";
-            _loggingService.Log($"[주식 매매 스크립트] {scope} · {globals.Stock.shcode} · {Path.GetFileName(scriptPath)} · {outcome} · {orderResult?.Message} · {orderResult?.Count ?? 0}주");
-
-            return new StrategyExecutionResult(
-                mainResult.Success && orderResult?.Success == true,
-                action,
-                mainResult,
-                orderResult);
-        }
 
         private object? RunScript(string scriptPath, StrategyGlobals globals)
         {

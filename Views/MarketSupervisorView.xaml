@@ -64,17 +64,48 @@
                 <views:SupervisorStatusPanel AllInstruments="True"/>
             </TabItem>
             <TabItem Header="전략 카탈로그">
-                <DataGrid x:Name="CatalogGrid" IsReadOnly="True" AutoGenerateColumns="False" Margin="8">
-                    <DataGrid.Columns>
-                        <DataGridTextColumn Header="전략 ID" Binding="{Binding Id}" Width="Auto"/>
-                        <DataGridTextColumn Header="전략" Binding="{Binding Label}" Width="*"/>
-                        <DataGridTextColumn Header="국면" Binding="{Binding Regime}" Width="*"/>
-                        <DataGridTextColumn Header="시장" Binding="{Binding Markets}" Width="*"/>
-                        <DataGridTextColumn Header="지원 방향" Binding="{Binding Directions}" Width="Auto"/>
-                        <DataGridTextColumn Header="봉 주기(분)" Binding="{Binding IntervalMinutes}" Width="Auto"/>
-                        <DataGridTextColumn Header="파일" Binding="{Binding File}" Width="*"/>
-                    </DataGrid.Columns>
-                </DataGrid>
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <DataGrid x:Name="CatalogGrid" Grid.Row="0" IsReadOnly="True" AutoGenerateColumns="False"
+                              SelectionMode="Single" SelectionChanged="CatalogGrid_SelectionChanged">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="전략 ID" Binding="{Binding Id}" Width="Auto"/>
+                            <DataGridTextColumn Header="전략" Binding="{Binding Label}" Width="*"/>
+                            <DataGridTextColumn Header="국면" Binding="{Binding Regime}" Width="*"/>
+                            <DataGridTextColumn Header="시장" Binding="{Binding Markets}" Width="*"/>
+                            <DataGridTextColumn Header="지원 방향" Binding="{Binding Directions}" Width="Auto"/>
+                            <DataGridTextColumn Header="봉 주기(분)" Binding="{Binding IntervalMinutes}" Width="Auto"/>
+                            <DataGridTextColumn Header="파일" Binding="{Binding File}" Width="*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                    <Border Grid.Row="1" Background="{DynamicResource Brush.Card}" BorderBrush="{DynamicResource Brush.Border}"
+                            BorderThickness="1" CornerRadius="6" Padding="12,10" Margin="0,8,0,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="92"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <TextBlock Grid.Row="0" Grid.Column="0" Text="진입 조건" FontWeight="SemiBold" Margin="0,0,8,4"/>
+                            <TextBlock x:Name="CatalogEntryRuleText" Grid.Row="0" Grid.Column="1" TextWrapping="Wrap" Margin="0,0,0,4"
+                                       Text="전략을 선택하면 상세 규칙을 확인할 수 있습니다."/>
+                            <TextBlock Grid.Row="1" Grid.Column="0" Text="청산 · 손절" FontWeight="SemiBold" Margin="0,0,8,4"/>
+                            <TextBlock x:Name="CatalogExitRuleText" Grid.Row="1" Grid.Column="1" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                            <TextBlock Grid.Row="2" Grid.Column="0" Text="권장 상황" FontWeight="SemiBold" Margin="0,0,8,4"/>
+                            <TextBlock x:Name="CatalogBestForText" Grid.Row="2" Grid.Column="1" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                            <TextBlock Grid.Row="3" Grid.Column="0" Text="회피 상황" FontWeight="SemiBold" Margin="0,0,8,0"/>
+                            <TextBlock x:Name="CatalogAvoidWhenText" Grid.Row="3" Grid.Column="1" TextWrapping="Wrap"/>
+                        </Grid>
+                    </Border>
+                </Grid>
             </TabItem>
             <TabItem Header="설정">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -139,6 +170,66 @@
                         </GroupBox>
                     </WrapPanel>
                 </ScrollViewer>
+            </TabItem>
+            <TabItem x:Name="ReasoningLogTab" Header="AI 추론 로그">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="1.2*"/>
+                    </Grid.RowDefinitions>
+                    <WrapPanel Grid.Row="0" Margin="0,0,0,8" VerticalAlignment="Center">
+                        <TextBlock Text="시장 필터" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="ReasoningMarketFilter" Width="110" Margin="0,0,12,0"
+                                  SelectionChanged="ReasoningMarketFilter_SelectionChanged"
+                                  AutomationProperties.Name="추론 로그 시장 필터">
+                            <ComboBoxItem Content="전체" Tag="ALL" IsSelected="True"/>
+                            <ComboBoxItem Content="국내주식" Tag="Stock"/>
+                            <ComboBoxItem Content="해외선물" Tag="OFuture"/>
+                        </ComboBox>
+                        <CheckBox x:Name="ReasoningAutoSelectCheck" Content="최신 세션 자동 선택" IsChecked="True"
+                                  VerticalAlignment="Center" Margin="0,0,12,0"/>
+                        <Button Style="{StaticResource ActionButton}" Content="로그 지우기" Click="ClearReasoningLogs_Click"/>
+                    </WrapPanel>
+                    <DataGrid x:Name="ReasoningSessionGrid" Grid.Row="1" IsReadOnly="True" AutoGenerateColumns="False"
+                              SelectionMode="Single" SelectionChanged="ReasoningSessionGrid_SelectionChanged"
+                              AutomationProperties.Name="AI 추론 세션 목록">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="시각" Binding="{Binding StartedText}" Width="Auto"/>
+                            <DataGridTextColumn Header="시장·계좌" Binding="{Binding AccountText}" Width="Auto"/>
+                            <DataGridTextColumn Header="모델 / 강도" Binding="{Binding ModelText}" Width="Auto"/>
+                            <DataGridTextColumn Header="상태" Binding="{Binding Status}" Width="Auto"/>
+                            <DataGridTextColumn Header="후보" Binding="{Binding CandidateCount}" Width="Auto"/>
+                            <DataGridTextColumn Header="소요(초)" Binding="{Binding DurationText}" Width="Auto"/>
+                            <DataGridTextColumn Header="요약" Binding="{Binding SummaryText}" Width="*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                    <Grid Grid.Row="2" Margin="0,8,0,0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="120"/>
+                        </Grid.RowDefinitions>
+                        <TextBlock x:Name="ReasoningWarningsText" Grid.Row="0" Foreground="{DynamicResource Brush.TextSecondary}"
+                                   TextWrapping="Wrap" Margin="0,0,0,6"/>
+                        <DataGrid x:Name="ReasoningStepsGrid" Grid.Row="1" IsReadOnly="True" AutoGenerateColumns="False"
+                                  SelectionMode="Single" SelectionChanged="ReasoningStepsGrid_SelectionChanged"
+                                  AutomationProperties.Name="AI 추론 단계 목록">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="라운드" Binding="{Binding RoundText}" Width="Auto"/>
+                                <DataGridTextColumn Header="시각" Binding="{Binding TimeText}" Width="Auto"/>
+                                <DataGridTextColumn Header="행동" Binding="{Binding Action}" Width="Auto"/>
+                                <DataGridTextColumn Header="소요(ms)" Binding="{Binding ElapsedMs}" Width="Auto"/>
+                                <DataGridTextColumn Header="요약" Binding="{Binding Summary}" Width="*"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                        <TextBox x:Name="ReasoningDetailText" Grid.Row="2" IsReadOnly="True" TextWrapping="Wrap"
+                                 VerticalScrollBarVisibility="Auto" AcceptsReturn="True" Margin="0,6,0,0"
+                                 Background="{DynamicResource Brush.Card}" Foreground="{DynamicResource Brush.TextPrimary}"
+                                 BorderBrush="{DynamicResource Brush.Border}" Padding="8"
+                                 AutomationProperties.Name="AI 추론 상세 내역"/>
+                    </Grid>
+                </Grid>
             </TabItem>
         </TabControl>
     </DockPanel>

@@ -16,8 +16,6 @@ public sealed class OFutureStrategyViewModel : ViewModelBase
     private readonly LoggingService _loggingService;
     private OFutureStrategyAssignment? _selectedAssignment;
     private string _selectedMainStrategyFile = string.Empty;
-    private string _selectedSellStrategyFile = string.Empty;
-    private string _selectedBuyStrategyFile = string.Empty;
     private string _strategyStatus = "관심계약을 선택하세요";
     private double _simulationSeedMoney = 10_000;
     private DateTime? _simulationStartDate = DateTime.Today.AddYears(-1);
@@ -29,8 +27,6 @@ public sealed class OFutureStrategyViewModel : ViewModelBase
     private CancellationTokenSource? _runningSimulation;
 
     public IReadOnlyList<string> MainStrategyFiles { get; }
-    public IReadOnlyList<string> SellStrategyFiles { get; }
-    public IReadOnlyList<string> BuyStrategyFiles { get; }
     public IReadOnlyList<SimulationPeriod> SimulationPeriods { get; } =
         [new("일봉", 0), new("1분봉", 1), new("5분봉", 5), new("10분봉", 10)];
 
@@ -47,32 +43,6 @@ public sealed class OFutureStrategyViewModel : ViewModelBase
             _strategyService.SaveConfig();
             _strategyService.ResetLiveContext(assignment.Contract.Symbol);
             StrategyStatus = _strategyService.GetLiveStrategyStatus(assignment.Contract.Symbol);
-        }
-    }
-
-    public string SelectedSellStrategyFile
-    {
-        get => _selectedSellStrategyFile;
-        set
-        {
-            if (!SetProperty(ref _selectedSellStrategyFile, value ?? string.Empty) || _selectedAssignment is not { } assignment)
-                return;
-            assignment.SellStrategyPath = _selectedSellStrategyFile;
-            ResetSimulation();
-            _strategyService.SaveConfig();
-        }
-    }
-
-    public string SelectedBuyStrategyFile
-    {
-        get => _selectedBuyStrategyFile;
-        set
-        {
-            if (!SetProperty(ref _selectedBuyStrategyFile, value ?? string.Empty) || _selectedAssignment is not { } assignment)
-                return;
-            assignment.BuyStrategyPath = _selectedBuyStrategyFile;
-            ResetSimulation();
-            _strategyService.SaveConfig();
         }
     }
 
@@ -137,9 +107,7 @@ public sealed class OFutureStrategyViewModel : ViewModelBase
         var catalogNames = SupervisorCatalog.TryLoadDefault()?.Strategies.Values
             .Where(s => s.Markets.Contains("OFuture", StringComparer.Ordinal))
             .Select(SupervisorCatalog.SimulationFileName) ?? [];
-        MainStrategyFiles = LoadFiles("main", StrategySourceFiles.Installed.FutureMainNames().Concat(catalogNames));
-        SellStrategyFiles = LoadFiles("sell");
-        BuyStrategyFiles = LoadFiles("buy");
+        MainStrategyFiles = LoadFiles(StrategySourceFiles.Installed.FutureMainNames().Concat(catalogNames));
         StartSimulationCommand = new AsyncRelayCommand(RunSimulationAsync);
         ResetSimulationCommand = new RelayCommand(_ => ResetSimulation());
     }
@@ -148,16 +116,14 @@ public sealed class OFutureStrategyViewModel : ViewModelBase
     {
         _selectedAssignment = contract is null ? null : _strategyService.FindAssignment(contract.Symbol);
         SetProperty(ref _selectedMainStrategyFile, _selectedAssignment?.MainStrategyPath ?? string.Empty, nameof(SelectedMainStrategyFile));
-        SetProperty(ref _selectedSellStrategyFile, _selectedAssignment?.SellStrategyPath ?? string.Empty, nameof(SelectedSellStrategyFile));
-        SetProperty(ref _selectedBuyStrategyFile, _selectedAssignment?.BuyStrategyPath ?? string.Empty, nameof(SelectedBuyStrategyFile));
         SelectRequiredPeriod();
         ResetSimulation();
         StrategyStatus = contract is null ? "관심계약을 선택하세요" : _strategyService.GetLiveStrategyStatus(contract.Symbol);
     }
 
-    private static string[] LoadFiles(string kind, IEnumerable<string>? installed = null)
+    private static string[] LoadFiles(IEnumerable<string>? installed = null)
     {
-        var directory = Path.Combine(AppContext.BaseDirectory, "strategy", "ofuture", kind);
+        var directory = Path.Combine(AppContext.BaseDirectory, "strategy", "ofuture");
         var local = Directory.Exists(directory) ? Directory.EnumerateFiles(directory, "*.cs").Select(Path.GetFileName) : [];
         return [string.Empty, .. local.OfType<string>().Concat(installed ?? [])
             .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase)];
@@ -200,8 +166,8 @@ public sealed class OFutureStrategyViewModel : ViewModelBase
 
         var assignment = new OFutureStrategyAssignment
         {
-            Contract = selected.Contract, MainStrategyPath = selected.MainStrategyPath,
-            BuyStrategyPath = selected.BuyStrategyPath, SellStrategyPath = selected.SellStrategyPath
+            Contract = selected.Contract,
+            MainStrategyPath = selected.MainStrategyPath
         };
         var seedMoney = SimulationSeedMoney;
         var maxContracts = MaxContracts;

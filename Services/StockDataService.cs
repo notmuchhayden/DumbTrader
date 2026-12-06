@@ -306,7 +306,9 @@ namespace DumbTrader.Services
                     return false;
                 },
                 cancellationToken,
-                XingRequestPriority.Interactive).ConfigureAwait(false);
+                XingRequestPriority.Interactive,
+                paged: false,
+                lifetime: TimeSpan.FromSeconds(15)).ConfigureAwait(false);
             return syncedCount;
         }
 

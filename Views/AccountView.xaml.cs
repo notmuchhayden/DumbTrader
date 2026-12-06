@@ -1,4 +1,7 @@
+using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using DumbTrader.ViewModels;
 
 namespace DumbTrader.Views
 {
@@ -7,6 +10,18 @@ namespace DumbTrader.Views
         public AccountView()
         {
             InitializeComponent();
+            Unloaded += (_, _) =>
+            {
+                if (DataContext is AccountViewModel vm)
+                    vm.Detach();
+            };
+        }
+
+        private void HoldingsGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+        {
+            if (HoldingsGrid.SelectedItem is not StockHoldingRowViewModel row) return;
+            if (Window.GetWindow(this)?.DataContext is MainViewModel main)
+                main.NavigateToInstrumentMonitor($"Stock/KRX/{row.Symbol}");
         }
     }
 }

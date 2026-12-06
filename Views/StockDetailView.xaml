@@ -91,26 +91,16 @@
                         <GroupBox x:Name="StrategySettings" Header="전략" Width="168" Style="{StaticResource DetailSection}">
                             <Grid>
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="56"/>
+                                    <ColumnDefinition Width="48"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
                                 <Grid.RowDefinitions>
-                                    <RowDefinition Height="22"/>
-                                    <RowDefinition Height="22"/>
-                                    <RowDefinition Height="22"/>
+                                    <RowDefinition Height="24"/>
                                 </Grid.RowDefinitions>
-                                <TextBlock Text="주전략" Style="{StaticResource DetailLabel}"/>
+                                <TextBlock Text="전략" Style="{StaticResource DetailLabel}"/>
                                 <ComboBox Grid.Column="1" MinHeight="0" Margin="0,1" Padding="5,0,0,0"
                                           ItemsSource="{Binding MainStrategyFiles}" SelectedValue="{Binding SelectedMainStrategyFile, Mode=TwoWay}"
-                                          ToolTip="{Binding SelectedMainStrategyFile}" AutomationProperties.Name="주전략"/>
-                                <TextBlock Grid.Row="1" Text="매도전략" Style="{StaticResource DetailLabel}"/>
-                                <ComboBox Grid.Row="1" Grid.Column="1" MinHeight="0" Margin="0,1" Padding="5,0,0,0"
-                                          ItemsSource="{Binding SellStrategyFiles}" SelectedValue="{Binding SelectedSellStrategyFile, Mode=TwoWay}"
-                                          ToolTip="{Binding SelectedSellStrategyFile}" AutomationProperties.Name="매도전략"/>
-                                <TextBlock Grid.Row="2" Text="매수전략" Style="{StaticResource DetailLabel}"/>
-                                <ComboBox Grid.Row="2" Grid.Column="1" MinHeight="0" Margin="0,1" Padding="5,0,0,0"
-                                          ItemsSource="{Binding BuyStrategyFiles}" SelectedValue="{Binding SelectedBuyStrategyFile, Mode=TwoWay}"
-                                          ToolTip="{Binding SelectedBuyStrategyFile}" AutomationProperties.Name="매수전략"/>
+                                          ToolTip="{Binding SelectedMainStrategyFile}" AutomationProperties.Name="전략"/>
                             </Grid>
                         </GroupBox>
                         <GroupBox Header="시뮬레이션" Width="194" Style="{StaticResource DetailSection}">

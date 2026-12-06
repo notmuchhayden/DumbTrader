@@ -63,7 +63,8 @@ internal sealed record SupervisorQuote(SupervisorInstrument Instrument, DateTime
 internal sealed record SupervisorDispatch(bool Attempted, string? BrokerNumber);
 
 internal sealed record SupervisorStrategy(string Id, string File, string Label, string Regime, string[] Markets,
-    int IntervalMinutes, string[] Directions, string[] HoldingSides);
+    int IntervalMinutes, string[] Directions, string[] HoldingSides,
+    string? EntryRule = null, string? ExitRule = null, string? BestFor = null, string? AvoidWhen = null);
 
 internal sealed record SupervisorSelection(string InstrumentId, string Direction, string? StrategyId,
     string Reason, string[] EvidenceIds);

@@ -16,7 +16,16 @@ public partial class MarketSupervisorView : UserControl
     private readonly IReadOnlyDictionary<string, string[]> _codexModels;
     private readonly DispatcherTimer _timer;
     private string? _error;
+    private long _lastReasoningVersion = -1;
+    private Guid? _selectedReasoningSessionId;
     private sealed record EffortChoice(string Label, string Value);
+    private sealed record CatalogRow(string Id, string Label, string Regime, int IntervalMinutes, string File,
+        string Markets, string Directions, string EntryRule, string ExitRule, string BestFor, string AvoidWhen);
+    private sealed record ReasoningSessionRow(Guid SessionId, string StartedText, string AccountText,
+        string ModelText, string Status, int CandidateCount, string DurationText, string SummaryText,
+        AiReasoningSessionLog Raw);
+    private sealed record ReasoningStepRow(string RoundText, string TimeText, string Action, long ElapsedMs,
+        string Summary, string? Detail);
 
     internal MarketSupervisorView(IServiceProvider provider)
     {
@@ -43,20 +52,41 @@ public partial class MarketSupervisorView : UserControl
 
         CodexModel.AddHandler(TextBoxBase.TextChangedEvent, new TextChangedEventHandler((_, _) =>
             Dispatcher.InvokeAsync(() => SetEfforts(CodexEffort.SelectedValue as string))), handledEventsToo: true);
-        CatalogGrid.ItemsSource = _supervisor.Strategies.Select(row => new
-        {
+        CatalogGrid.ItemsSource = _supervisor.Strategies.Select(row => new CatalogRow(
             row.Id,
             row.Label,
             row.Regime,
             row.IntervalMinutes,
             row.File,
-            Markets = string.Join(", ", row.Markets.Select(market => market == "Stock" ? "국내주식" : "해외선물")),
-            Directions = string.Join(", ", row.Directions)
-        }).ToArray();
+            string.Join(", ", row.Markets.Select(market => market == "Stock" ? "국내주식" : "해외선물")),
+            string.Join(", ", row.Directions),
+            row.EntryRule ?? "—",
+            row.ExitRule ?? "—",
+            row.BestFor ?? "—",
+            row.AvoidWhen ?? "—"
+        )).ToArray();
+        if (CatalogGrid.Items.Count > 0) CatalogGrid.SelectedIndex = 0;
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         _timer.Tick += (_, _) => Refresh();
         Loaded += async (_, _) => { _timer.Start(); await ReadAccountsAsync(); };
         Unloaded += (_, _) => _timer.Stop();
+    }
+
+    private void CatalogGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (CatalogGrid.SelectedItem is not CatalogRow selected)
+        {
+            CatalogEntryRuleText.Text = "전략을 선택하면 상세 규칙을 확인할 수 있습니다.";
+            CatalogExitRuleText.Text = string.Empty;
+            CatalogBestForText.Text = string.Empty;
+            CatalogAvoidWhenText.Text = string.Empty;
+            return;
+        }
+
+        CatalogEntryRuleText.Text = selected.EntryRule;
+        CatalogExitRuleText.Text = selected.ExitRule;
+        CatalogBestForText.Text = selected.BestFor;
+        CatalogAvoidWhenText.Text = selected.AvoidWhen;
     }
 
     private void LoadRiskInputs(SupervisorRiskSettings risk)
@@ -282,5 +312,121 @@ public partial class MarketSupervisorView : UserControl
         Auto.IsEnabled = running;
         ReanalyzeButton.IsEnabled = running;
         ResetKillSwitchButton.Visibility = summary.KillSwitchActive ? Visibility.Visible : Visibility.Collapsed;
+        RefreshReasoningLogs();
+    }
+
+    private void RefreshReasoningLogs(bool force = false)
+    {
+        var (version, sessions) = _supervisor.GetReasoningLogsSnapshot();
+        if (!force && version == _lastReasoningVersion) return;
+        _lastReasoningVersion = version;
+
+        var filter = (ReasoningMarketFilter.SelectedItem as ComboBoxItem)?.Tag as string ?? "ALL";
+        var filtered = filter == "ALL"
+            ? sessions
+            : sessions.Where(s => string.Equals(s.Market, filter, StringComparison.Ordinal)).ToArray();
+
+        var rows = filtered.Select(s =>
+        {
+            var localStart = TimeZoneInfo.ConvertTime(s.StartedAtUtc, MarketTime.Seoul);
+            var marketLabel = s.Market == "Stock" ? "주식" : "해외선물";
+            var model = string.IsNullOrWhiteSpace(s.Model) ? "기본" : s.Model;
+            var effort = string.IsNullOrWhiteSpace(s.Effort) ? "default" : s.Effort;
+            var duration = s.CompletedAtUtc is { } end
+                ? (end - s.StartedAtUtc).TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)
+                : "…";
+            var summary = s.FinalSummary ?? (s.Steps.Count > 0 ? s.Steps[^1].Summary : "분석 준비 중");
+            return new ReasoningSessionRow(
+                s.SessionId,
+                localStart.ToString("HH:mm:ss", CultureInfo.InvariantCulture),
+                $"{marketLabel} · {s.AccountLabel}",
+                $"{model} / {effort}",
+                s.Status,
+                s.CandidateCount,
+                duration,
+                summary,
+                s);
+        }).ToArray();
+
+        ReasoningSessionGrid.ItemsSource = rows;
+        if (rows.Length == 0)
+        {
+            _selectedReasoningSessionId = null;
+            ReasoningWarningsText.Text = "아직 기록된 AI 추론 로그가 없습니다.";
+            ReasoningStepsGrid.ItemsSource = Array.Empty<ReasoningStepRow>();
+            ReasoningDetailText.Text = string.Empty;
+            return;
+        }
+
+        var autoSelect = ReasoningAutoSelectCheck.IsChecked == true;
+        var target = (!autoSelect && _selectedReasoningSessionId is { } id
+            ? rows.FirstOrDefault(r => r.SessionId == id)
+            : null) ?? rows[0];
+        ReasoningSessionGrid.SelectedItem = target;
+        RenderSelectedReasoningSession(target.Raw);
+    }
+
+    private void RenderSelectedReasoningSession(AiReasoningSessionLog? session)
+    {
+        if (session is null)
+        {
+            ReasoningWarningsText.Text = string.Empty;
+            ReasoningStepsGrid.ItemsSource = Array.Empty<ReasoningStepRow>();
+            ReasoningDetailText.Text = string.Empty;
+            return;
+        }
+
+        _selectedReasoningSessionId = session.SessionId;
+        ReasoningWarningsText.Text = session.Warnings.Count > 0
+            ? $"경고: {string.Join(" | ", session.Warnings)}"
+            : "경고 없음";
+
+        var stepRows = session.Steps.Select(step =>
+        {
+            var localTime = TimeZoneInfo.ConvertTime(step.TimestampUtc, MarketTime.Seoul);
+            return new ReasoningStepRow(
+                step.Round > 0 ? step.Round.ToString(CultureInfo.InvariantCulture) : "—",
+                localTime.ToString("HH:mm:ss", CultureInfo.InvariantCulture),
+                step.Action,
+                step.ElapsedMs,
+                step.Summary,
+                step.Detail);
+        }).ToArray();
+        ReasoningStepsGrid.ItemsSource = stepRows;
+        if (stepRows.Length > 0)
+        {
+            var last = stepRows[^1];
+            ReasoningStepsGrid.SelectedItem = last;
+            ReasoningDetailText.Text = last.Detail ?? last.Summary;
+        }
+        else
+        {
+            ReasoningDetailText.Text = session.FinalSummary ?? "라운드 진행 중입니다.";
+        }
+    }
+
+    private void ReasoningMarketFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        RefreshReasoningLogs(force: true);
+    }
+
+    private void ClearReasoningLogs_Click(object sender, RoutedEventArgs e)
+    {
+        _supervisor.ClearReasoningLogs();
+        _selectedReasoningSessionId = null;
+        RefreshReasoningLogs(force: true);
+    }
+
+    private void ReasoningSessionGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ReasoningSessionGrid.SelectedItem is ReasoningSessionRow row)
+            RenderSelectedReasoningSession(row.Raw);
+    }
+
+    private void ReasoningStepsGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ReasoningStepsGrid.SelectedItem is ReasoningStepRow row)
+            ReasoningDetailText.Text = row.Detail ?? row.Summary;
     }
 }

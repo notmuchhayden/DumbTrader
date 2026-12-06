@@ -225,14 +225,16 @@ internal sealed class MarketRegimeAnalyzer(IDbContextFactory<DumbTraderDbContext
     {
         var preferred = regime switch
         {
-            "Breakout" => new[] { "breakout", "opening-breakout", "trend-long" },
-            "TrendUp" => new[] { "trend-long", "pullback-long", "breakout" },
-            "Pullback" => new[] { "pullback-long", "trend-long", "range" },
-            "Range" => new[] { "range", "pullback-long" },
+            "Breakout" => new[] { "breakout", "squeeze-breakout", "opening-breakout", "trend-long" },
+            "TrendUp" => new[] { "trend-long", "vwap-reclaim", "pullback-long", "breakout", "profit-lock" },
+            "Pullback" => new[] { "pullback-long", "vwap-reclaim", "mean-reversion-long", "trend-long", "range" },
+            "Range" => market == "OFuture"
+                ? new[] { "range", "range-short", "mean-reversion-long", "squeeze-breakout", "pullback-long" }
+                : new[] { "range", "mean-reversion-long", "squeeze-breakout", "pullback-long" },
             "TrendDown" => market == "OFuture"
-                ? new[] { "trend-short", "breakout-short", "defensive" }
-                : new[] { "defensive" },
-            "Weakness" => new[] { "defensive" },
+                ? new[] { "trend-short", "pullback-short", "breakout-short", "defensive", "profit-lock" }
+                : new[] { "defensive", "profit-lock" },
+            "Weakness" => new[] { "defensive", "profit-lock" },
             _ => Array.Empty<string>()
         };
 
@@ -313,7 +315,7 @@ internal sealed class MarketRegimeAnalyzer(IDbContextFactory<DumbTraderDbContext
                         .Where(r => r.Close > 0 && r.High >= r.Low)
                         .TakeLast(60)
                         .Select(r => new SupervisorBar(
-                            DateTimeOffset.TryParse(r.ReceivedAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var utc) ? utc : DateTimeOffset.UtcNow,
+                            new DateTimeOffset(DateTime.SpecifyKind(r.ReceivedAtUtc, DateTimeKind.Utc)),
                             (decimal)r.Open, (decimal)r.High, (decimal)r.Low, (decimal)r.Close, r.Volume))
                         .ToArray();
                     if (bars.Length >= 5)
@@ -335,7 +337,7 @@ internal sealed class MarketRegimeAnalyzer(IDbContextFactory<DumbTraderDbContext
                             .Where(r => r.Close > 0 && r.High >= r.Low)
                             .TakeLast(60)
                             .Select(r => new SupervisorBar(
-                                DateTimeOffset.TryParse(r.ReceivedAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var utc) ? utc : DateTimeOffset.UtcNow,
+                                new DateTimeOffset(DateTime.SpecifyKind(r.ReceivedAtUtc, DateTimeKind.Utc)),
                                 (decimal)r.Open, (decimal)r.High, (decimal)r.Low, (decimal)r.Close, r.Volume))
                             .ToArray();
                         if (bars.Length >= 5)

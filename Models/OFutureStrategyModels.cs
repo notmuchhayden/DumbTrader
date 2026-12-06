@@ -7,8 +7,6 @@ namespace DumbTrader.Models
     {
         public OFutureContract Contract { get; set; } = new();
         public string MainStrategyPath { get; set; } = string.Empty;
-        public string SellStrategyPath { get; set; } = string.Empty;
-        public string BuyStrategyPath { get; set; } = string.Empty;
     }
 
     /// <summary>Roslyn main 전략 스크립트에 제공되는 해외선물 컨텍스트.</summary>
@@ -24,7 +22,6 @@ namespace DumbTrader.Models
         public int? CompletedBarIntervalMinutes { get; init; }
         public string PositionSide { get; init; } = "FLAT";
         public long PositionQuantity { get; init; }
-        public ScriptResult? MainSignal { get; internal set; }
         public Dictionary<string, object> Context { get; init; } = new();
     }
 

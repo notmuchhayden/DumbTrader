@@ -18,9 +18,13 @@ internal static class SupervisorChecks
         var rising = Series(now, true);
         foreach (var strategy in catalog.Strategies.Values)
         {
+            if (string.IsNullOrWhiteSpace(strategy.EntryRule) || string.IsNullOrWhiteSpace(strategy.ExitRule) ||
+                string.IsNullOrWhiteSpace(strategy.BestFor) || string.IsNullOrWhiteSpace(strategy.AvoidWhen))
+                throw new InvalidOperationException($"카탈로그 전략 {strategy.Id}에 Playbook 메타데이터가 누락되었습니다.");
             var assignment = await catalog.AssignAsync("compile", "compile", strategy, now, CancellationToken.None);
             await catalog.EvaluateAsync(assignment, new(rising, 125, 1, 0, 0, 0, 0, 0, 0, true, false), CancellationToken.None);
         }
+        await VerifyNewCatalogStrategiesAsync(catalog, now);
         store.Assign(await catalog.AssignAsync(Broker.Future.Key, Broker.Contract.Id, catalog.Strategies["trend-short"], now,
             CancellationToken.None));
 
@@ -58,6 +62,79 @@ internal static class SupervisorChecks
         Check(rejected?.Contains("신규 진입", StringComparison.Ordinal) == true, "a disabled entry policy blocks an opening order");
         await VerifyManualControlAsync(folder, catalog);
         Console.WriteLine("Supervisor strategy catalog, stock/futures execution and restart deduplication passed.");
+    }
+
+    private static async Task VerifyNewCatalogStrategiesAsync(SupervisorCatalog catalog, DateTimeOffset now)
+    {
+        // 1. squeeze-breakout: 좁은 횡보 후 거래량 동반 볼린저 상단 돌파
+        var squeezeBars = Enumerable.Range(0, 20)
+            .Select(i => new SupervisorBar(now.AddMinutes((i - 20) * 5), 100m, 100.5m, 99.5m, 100m + (i % 2 == 0 ? 0.2m : -0.2m), 100))
+            .Append(new SupervisorBar(now, 100.2m, 102.5m, 100.1m, 102.2m, 250))
+            .ToArray();
+        var squeezeOrder = await catalog.EvaluateAsync(
+            await catalog.AssignAsync("t", "t", catalog.Strategies["squeeze-breakout"], now, CancellationToken.None),
+            new(squeezeBars, 102.2m, 0.1m, 0, 0, 0, 0, 0, 0, true, false), CancellationToken.None);
+        Check(squeezeOrder is { Side: SupervisorOrderSide.Buy, Tag: "squeeze-breakout-entry" }, "squeeze-breakout enters on tight-band volume breakout");
+
+        // 2. vwap-reclaim: VWAP 부근 눌림 후 양봉 거래량 회복
+        var vwapBars = Enumerable.Range(0, 10)
+            .Select(i => new SupervisorBar(now.AddMinutes((i - 11) * 5), 100m, 101m, 99m, 100m, 100))
+            .Append(new SupervisorBar(now.AddMinutes(-5), 100m, 100.2m, 99.2m, 99.6m, 90))
+            .Append(new SupervisorBar(now, 99.7m, 101.2m, 99.6m, 101.0m, 150))
+            .ToArray();
+        var vwapOrder = await catalog.EvaluateAsync(
+            await catalog.AssignAsync("t", "t", catalog.Strategies["vwap-reclaim"], now, CancellationToken.None),
+            new(vwapBars, 101.0m, 0.1m, 0, 0, 0, 0, 0, 0, true, false), CancellationToken.None);
+        Check(vwapOrder is { Side: SupervisorOrderSide.Buy, Tag: "vwap-reclaim-entry" }, "vwap-reclaim enters on VWAP reclaim candle");
+
+        // 3. mean-reversion-long: 연속 하락 과매도 후 양봉 반등
+        var oversoldBars = Enumerable.Range(0, 20)
+            .Select(i =>
+            {
+                var p = 120m - i * 1.0m;
+                return new SupervisorBar(now.AddMinutes((i - 20) * 5), p + 0.3m, p + 0.5m, p - 0.5m, p, 100);
+            })
+            .Append(new SupervisorBar(now, 101.0m, 103.5m, 100.8m, 103.0m, 180))
+            .ToArray();
+        var mrOrder = await catalog.EvaluateAsync(
+            await catalog.AssignAsync("t", "t", catalog.Strategies["mean-reversion-long"], now, CancellationToken.None),
+            new(oversoldBars, 103.0m, 0.1m, 0, 0, 0, 0, 0, 0, true, false), CancellationToken.None);
+        Check(mrOrder is { Side: SupervisorOrderSide.Buy, Tag: "mean-reversion-entry" }, "mean-reversion-long enters on oversold bullish bounce");
+
+        // 4. pullback-short: 하락 추세 중 반등 후 직전봉 저가 이탈 매도
+        var pbShortBars = Enumerable.Range(0, 18)
+            .Select(i =>
+            {
+                var p = 120m - i * 0.8m;
+                return new SupervisorBar(now.AddMinutes((i - 19) * 5), p + 0.2m, p + 0.4m, p - 0.4m, p, 100);
+            })
+            .Append(new SupervisorBar(now.AddMinutes(-5), 106.0m, 108.5m, 105.8m, 107.8m, 100))
+            .Append(new SupervisorBar(now, 107.5m, 107.6m, 104.5m, 105.0m, 130))
+            .ToArray();
+        var pbShortOrder = await catalog.EvaluateAsync(
+            await catalog.AssignAsync("t", "t", catalog.Strategies["pullback-short"], now, CancellationToken.None),
+            new(pbShortBars, 105.0m, 0.1m, 0, 0, 0, 0, 0, 0, false, true), CancellationToken.None);
+        Check(pbShortOrder is { Side: SupervisorOrderSide.Sell, Tag: "pullback-short-entry" }, "pullback-short enters on bearish pullback breakdown");
+
+        // 5. range-short: 20봉 박스 상단 20% 구간에서 매도 진입
+        var rangeShortBars = Enumerable.Range(0, 20)
+            .Select(i => new SupervisorBar(now.AddMinutes((i - 20) * 10), 100m, 110m, 90m, 100m, 100))
+            .Append(new SupervisorBar(now, 107m, 109.5m, 106.5m, 109.0m, 100))
+            .ToArray();
+        var rangeShortOrder = await catalog.EvaluateAsync(
+            await catalog.AssignAsync("t", "t", catalog.Strategies["range-short"], now, CancellationToken.None),
+            new(rangeShortBars, 109.0m, 0.1m, 0, 0, 0, 0, 0, 0, false, true), CancellationToken.None);
+        Check(rangeShortOrder is { Side: SupervisorOrderSide.Sell, Tag: "range-short-sell" }, "range-short enters near top of box");
+
+        // 6. profit-lock: 수익권 보유 중 고점 대비 1.2% 초과 하락 시 익절
+        var lockBars = Enumerable.Range(0, 9)
+            .Select(i => new SupervisorBar(now.AddMinutes((i - 9) * 5), 108m, 110m, 107.5m, 109.5m, 100))
+            .Append(new SupervisorBar(now, 109.0m, 109.2m, 107.0m, 107.2m, 150))
+            .ToArray();
+        var lockOrder = await catalog.EvaluateAsync(
+            await catalog.AssignAsync("t", "t", catalog.Strategies["profit-lock"], now, CancellationToken.None),
+            new(lockBars, 107.2m, 0.1m, 5, 0, 5, 0, 0, 100m, false, false), CancellationToken.None);
+        Check(lockOrder is { Side: SupervisorOrderSide.Sell, Quantity: 5, Tag: "profit-lock-long" }, "profit-lock protects profit on pullback from peak");
     }
 
     private static async Task VerifyManualControlAsync(string folder, SupervisorCatalog catalog)
@@ -114,7 +191,8 @@ internal static class SupervisorChecks
             store.SaveCodexSettings(saved);
             var reopened = new SupervisorStore(storePath);
             Check(reopened.LoadCodexSettings() == saved, "model and effort survive reopening");
-            var planner = new CodexSupervisorAnalyst(new(options), options, new(executor, clock), catalog, new NewsFixture(), clock, reopened);
+            var reasoningLog = new SupervisorReasoningLogBuffer(Path.Combine(root, "reasoning"));
+            var planner = new CodexSupervisorAnalyst(new(options), options, new(executor, clock), catalog, new NewsFixture(), clock, reopened, reasoningSink: reasoningLog);
             var position = new SupervisorPosition("111111", 3, 0, 3, 90);
             var held = new SupervisorInstrument("Stock/KOSPI/111111", "Stock", position.Symbol, "기존 보유", "KOSPI", null);
             var at = clock.GetUtcNow();
@@ -131,6 +209,12 @@ internal static class SupervisorChecks
             var entry = result.Single(row => row.Selection.InstrumentId == Broker.Equity.Id);
             Check(entry.Selection.StrategyId == "trend-long" && entry.Evidence.Any(row => row.Data == "opened article"),
                 "Codex response uses catalog selection and fetched evidence");
+            var (_, loggedSessions) = reasoningLog.Snapshot();
+            Check(loggedSessions.Length == 1 && loggedSessions[0].Status == "완료", "reasoning log captures completed session");
+            Check(loggedSessions[0].Steps.Select(s => s.Action).SequenceEqual(["open_source", "search_tr", "describe_tr", "finish"]),
+                "reasoning log records every tool round and finish in order");
+            Check(loggedSessions[0].Steps[^1].Detail?.Contains("사유:", StringComparison.Ordinal) == true,
+                "reasoning log finish step includes selection reasons");
         }
         finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); Directory.Delete(root, recursive: true); }
     }

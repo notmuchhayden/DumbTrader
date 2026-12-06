@@ -38,6 +38,10 @@ public sealed class StockChart : UserControl
         nameof(HeaderButtonStyle), typeof(Style), typeof(StockChart),
         new FrameworkPropertyMetadata(null, (sender, args) => ((StockChart)sender).SetHeaderButtonStyle((Style?)args.NewValue)));
 
+    public static readonly DependencyProperty ShowHeaderProperty = DependencyProperty.Register(
+        nameof(ShowHeader), typeof(bool), typeof(StockChart),
+        new FrameworkPropertyMetadata(true, (sender, _) => ((StockChart)sender).UpdateHeaderLayout()));
+
     private readonly TextBlock _title = new() { FontSize = 18, FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _summary = new()
     {
@@ -122,6 +126,17 @@ public sealed class StockChart : UserControl
         set => SetValue(HeaderButtonStyleProperty, value);
     }
 
+    public bool ShowHeader
+    {
+        get => (bool)GetValue(ShowHeaderProperty);
+        set => SetValue(ShowHeaderProperty, value);
+    }
+
+    public event EventHandler? HeaderStateChanged;
+    public string HeaderTitle => _title.Text;
+    public string HeaderSummary => _summary.Text;
+    public bool CanGoToLatest => _latest.IsEnabled;
+
     private void SetHeaderButtonStyle(Style? style)
     {
         if (style is null)
@@ -163,6 +178,7 @@ public sealed class StockChart : UserControl
 
     private void UpdateHeaderLayout()
     {
+        _header.Visibility = ShowHeader ? Visibility.Visible : Visibility.Collapsed;
         _header.Margin = Compact ? new Thickness(5, 2, 5, 2) : new Thickness(12, 8, 12, 5);
         _title.Visibility = Compact ? Visibility.Collapsed : Visibility.Visible;
         _summary.Height = Compact || _header.ActualWidth >= 820 ? 18 : 36;
@@ -185,6 +201,7 @@ public sealed class StockChart : UserControl
             $"{item.Label} {item.Value} ({item.AsOf:yyyy-MM-dd} 기준)"));
         _metadata.Visibility = !Compact && _metadata.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         _surface.ToolTip = null;
+        HeaderStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     internal void UpdateSummary(int index, bool atLatest)
@@ -194,6 +211,7 @@ public sealed class StockChart : UserControl
         {
             _summary.Text = Data is null ? "종목을 선택하세요." : "표시할 거래 데이터가 없습니다.";
             _summary.ToolTip = null;
+            HeaderStateChanged?.Invoke(this, EventArgs.Empty);
             return;
         }
         var bars = _surface.Series.Bars;
@@ -218,6 +236,7 @@ public sealed class StockChart : UserControl
         _summary.Text = Compact ? $"{date}   {Price(bar.Close)}{unit}" : summary;
         var guides = string.Join(Environment.NewLine, _surface.VisibleGuides.Select(guide => guide.Label));
         _summary.ToolTip = Compact ? summary : guides.Length > 0 ? guides : null;
+        HeaderStateChanged?.Invoke(this, EventArgs.Empty);
     }
 }
 

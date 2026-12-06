@@ -60,8 +60,6 @@ namespace DumbTrader.ViewModels
 
                     // 전략 파일 선택도 갱신 (파일명만 보여주고, 실제 경로는 StrategyStockInfo.Strategy에 저장)
                     SelectedMainStrategyFile = GetSelectedStrategyOrEmpty(value?.Strategy?.MainStrategyPath, _mainStrategyFiles);
-                    SelectedBuyStrategyFile = GetSelectedStrategyOrEmpty(value?.Strategy?.BuyStrategyPath, _buyStrategyFiles);
-                    SelectedSellStrategyFile = GetSelectedStrategyOrEmpty(value?.Strategy?.SellStrategyPath, _sellStrategyFiles);
                     _simulationViewModel.SetSelectedWatchlist(value);
                 }
             }
@@ -81,14 +79,14 @@ namespace DumbTrader.ViewModels
             }
         }
 
-        // 주전략 파일 경로
+        // 전략 파일 경로
         private ObservableCollection<string> _mainStrategyFiles = new ObservableCollection<string>();
         public ObservableCollection<string> MainStrategyFiles
         {
             get => _mainStrategyFiles;
         }
 
-        // 선택된 주전략 파일 (바인딩)
+        // 선택된 전략 파일 (바인딩)
         private string? _selectedMainStrategyFile;
         public string? SelectedMainStrategyFile
         {
@@ -100,58 +98,6 @@ namespace DumbTrader.ViewModels
                     if (SelectedWatchlist?.Strategy != null)
                     {
                         SelectedWatchlist.Strategy.MainStrategyPath = value ?? string.Empty;
-                        _simulationViewModel.ResetSimulationResult();
-                        _strategyService.SaveConfig();
-                    }
-                }
-            }
-        }
-
-        // 매수 전략 파일 경로
-        private ObservableCollection<string> _buyStrategyFiles = new ObservableCollection<string>();
-        public ObservableCollection<string> BuyStrategyFiles
-        {
-            get => _buyStrategyFiles;
-        }
-
-        // 선택된 매수 전략 파일 (바인딩)
-        private string? _selectedBuyStrategyFile;
-        public string? SelectedBuyStrategyFile
-        {
-            get => _selectedBuyStrategyFile;
-            set
-            {
-                if (SetProperty(ref _selectedBuyStrategyFile, value))
-                {
-                    if (SelectedWatchlist?.Strategy != null)
-                    {
-                        SelectedWatchlist.Strategy.BuyStrategyPath = value ?? string.Empty;
-                        _simulationViewModel.ResetSimulationResult();
-                        _strategyService.SaveConfig();
-                    }
-                }
-            }
-        }
-
-        // 매도 전략 파일 경로
-        private ObservableCollection<string> _sellStrategyFiles = new ObservableCollection<string>();
-        public ObservableCollection<string> SellStrategyFiles
-        {
-            get => _sellStrategyFiles;
-        }
-
-        // 선택된 매도 전략 파일 (바인딩)
-        private string? _selectedSellStrategyFile;
-        public string? SelectedSellStrategyFile
-        {
-            get => _selectedSellStrategyFile;
-            set
-            {
-                if (SetProperty(ref _selectedSellStrategyFile, value))
-                {
-                    if (SelectedWatchlist?.Strategy != null)
-                    {
-                        SelectedWatchlist.Strategy.SellStrategyPath = value ?? string.Empty;
                         _simulationViewModel.ResetSimulationResult();
                         _strategyService.SaveConfig();
                     }
@@ -403,18 +349,14 @@ namespace DumbTrader.ViewModels
         private void ReadStrategyFiles()
         {
             _mainStrategyFiles.Clear();
-            _buyStrategyFiles.Clear();
-            _sellStrategyFiles.Clear();
 
-            // 첫번재 아이템은 선택안함으로 추가
+            // 첫번째 아이템은 선택안함으로 추가
             _mainStrategyFiles.Add(string.Empty);
-            _buyStrategyFiles.Add(string.Empty);
-            _sellStrategyFiles.Add(string.Empty);
 
             var baseDir = AppDomain.CurrentDomain.BaseDirectory ?? Environment.CurrentDirectory;
             var strategyRoot = Path.Combine(baseDir, "strategy");
 
-            LoadStrategyFiles(Path.Combine(strategyRoot, "main"), _mainStrategyFiles, baseDir);
+            LoadStrategyFiles(Path.Combine(strategyRoot, "stock"), _mainStrategyFiles, baseDir);
             if (SupervisorCatalog.TryLoadDefault() is { } catalog)
             {
                 foreach (var sup in catalog.Strategies.Values
@@ -426,8 +368,6 @@ namespace DumbTrader.ViewModels
                         _mainStrategyFiles.Add(simName);
                 }
             }
-            LoadStrategyFiles(Path.Combine(strategyRoot, "buy"), _buyStrategyFiles, baseDir);
-            LoadStrategyFiles(Path.Combine(strategyRoot, "sell"), _sellStrategyFiles, baseDir);
         }
 
         private static void LoadStrategyFiles(string folderPath, ObservableCollection<string> target, string baseDir)

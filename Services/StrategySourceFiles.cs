@@ -16,7 +16,7 @@ internal sealed class StrategySourceFiles(string strategyDirectory)
 {
     internal static StrategySourceFiles Installed { get; } = new(Path.Combine(AppContext.BaseDirectory, "strategy"));
 
-    private string DirectoryFor(bool stock) => Path.Combine(strategyDirectory, stock ? "main" : "ofuture");
+    private string DirectoryFor(bool stock) => Path.Combine(strategyDirectory, stock ? "stock" : "ofuture");
     private static string DetailsPath(string path) => path + ".strategy.json";
 
     internal IEnumerable<string> FutureMainNames()

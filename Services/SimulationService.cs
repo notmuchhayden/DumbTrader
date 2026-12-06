@@ -19,9 +19,19 @@ namespace DumbTrader.Services
             StrategyService strategyService,
             LoggingService loggingService,
             ExecutionLedgerArchive? archive = null,
-            StrategyCandidateRepository? settings = null,
-            SupervisorCatalog? supervisorCatalog = null,
-            SupervisorStore? supervisorStore = null)
+            StrategyCandidateRepository? settings = null)
+            : this(dbFactory, strategyService, loggingService, archive, settings, null, null)
+        {
+        }
+
+        internal SimulationService(
+            IDbContextFactory<DumbTraderDbContext> dbFactory,
+            StrategyService strategyService,
+            LoggingService loggingService,
+            ExecutionLedgerArchive? archive,
+            StrategyCandidateRepository? settings,
+            SupervisorCatalog? supervisorCatalog,
+            SupervisorStore? supervisorStore)
         {
             _dbFactory = dbFactory;
             _strategyService = strategyService;
@@ -53,9 +63,7 @@ namespace DumbTrader.Services
                 Stock = watchlist.Stock,
                 Strategy = strategy is null ? null : new StrategyInfo
                 {
-                    MainStrategyPath = strategy.MainStrategyPath,
-                    BuyStrategyPath = strategy.BuyStrategyPath,
-                    SellStrategyPath = strategy.SellStrategyPath
+                    MainStrategyPath = strategy.MainStrategyPath
                 }
             };
 

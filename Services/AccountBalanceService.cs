@@ -6,6 +6,26 @@ namespace DumbTrader.Services;
 public sealed record AccountBalanceItem(string Label, string Value);
 public sealed record AccountBalanceSection(string Currency, IReadOnlyList<AccountBalanceItem> Items);
 internal sealed record AccountBalanceResult(IReadOnlyList<AccountBalanceSection> Sections, string Status);
+public sealed record StockHoldingItem(
+    string Symbol,
+    string Name,
+    long Quantity,
+    long SellableQuantity,
+    double AveragePrice,
+    double CurrentPrice,
+    long PurchaseAmount,
+    long EvaluationAmount,
+    long ProfitLoss,
+    double ReturnPercent);
+public sealed record StockHoldingSummary(
+    long TotalPurchaseAmount,
+    long TotalEvaluationAmount,
+    long TotalProfitLoss,
+    double TotalReturnPercent);
+internal sealed record StockHoldingsResult(
+    IReadOnlyList<StockHoldingItem> Holdings,
+    StockHoldingSummary Summary,
+    string Status);
 
 internal sealed class AccountBalanceService(XingQueryExecutor queries, IXASessionService session,
     AccountQuerySession login, OFutureBalanceService futureBalances)
@@ -58,6 +78,71 @@ internal sealed class AccountBalanceService(XingQueryExecutor queries, IXASessio
             (response, number) => AccountService.ReadPeriodReturn(response, number, start, end), token,
             [("QrySrtDt", start.ToString("yyyyMMdd", CultureInfo.InvariantCulture)),
              ("QryEndDt", end.ToString("yyyyMMdd", CultureInfo.InvariantCulture)), ("TermTp", "1")]);
+
+    internal async Task<StockHoldingsResult> QueryStockHoldingsAsync(AccountInfo account, CancellationToken token)
+    {
+        if (!IsStock(account))
+            return new([], new(0, 0, 0, 0), "국내주식(종합매매·위탁) 계좌를 선택하면 보유 주식 현황을 조회할 수 있습니다.");
+
+        try
+        {
+            var holdings = new List<StockHoldingItem>();
+            var number = string.Empty;
+            await queries.ReadAsync(StockTr, (query, _) =>
+                {
+                    number = XingAccountAccess.RequireMember(session, account.AccountNumber);
+                    XingTrInput.Set(query, StockTr + "InBlock1",
+                        ("RecCnt", "1"), ("AcntNo", number), ("Pwd", login.RequirePassword()),
+                        ("BalCreTp", "0"), ("CmsnAppTpCode", "0"), ("D2balBaseQryTp", "0"), ("UprcTpCode", "0"));
+                }, query => new XingTrResponse(StockTr, query), response =>
+                {
+                    var echo = response.GetFieldData(StockTr + "OutBlock1", "AcntNo", 0);
+                    if (!XingAccountAccess.Matches(echo, number))
+                        throw new XingQueryException("response_error", "잔고 응답의 계좌가 요청과 일치하지 않습니다.");
+
+                    const string block = StockTr + "OutBlock3";
+                    var count = response.GetBlockCount(block);
+                    for (var i = 0; i < count; i++)
+                    {
+                        var qty = ParseLong(response.GetFieldData(block, "BalQty", i));
+                        if (qty <= 0) continue;
+                        var rawSymbol = response.GetFieldData(block, "IsuNo", i).Trim();
+                        var symbol = rawSymbol.StartsWith("A", StringComparison.OrdinalIgnoreCase) && rawSymbol.Length > 1
+                            ? rawSymbol[1..]
+                            : rawSymbol;
+                        var name = response.GetFieldData(block, "IsuNm", i).Trim();
+                        var sellable = ParseLong(response.GetFieldData(block, "SellAbleQty", i));
+                        var avgPrice = ParseDouble(response.GetFieldData(block, "AvrUprc", i));
+                        var nowPrice = ParseDouble(response.GetFieldData(block, "NowPrc", i));
+                        var purchase = ParseLong(response.GetFieldData(block, "PchsAmt", i));
+                        var evaluation = ParseLong(response.GetFieldData(block, "BalEvalAmt", i));
+                        var pnl = ParseLong(response.GetFieldData(block, "EvalPnl", i));
+                        var retPct = purchase > 0 ? (double)pnl / purchase * 100.0 : ParseDouble(response.GetFieldData(block, "PnlRat", i));
+
+                        holdings.Add(new(symbol, name, qty, sellable, avgPrice, nowPrice, purchase, evaluation, pnl, retPct));
+                    }
+                    return !string.IsNullOrWhiteSpace(response.ContinueKey);
+                }, token, XingRequestPriority.Interactive, paged: true, lifetime: TimeSpan.FromSeconds(25)).ConfigureAwait(false);
+
+            var totalPurchase = holdings.Sum(h => h.PurchaseAmount);
+            var totalEval = holdings.Sum(h => h.EvaluationAmount);
+            var totalPnl = holdings.Sum(h => h.ProfitLoss);
+            var totalRet = totalPurchase > 0 ? (double)totalPnl / totalPurchase * 100.0 : 0.0;
+            var summary = new StockHoldingSummary(totalPurchase, totalEval, totalPnl, totalRet);
+            var status = holdings.Count == 0 ? "보유 중인 주식이 없습니다." : $"보유 종목 {holdings.Count}건 조회 완료";
+            return new(holdings, summary, status);
+        }
+        catch (XingQueryException error)
+        {
+            return new([], new(0, 0, 0, 0), FailureStatus(error));
+        }
+    }
+
+    private static long ParseLong(string text) =>
+        long.TryParse(text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? value : 0;
+
+    private static double ParseDouble(string text) =>
+        double.TryParse(text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ? value : 0.0;
 
     private async Task<T> ReadAsync<T>(string code, string account, Func<XingTrResponse, string, T> read,
         CancellationToken token, (string, string)[]? options = null)
