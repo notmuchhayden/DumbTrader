@@ -23,5 +23,12 @@ namespace DumbTrader.Views
             if (Window.GetWindow(this)?.DataContext is MainViewModel main)
                 main.NavigateToInstrumentMonitor($"Stock/KRX/{row.Symbol}");
         }
+
+        private void OFutureHoldingsGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+        {
+            if (OFutureHoldingsGrid.SelectedItem is not OFutureHoldingRowViewModel row) return;
+            if (Window.GetWindow(this)?.DataContext is MainViewModel main)
+                main.NavigateToInstrumentMonitor($"OFuture/GLOBAL/{row.Symbol}");
+        }
     }
 }

@@ -1,11 +1,61 @@
+/* ============================================================================
+ * 전략 ID  : breakout (상승 돌파)
+ * 대상     : 국내주식 / 해외선물 · 10분봉 · 매수 진입 & 롱 보유 관리
+ * 개요     : 직전 20봉 박스권 상단(20봉 최고가)을 견고한 종가로 돌파할 때 진입하고,
+ *            직전 5봉 저가 지지선 이탈 또는 2.2% 트레일링 스탑으로 청산한다.
+ * ----------------------------------------------------------------------------
+ * [진입 조건 (EnterLong)]
+ *  - CanEnterLong == true, 미보유, 미체결 없음, 스프레드 <= 0.5%, 장중 국내주식 15:10 이전
+ *  - 종가 > 직전 20봉 최고가 & 양봉 이상(Close >= Open) & 과열 이격 제한(<= 상단 * 1.06)
+ *  - 거래량 >= 직전 20봉 평균 거래량 * 1.0배 (거래량 급감 가짜 돌파 회피)
+ *
+ * [청산 / 호스트 보호 조건]
+ *  - 스크립트 청산: 종가 < 직전 5봉 최저가
+ *  - 호스트 보호  : stopLossPrice = 직전 5봉 최저가, trailingStopPercent = 2.2%, allocationHint = 1.1
+ *
+ * [차트 시각화 (Trace)]
+ *  - Step      : 20봉 돌파선, 5봉 지지선
+ *  - Band      : 상단 돌파 구간 (거래량 배수 툴팁)
+ *  - Condition : 20봉 고점 돌파 진입 / 지지선 이탈 손절
+ * ============================================================================ */
+
 if (Bars.Length < 21 || PendingBuy > 0 || PendingSell > 0)
     return null;
-var close = Bars[^1].Close;
+
+var latest = Bars[^1];
+var close = latest.Close;
+if (close <= 0)
+    return null;
+
 var previous = Bars.Skip(Bars.Length - 21).Take(20).ToArray();
 var upper = previous.Max(bar => bar.High);
 var support = previous.TakeLast(5).Min(bar => bar.Low);
+var avgVol = previous.Average(bar => (decimal)bar.Volume);
+var relVol = avgVol > 0 ? latest.Volume / avgVol : 1.0m;
+
+Trace("20봉 돌파선", StrategyTraceKind.Step, upper);
+Trace("5봉 지지선", StrategyTraceKind.Step, support);
+Trace("상단 돌파 구간", StrategyTraceKind.Band, close > upper ? 1m : 0m, $"거래량 {relVol:F2}x");
+
 if (LongQuantity > 0 && SellableQuantity > 0 && close < support)
+{
+    Trace("5봉 지지 이탈 손절", StrategyTraceKind.Condition, close, $"종가 {close:G8} < 지지 {support:G8}");
     return ExitLong(tag: "breakout-stop");
-if (CanEnterLong && LongQuantity == 0 && ShortQuantity == 0 && close > upper)
-    return EnterLong(stopLossPrice: support, trailingStopPercent: 2.2m, allocationHint: 1.1m, tag: "breakout-entry");
+}
+
+var isIntraday = (latest.ClosedAt - Bars[^2].ClosedAt) <= TimeSpan.FromHours(1);
+var kst = latest.ClosedAt.ToOffset(TimeSpan.FromHours(9)).TimeOfDay;
+var closingWindow = IsStock && isIntraday && kst >= new TimeSpan(15, 10, 0) && kst <= new TimeSpan(15, 35, 0);
+var entryGuardOk = (SpreadPercent is null or <= 0.5m) && !closingWindow;
+var volumeOk = avgVol <= 0 || latest.Volume >= avgVol;
+var notOverextended = close <= upper * 1.06m;
+
+if (CanEnterLong && LongQuantity == 0 && ShortQuantity == 0 &&
+    entryGuardOk && close > upper && latest.Close >= latest.Open && volumeOk && notOverextended)
+{
+    var safeStop = support < close ? support : close * 0.98m;
+    Trace("20봉 고점 돌파 진입", StrategyTraceKind.Condition, close, $"거래량 {relVol:F2}x · 손절 {safeStop:G8}");
+    return EnterLong(stopLossPrice: safeStop, trailingStopPercent: 2.2m, allocationHint: 1.1m, tag: "breakout-entry");
+}
+
 return null;

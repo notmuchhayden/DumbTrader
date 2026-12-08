@@ -44,6 +44,7 @@ internal sealed class MarketSupervisor : IDisposable
     private readonly ConcurrentDictionary<(string Account, string Instrument), SupervisorInstrument> _activeInstruments = new();
     private readonly ConcurrentDictionary<(string Account, string Instrument), (SupervisorPosition Position, SupervisorPositionProtection? Protection)> _positionSnapshots = new();
     private readonly ConcurrentDictionary<string, List<OFutureChartEvent>> _chartEvents = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, List<StrategyTraceFrame>> _chartTraces = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _analyzed = new();
     private readonly ConcurrentDictionary<string, byte> _analyzingAccounts = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, SupervisorAccountState> _lastAccountStates = new(StringComparer.Ordinal);
@@ -188,6 +189,13 @@ internal sealed class MarketSupervisor : IDisposable
     {
         var key = $"{market}/{symbol.ToUpperInvariant()}";
         if (!_chartEvents.TryGetValue(key, out var list)) return [];
+        lock (list) return list.ToArray();
+    }
+
+    internal IReadOnlyList<StrategyTraceFrame> GetChartTraces(string market, string symbol)
+    {
+        var key = $"{market}/{symbol.ToUpperInvariant()}";
+        if (!_chartTraces.TryGetValue(key, out var list)) return [];
         lock (list) return list.ToArray();
     }
 
@@ -733,8 +741,18 @@ internal sealed class MarketSupervisor : IDisposable
 
             var input = new SupervisorScriptInput(quote.Bars, quote.LastPrice, quote.TickSize,
                 position.LongQuantity, position.ShortQuantity, position.SellableQuantity, pendingBuy, pendingSell, position.AveragePrice,
-                canEnter && plan?.Selection.Direction == "buy", canEnter && plan?.Selection.Direction == "short");
+                canEnter && plan?.Selection.Direction == "buy", canEnter && plan?.Selection.Direction == "short")
+            {
+                Market = instrument.Market,
+                Symbol = instrument.Symbol,
+                BestBid = quote.BestBid,
+                BestAsk = quote.BestAsk
+            };
             order = await _catalog.EvaluateAsync(assignment, input, token).ConfigureAwait(false);
+            if (input.RecordedTraces.Count > 0)
+            {
+                RecordChartTrace(instrument, assignment.StrategyId, decisionBar.ClosedAt, input.RecordedTraces.ToArray());
+            }
             if (order is null)
             {
                 Publish(switching ? "교체 대기 · 기존 전략이 보유분 관리" : $"전략 실행 중 ({strategy.Label}) · 조건 대기", quote.LastPrice);
@@ -839,6 +857,33 @@ internal sealed class MarketSupervisor : IDisposable
         {
             list.Add(ev);
             if (list.Count > 100)
+                list.RemoveAt(0);
+        }
+    }
+
+    private void RecordChartTrace(SupervisorInstrument instrument, string strategyId, DateTimeOffset closedAtUtc,
+        StrategyTraceValue[] values)
+    {
+        var key = $"{instrument.Market}/{instrument.Symbol.ToUpperInvariant()}";
+        var list = _chartTraces.GetOrAdd(key, _ => new List<StrategyTraceFrame>());
+        DateTime localTime;
+        if (instrument.Market == "Stock")
+        {
+            localTime = TimeZoneInfo.ConvertTime(closedAtUtc, MarketTime.Seoul).DateTime;
+        }
+        else
+        {
+            var zone = MarketTime.FutureZone(instrument.Exchange);
+            localTime = zone is not null
+                ? TimeZoneInfo.ConvertTime(closedAtUtc, zone).DateTime
+                : closedAtUtc.LocalDateTime;
+        }
+
+        var frame = new StrategyTraceFrame(instrument.Symbol, $"AI:{strategyId}", localTime, values);
+        lock (list)
+        {
+            list.Add(frame);
+            if (list.Count > 300)
                 list.RemoveAt(0);
         }
     }

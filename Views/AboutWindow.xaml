@@ -5,10 +5,10 @@
  Background="{DynamicResource Brush.Background}">
     <Grid Margin="12">
         <StackPanel>
-            <TextBlock Text="DumbTrader" FontSize="20" FontWeight="Bold" Foreground="{DynamicResource Brush.TextPrimary}" />
-            <TextBlock Text="Version0.1" Foreground="{DynamicResource Brush.TextSecondary}" Margin="0,6,0,0" />
-            <TextBlock Text="(C) Your Company" Foreground="{DynamicResource Brush.TextSecondary}" Margin="0,6,0,14" />
-            <TextBlock Text="A simple demo trading UI." Foreground="{DynamicResource Brush.TextSecondary}" TextWrapping="Wrap" />
+            <TextBlock x:Name="ProductText" Text="DumbTrader" FontSize="20" FontWeight="Bold" Foreground="{DynamicResource Brush.TextPrimary}" />
+            <TextBlock x:Name="VersionText" Text="Version" Foreground="{DynamicResource Brush.TextSecondary}" Margin="0,6,0,0" />
+            <TextBlock x:Name="CopyrightText" Text="© 2026 DumbTrader" Foreground="{DynamicResource Brush.TextSecondary}" Margin="0,6,0,14" />
+            <TextBlock Text="국내주식 및 해외선물 시세·전략·AI 자율 운용 플랫폼" Foreground="{DynamicResource Brush.TextSecondary}" TextWrapping="Wrap" />
             <Button Width="80" Content="Close" HorizontalAlignment="Right" Margin="0,12,0,0" Click="Close_Click" />
         </StackPanel>
     </Grid>

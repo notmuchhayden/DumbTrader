@@ -1,12 +1,27 @@
 ﻿param(
     [string]$Configuration = "Release",
-    [string]$Version = "1.0.0"
+    [string]$Version = ""
 )
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $PublishDir = Join-Path $RepoRoot "artifacts\publish\win-x86"
 $InstallerOutDir = Join-Path $RepoRoot "artifacts\installer"
+
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $propsPath = Join-Path $RepoRoot "Directory.Build.props"
+    if (Test-Path $propsPath) {
+        [xml]$propsXml = Get-Content -Path $propsPath -Raw -Encoding UTF8
+        $versionNode = $propsXml.SelectSingleNode("/Project/PropertyGroup/Version")
+        if ($null -ne $versionNode -and -not [string]::IsNullOrWhiteSpace($versionNode.InnerText)) {
+            $Version = $versionNode.InnerText.Trim()
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+        throw "Directory.Build.props에서 <Version>을 읽지 못했습니다. -Version 파라미터를 지정하거나 Directory.Build.props를 확인하세요."
+    }
+}
+Write-Host "Target Version: $Version" -ForegroundColor Cyan
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
 if (-not (Test-Path $vswhere)) {
@@ -28,16 +43,17 @@ try {
     New-Item -ItemType Directory -Force -Path $PublishDir | Out-Null
     New-Item -ItemType Directory -Force -Path $InstallerOutDir | Out-Null
 
-    Write-Host "1/3 Building solution ($Configuration)..." -ForegroundColor Cyan
-    & $msbuild "DumbTrader.sln" /p:Configuration=$Configuration /m /v:minimal /nologo
+    Write-Host "1/3 Building solution ($Configuration, v$Version)..." -ForegroundColor Cyan
+    & $msbuild "DumbTrader.sln" /p:Configuration=$Configuration /p:Version=$Version /m /v:minimal /nologo
     if ($LASTEXITCODE -ne 0) { throw "Solution build failed with exit code $LASTEXITCODE" }
 
-    Write-Host "2/3 Publishing DumbTrader (win-x86, self-contained)..." -ForegroundColor Cyan
+    Write-Host "2/3 Publishing DumbTrader (win-x86, self-contained, v$Version)..." -ForegroundColor Cyan
     & $msbuild "DumbTrader.csproj" `
         /restore `
         /t:Publish `
         /p:Configuration=$Configuration `
         /p:Platform=AnyCPU `
+        /p:Version=$Version `
         /p:RuntimeIdentifier=win-x86 `
         /p:SelfContained=true `
         /p:PublishDir="$PublishDir\" `

@@ -191,7 +191,9 @@ namespace DumbTrader
             services.AddTransient(sp => new ViewModels.AccountViewModel(
                 sp.GetRequiredService<Services.AccountService>(),
                 sp.GetRequiredService<AccountBalanceService>(),
-                sp.GetRequiredService<Services.StockRealDataService>()));
+                sp.GetRequiredService<Services.StockRealDataService>(),
+                sp.GetRequiredService<Services.OFutureRealDataService>(),
+                sp.GetRequiredService<Services.OFutureDataService>()));
             // 관심종목관리 ViewModel 등록
             services.AddTransient(sp => new ViewModels.StockWatchlistViewModel(
                 sp.GetRequiredService<Services.StockDataService>(),

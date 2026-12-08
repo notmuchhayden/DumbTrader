@@ -42,7 +42,21 @@ public sealed class StockChart : UserControl
         nameof(ShowHeader), typeof(bool), typeof(StockChart),
         new FrameworkPropertyMetadata(true, (sender, _) => ((StockChart)sender).UpdateHeaderLayout()));
 
+    public static readonly DependencyProperty SingleLineHeaderProperty = DependencyProperty.Register(
+        nameof(SingleLineHeader), typeof(bool), typeof(StockChart),
+        new FrameworkPropertyMetadata(false, (sender, _) => ((StockChart)sender).UpdateHeaderLayout()));
+
+    public static readonly DependencyProperty ShowMarkerLegendProperty = DependencyProperty.Register(
+        nameof(ShowMarkerLegend), typeof(bool), typeof(StockChart),
+        new FrameworkPropertyMetadata(false, (sender, _) => ((StockChart)sender).UpdateHeaderLayout()));
+
     private readonly TextBlock _title = new() { FontSize = 18, FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _markerLegend = new()
+    {
+        FontSize = 11,
+        Text = "△ 매수 신호  ▽ 매도 신호  ● 페이퍼 진입  ◆ 페이퍼 청산",
+        Visibility = Visibility.Collapsed
+    };
     private readonly TextBlock _summary = new()
     {
         FontSize = 12, TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis,
@@ -51,6 +65,7 @@ public sealed class StockChart : UserControl
     private readonly TextBlock _metadata = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
     private readonly Button _latest = new() { Content = "최신으로", Padding = new Thickness(12, 4, 12, 4) };
     private readonly StrategyFilterButton _strategies = new();
+    private readonly DockPanel _headerContent = new();
     private readonly DockPanel _header = new();
     private readonly DockPanel _body = new() { ClipToBounds = true };
     private readonly ChartSurface _surface;
@@ -64,16 +79,16 @@ public sealed class StockChart : UserControl
         _latest.Click += (_, _) => GoToLatest();
         _latest.VerticalAlignment = VerticalAlignment.Top;
         DockPanel.SetDock(_latest, Dock.Right);
-        var text = new StackPanel();
-        text.Children.Add(_title);
-        text.Children.Add(_summary);
-        text.Children.Add(_metadata);
         _header.Children.Add(_latest);
         DockPanel.SetDock(_strategies, Dock.Right);
         _header.Children.Add(_strategies);
         _strategies.FilterChanged += _surface.RefreshFilter;
-        _header.Children.Add(text);
-        _header.SizeChanged += (_, e) => _summary.Height = Compact || e.NewSize.Width >= 820 ? 18 : 36;
+        _header.Children.Add(_headerContent);
+        _header.SizeChanged += (_, e) =>
+        {
+            if (!SingleLineHeader)
+                _summary.Height = Compact || e.NewSize.Width >= 820 ? 18 : 36;
+        };
         DockPanel.SetDock(_header, Dock.Top);
         _body.Children.Add(_header);
         _body.Children.Add(_surface);
@@ -132,6 +147,18 @@ public sealed class StockChart : UserControl
         set => SetValue(ShowHeaderProperty, value);
     }
 
+    public bool SingleLineHeader
+    {
+        get => (bool)GetValue(SingleLineHeaderProperty);
+        set => SetValue(SingleLineHeaderProperty, value);
+    }
+
+    public bool ShowMarkerLegend
+    {
+        get => (bool)GetValue(ShowMarkerLegendProperty);
+        set => SetValue(ShowMarkerLegendProperty, value);
+    }
+
     public event EventHandler? HeaderStateChanged;
     public string HeaderTitle => _title.Text;
     public string HeaderSummary => _summary.Text;
@@ -154,7 +181,8 @@ public sealed class StockChart : UserControl
         _surface.UpdateAppearance(IsDarkTheme);
         _body.Background = _surface.SurfaceBrush;
         _title.Foreground = _surface.Ink;
-        _summary.Foreground = _surface.Ink;
+        _markerLegend.Foreground = _surface.Muted;
+        _summary.Foreground = SingleLineHeader ? _surface.Muted : _surface.Ink;
         _metadata.Foreground = _surface.Muted;
     }
 
@@ -179,13 +207,90 @@ public sealed class StockChart : UserControl
     private void UpdateHeaderLayout()
     {
         _header.Visibility = ShowHeader ? Visibility.Visible : Visibility.Collapsed;
-        _header.Margin = Compact ? new Thickness(5, 2, 5, 2) : new Thickness(12, 8, 12, 5);
-        _title.Visibility = Compact ? Visibility.Collapsed : Visibility.Visible;
-        _summary.Height = Compact || _header.ActualWidth >= 820 ? 18 : 36;
-        _summary.TextWrapping = Compact ? TextWrapping.NoWrap : TextWrapping.Wrap;
-        _summary.ToolTip = Compact ? _summary.Text : null;
-        _metadata.Visibility = !Compact && _metadata.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        _latest.Padding = Compact ? new Thickness(5, 0, 5, 0) : new Thickness(12, 4, 12, 4);
+        _headerContent.Children.Clear();
+        if (SingleLineHeader)
+        {
+            _header.Margin = new Thickness(8, 4, 8, 4);
+            _headerContent.LastChildFill = true;
+
+            _title.FontSize = 12.5;
+            _title.FontWeight = FontWeights.SemiBold;
+            _title.TextWrapping = TextWrapping.NoWrap;
+            _title.VerticalAlignment = VerticalAlignment.Center;
+            _title.Visibility = Visibility.Visible;
+            DockPanel.SetDock(_title, Dock.Left);
+            _headerContent.Children.Add(_title);
+
+            _markerLegend.Margin = new Thickness(10, 0, 0, 0);
+            _markerLegend.VerticalAlignment = VerticalAlignment.Center;
+            _markerLegend.Visibility = ShowMarkerLegend ? Visibility.Visible : Visibility.Collapsed;
+            DockPanel.SetDock(_markerLegend, Dock.Left);
+            _headerContent.Children.Add(_markerLegend);
+
+            _summary.FontSize = 11;
+            _summary.Foreground = _surface.Muted;
+            _summary.Margin = new Thickness(12, 0, 8, 0);
+            _summary.VerticalAlignment = VerticalAlignment.Center;
+            _summary.Height = double.NaN;
+            _summary.TextWrapping = TextWrapping.NoWrap;
+            _summary.ToolTip = _summary.Text;
+            _summary.ClearValue(DockPanel.DockProperty);
+            _headerContent.Children.Add(_summary);
+
+            _metadata.Visibility = Visibility.Collapsed;
+            _latest.VerticalAlignment = VerticalAlignment.Center;
+            _latest.Height = 22;
+            _latest.FontSize = 11.5;
+            _latest.Padding = new Thickness(10, 1, 10, 1);
+            _strategies.VerticalAlignment = VerticalAlignment.Center;
+            _strategies.Height = 22;
+            _strategies.FontSize = 11.5;
+            _strategies.Padding = new Thickness(8, 1, 8, 1);
+            _strategies.Margin = new Thickness(0, 0, 6, 0);
+        }
+        else
+        {
+            _header.Margin = Compact ? new Thickness(5, 2, 5, 2) : new Thickness(12, 8, 12, 5);
+            _headerContent.LastChildFill = false;
+
+            _title.FontSize = 18;
+            _title.FontWeight = FontWeights.Bold;
+            _title.TextWrapping = TextWrapping.Wrap;
+            _title.VerticalAlignment = VerticalAlignment.Top;
+            _title.Visibility = Compact ? Visibility.Collapsed : Visibility.Visible;
+            DockPanel.SetDock(_title, Dock.Top);
+            _headerContent.Children.Add(_title);
+
+            _markerLegend.Margin = new Thickness(0, 2, 0, 2);
+            _markerLegend.VerticalAlignment = VerticalAlignment.Top;
+            _markerLegend.Visibility = !Compact && ShowMarkerLegend ? Visibility.Visible : Visibility.Collapsed;
+            DockPanel.SetDock(_markerLegend, Dock.Top);
+            _headerContent.Children.Add(_markerLegend);
+
+            _summary.FontSize = 12;
+            _summary.Foreground = _surface.Ink;
+            _summary.Margin = new Thickness(0);
+            _summary.VerticalAlignment = VerticalAlignment.Top;
+            _summary.Height = Compact || _header.ActualWidth >= 820 ? 18 : 36;
+            _summary.TextWrapping = Compact ? TextWrapping.NoWrap : TextWrapping.Wrap;
+            _summary.ToolTip = Compact ? _summary.Text : null;
+            DockPanel.SetDock(_summary, Dock.Top);
+            _headerContent.Children.Add(_summary);
+
+            _metadata.Visibility = !Compact && _metadata.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            DockPanel.SetDock(_metadata, Dock.Top);
+            _headerContent.Children.Add(_metadata);
+
+            _latest.VerticalAlignment = VerticalAlignment.Top;
+            _latest.ClearValue(HeightProperty);
+            _latest.ClearValue(FontSizeProperty);
+            _latest.Padding = Compact ? new Thickness(5, 0, 5, 0) : new Thickness(12, 4, 12, 4);
+            _strategies.VerticalAlignment = VerticalAlignment.Top;
+            _strategies.ClearValue(HeightProperty);
+            _strategies.ClearValue(FontSizeProperty);
+            _strategies.Padding = new Thickness(7, 1, 7, 1);
+            _strategies.Margin = new Thickness(0, 0, 5, 0);
+        }
         _surface.ScheduleFrame();
     }
 
@@ -199,7 +304,7 @@ public sealed class StockChart : UserControl
                 .Where(part => !string.IsNullOrWhiteSpace(part)));
         _metadata.Text = data is null ? "" : string.Join("   ", data.Metadata.Select(item =>
             $"{item.Label} {item.Value} ({item.AsOf:yyyy-MM-dd} 기준)"));
-        _metadata.Visibility = !Compact && _metadata.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _metadata.Visibility = !Compact && !SingleLineHeader && _metadata.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         _surface.ToolTip = null;
         HeaderStateChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -235,7 +340,9 @@ public sealed class StockChart : UserControl
             $"종가 {Price(bar.Close)}{unit}   {changeLabel} {change}   거래량 {bar.Volume.ToString("N0", ChartSurface.Korean)}";
         _summary.Text = Compact ? $"{date}   {Price(bar.Close)}{unit}" : summary;
         var guides = string.Join(Environment.NewLine, _surface.VisibleGuides.Select(guide => guide.Label));
-        _summary.ToolTip = Compact ? summary : guides.Length > 0 ? guides : null;
+        _summary.ToolTip = Compact || SingleLineHeader
+            ? (guides.Length > 0 ? $"{summary}{Environment.NewLine}{guides}" : summary)
+            : guides.Length > 0 ? guides : null;
         HeaderStateChanged?.Invoke(this, EventArgs.Empty);
     }
 }

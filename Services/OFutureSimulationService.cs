@@ -190,9 +190,16 @@ namespace DumbTrader.Services
                             0,
                             0,
                             canLong,
-                            canShort);
+                            canShort)
+                        {
+                            Market = "OFuture",
+                            Symbol = contract.Symbol
+                        };
 
                         var supOrder = await _supervisorCatalog!.EvaluateSourceAsync(scriptCode, supInput, cancellationToken).ConfigureAwait(false);
+                        if (supInput.RecordedTraces.Count > 0)
+                            chartTraces.Add(new(contract.Symbol, strategy, bar.Timestamp, supInput.RecordedTraces.ToArray())
+                                { IntervalMinutes = intervalMinutes });
                         if (supOrder is not null)
                         {
                             var action = supOrder.Side == SupervisorOrderSide.Buy ? "BUY" : "SELL";

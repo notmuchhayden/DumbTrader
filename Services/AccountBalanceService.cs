@@ -27,16 +27,42 @@ internal sealed record StockHoldingsResult(
     StockHoldingSummary Summary,
     string Status);
 
+public sealed record OFutureHoldingItem(
+    string Symbol,
+    string Name,
+    string CurrencyCode,
+    string SideCode,
+    string SideLabel,
+    long Quantity,
+    double AveragePrice,
+    double CurrentPrice,
+    double ProfitLoss,
+    double Commission,
+    string MaturityDate);
+
+public sealed record OFutureHoldingSummary(
+    long TotalContracts,
+    double TotalProfitLoss,
+    double TotalCommission,
+    string CurrencySummary);
+
+internal sealed record OFutureHoldingsResult(
+    IReadOnlyList<OFutureHoldingItem> Holdings,
+    OFutureHoldingSummary Summary,
+    string Status);
+
 internal sealed class AccountBalanceService(XingQueryExecutor queries, IXASessionService session,
     AccountQuerySession login, OFutureBalanceService futureBalances)
 {
     private const string StockTr = "CSPAQ12300";
+    private const string OFutureHoldingsTr = "CIDBQ01500";
     private const string DomesticFutureTr = "CFOBQ10500";
     private const string ReturnTr = "FOCCQ33600";
 
     private static string AccountType(AccountInfo account) => account.AccountDetailName.Replace(" ", "", StringComparison.Ordinal);
 
     internal static bool IsStock(AccountInfo account) => AccountType(account) is "종합매매" or "위탁" or "주식" or "국내주식";
+    internal static bool IsOFuture(AccountInfo account) => AccountType(account).StartsWith("해외선물", StringComparison.Ordinal);
 
     internal async Task<AccountBalanceResult> QueryAsync(AccountInfo account, CancellationToken token)
     {
@@ -135,6 +161,88 @@ internal sealed class AccountBalanceService(XingQueryExecutor queries, IXASessio
         catch (XingQueryException error)
         {
             return new([], new(0, 0, 0, 0), FailureStatus(error));
+        }
+    }
+
+    internal async Task<OFutureHoldingsResult> QueryOFutureHoldingsAsync(AccountInfo account, CancellationToken token)
+    {
+        if (!IsOFuture(account))
+            return new([], new(0, 0, 0, ""), "해외선물 계좌를 선택하면 보유 해외선물 현황을 조회할 수 있습니다.");
+
+        try
+        {
+            var holdings = new List<OFutureHoldingItem>();
+            var number = string.Empty;
+            var queryDate = DateTime.UtcNow.AddHours(9).ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+            await queries.ReadAsync(OFutureHoldingsTr, (query, _) =>
+                {
+                    number = XingAccountAccess.RequireMember(session, account.AccountNumber);
+                    XingTrInput.Set(query, OFutureHoldingsTr + "InBlock1",
+                        ("RecCnt", "1"), ("AcntTpCode", "1"), ("AcntNo", number),
+                        ("Pwd", login.RequirePassword()), ("QryDt", queryDate), ("FcmAcntNo", ""));
+                }, query => new XingTrResponse(OFutureHoldingsTr, query), response =>
+                {
+                    var echo = response.GetFieldData(OFutureHoldingsTr + "OutBlock1", "AcntNo", 0);
+                    if (!string.IsNullOrWhiteSpace(echo) && !XingAccountAccess.Matches(echo, number))
+                        throw new XingQueryException("response_error", "해외선물 잔고 응답의 계좌가 요청과 일치하지 않습니다.");
+
+                    const string block = OFutureHoldingsTr + "OutBlock2";
+                    var count = response.GetBlockCount(block);
+                    for (var i = 0; i < count; i++)
+                    {
+                        var qty = ParseLong(response.GetFieldData(block, "BalQty", i));
+                        if (qty <= 0) continue;
+
+                        var symbol = response.GetFieldData(block, "IsuCodeVal", i).Trim();
+                        if (string.IsNullOrWhiteSpace(symbol)) continue;
+                        var name = response.GetFieldData(block, "IsuNm", i).Trim();
+                        if (string.IsNullOrWhiteSpace(name)) name = symbol;
+                        var currency = response.GetFieldData(block, "CrcyCodeVal", i).Trim();
+                        if (string.IsNullOrWhiteSpace(currency)) currency = "USD";
+                        var sideCode = response.GetFieldData(block, "BnsTpCode", i).Trim();
+                        var tpName = response.GetFieldData(block, "TpCodeNm", i).Trim();
+                        var sideLabel = sideCode switch
+                        {
+                            "2" => "매수(롱)",
+                            "1" => "매도(숏)",
+                            _ => string.IsNullOrWhiteSpace(tpName) ? sideCode : tpName
+                        };
+                        var avgPrice = ParseDouble(response.GetFieldData(block, "PchsPrc", i));
+                        var nowPrice = ParseDouble(response.GetFieldData(block, "OvrsDrvtNowPrc", i));
+                        var pnl = ParseDouble(response.GetFieldData(block, "AbrdFutsEvalPnlAmt", i));
+                        var commission = ParseDouble(response.GetFieldData(block, "CsgnCmsn", i));
+                        var maturity = response.GetFieldData(block, "DueDt", i).Trim();
+
+                        holdings.Add(new(symbol, name, currency, sideCode, sideLabel, qty, avgPrice, nowPrice, pnl, commission, maturity));
+                    }
+                    return !string.IsNullOrWhiteSpace(response.ContinueKey);
+                }, token, XingRequestPriority.Interactive, paged: true, lifetime: TimeSpan.FromSeconds(25)).ConfigureAwait(false);
+
+            var totalContracts = holdings.Sum(h => h.Quantity);
+            var totalPnl = holdings.Sum(h => h.ProfitLoss);
+            var totalCommission = holdings.Sum(h => h.Commission);
+            var currencies = holdings.Select(h => h.CurrencyCode).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            var currencySummary = currencies.Length switch
+            {
+                0 => "",
+                1 => currencies[0],
+                _ => string.Join(" · ", holdings.GroupBy(h => h.CurrencyCode, StringComparer.OrdinalIgnoreCase)
+                    .Select(g =>
+                    {
+                        var sum = g.Sum(x => x.ProfitLoss);
+                        var sign = sum > 0 ? "+" : "";
+                        return $"{g.Key} {sign}{sum:N2}";
+                    }))
+            };
+            var summary = new OFutureHoldingSummary(totalContracts, totalPnl, totalCommission, currencySummary);
+            var status = holdings.Count == 0
+                ? $"[{account.AccountNumber}] 보유 중인 해외선물 미결제 계약이 없습니다."
+                : $"[{account.AccountNumber}] 해외선물 미결제 계약 {holdings.Count}건 ({totalContracts:N0}계약) 조회 완료";
+            return new(holdings, summary, status);
+        }
+        catch (XingQueryException error)
+        {
+            return new([], new(0, 0, 0, ""), FailureStatus(error));
         }
     }
 

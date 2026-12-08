@@ -1,4 +1,14 @@
+#define MyAppExePath "..\artifacts\publish\win-x86\DumbTrader.exe"
+
 #ifndef AppVersion
+  #if FileExists(MyAppExePath)
+    #define AppVersion GetStringFileInfo(MyAppExePath, "ProductVersion")
+  #endif
+#endif
+#ifndef AppVersion
+  #define AppVersion "1.0.0"
+#elif AppVersion == ""
+  #undef AppVersion
   #define AppVersion "1.0.0"
 #endif
 
@@ -10,6 +20,7 @@
 AppId={{8E9B7B7E-4D13-4E2A-9F7B-74C49F5D8A11}
 AppName={#MyAppName}
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}
 AppPublisher={#MyAppPublisher}
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}

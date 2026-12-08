@@ -35,28 +35,60 @@
                 </DataTrigger>
             </Style.Triggers>
         </Style>
+        <Style x:Key="TotalOFutureProfitTextStyle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding TotalOFutureProfitSign}" Value="1">
+                    <Setter Property="Foreground" Value="#EF5350"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding TotalOFutureProfitSign}" Value="-1">
+                    <Setter Property="Foreground" Value="#42A5F5"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="SideSignTextStyle" TargetType="TextBlock">
+            <Setter Property="HorizontalAlignment" Value="Center"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding SideSign}" Value="1">
+                    <Setter Property="Foreground" Value="#EF5350"/>
+                    <Setter Property="FontWeight" Value="SemiBold"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding SideSign}" Value="-1">
+                    <Setter Property="Foreground" Value="#42A5F5"/>
+                    <Setter Property="FontWeight" Value="SemiBold"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
         <Style x:Key="RightCellTextStyle" TargetType="TextBlock">
             <Setter Property="HorizontalAlignment" Value="Right"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="CenterCellTextStyle" TargetType="TextBlock">
+            <Setter Property="HorizontalAlignment" Value="Center"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
         </Style>
     </UserControl.Resources>
     <Grid Margin="16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="180"/>
-            <RowDefinition Height="*"/>
+            <RowDefinition Height="148"/>
+            <RowDefinition Height="*" MinHeight="150"/>
+            <RowDefinition Height="8"/>
+            <RowDefinition Height="*" MinHeight="150"/>
         </Grid.RowDefinitions>
 
-        <StackPanel Grid.Row="0" Margin="0,0,0,10">
-            <TextBlock Text="계좌 관리" FontSize="23" FontWeight="SemiBold" Margin="0,0,0,10"/>
+        <StackPanel Grid.Row="0" Margin="0,0,0,8">
+            <TextBlock Text="계좌 관리" FontSize="22" FontWeight="SemiBold" Margin="0,0,0,8"/>
             <WrapPanel>
                 <Button Style="{StaticResource ActionButton}" Content="계좌 목록 조회" Command="{Binding QueryAccountsCommand}" Margin="0,0,8,0"/>
                 <Button Style="{StaticResource ActionButton}" Content="기본 계좌로 선택" Command="{Binding SelectAccountsCommand}" CommandParameter="{Binding SelectedAccount}" Margin="0,0,8,0"/>
-                <Button Style="{StaticResource ActionButton}" Content="보유 주식 새로고침" Command="{Binding RefreshHoldingsCommand}"/>
+                <Button Style="{StaticResource ActionButton}" Content="보유 현황 새로고침" Command="{Binding RefreshHoldingsCommand}"/>
             </WrapPanel>
         </StackPanel>
 
-        <GroupBox Grid.Row="1" Header="계좌 정보" Margin="0,0,0,10">
+        <GroupBox Grid.Row="1" Header="계좌 정보" Margin="0,0,0,8">
             <DataGrid ItemsSource="{Binding Accounts}" SelectedItem="{Binding SelectedAccount, Mode=TwoWay}"
                       IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False" SelectionMode="Single" Margin="6">
                 <DataGrid.Columns>
@@ -68,7 +100,7 @@
             </DataGrid>
         </GroupBox>
 
-        <GroupBox Grid.Row="2" Header="보유 주식 및 손익 현황">
+        <GroupBox Grid.Row="2" Header="{Binding StockHoldingsHeader}">
             <Grid Margin="6">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
@@ -77,7 +109,7 @@
                 </Grid.RowDefinitions>
 
                 <Border Grid.Row="0" Background="{DynamicResource Brush.Card}" BorderBrush="{DynamicResource Brush.Border}"
-                        BorderThickness="1" CornerRadius="6" Padding="12,8" Margin="0,0,0,8">
+                        BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,0,6">
                     <WrapPanel>
                         <StackPanel Margin="0,0,28,0">
                             <TextBlock Text="총 매입금액" FontSize="11" Foreground="{DynamicResource Brush.TextSecondary}"/>
@@ -116,7 +148,59 @@
                     </DataGrid.Columns>
                 </DataGrid>
 
-                <TextBlock Grid.Row="2" Text="{Binding HoldingsStatus}" Margin="2,6,2,0"
+                <TextBlock Grid.Row="2" Text="{Binding HoldingsStatus}" Margin="2,4,2,0"
+                           Foreground="{DynamicResource Brush.TextSecondary}" FontSize="12"/>
+            </Grid>
+        </GroupBox>
+
+        <GridSplitter Grid.Row="3" Height="4" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                      Background="{DynamicResource Brush.Border}" ShowsPreview="True"/>
+
+        <GroupBox Grid.Row="4" Header="{Binding OFutureHoldingsHeader}">
+            <Grid Margin="6">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <Border Grid.Row="0" Background="{DynamicResource Brush.Card}" BorderBrush="{DynamicResource Brush.Border}"
+                        BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,0,6">
+                    <WrapPanel>
+                        <StackPanel Margin="0,0,28,0">
+                            <TextBlock Text="총 보유계약" FontSize="11" Foreground="{DynamicResource Brush.TextSecondary}"/>
+                            <TextBlock Text="{Binding TotalOFutureContractsText}" FontSize="15" FontWeight="SemiBold"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,28,0">
+                            <TextBlock Text="총 평가손익" FontSize="11" Foreground="{DynamicResource Brush.TextSecondary}"/>
+                            <TextBlock Text="{Binding TotalOFutureProfitLossText}" Style="{StaticResource TotalOFutureProfitTextStyle}"/>
+                        </StackPanel>
+                        <StackPanel>
+                            <TextBlock Text="총 위탁수수료" FontSize="11" Foreground="{DynamicResource Brush.TextSecondary}"/>
+                            <TextBlock Text="{Binding TotalOFutureCommissionText}" FontSize="15" FontWeight="SemiBold"/>
+                        </StackPanel>
+                    </WrapPanel>
+                </Border>
+
+                <DataGrid x:Name="OFutureHoldingsGrid" Grid.Row="1" ItemsSource="{Binding OFutureHoldings}"
+                          IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False" SelectionMode="Single"
+                          MouseDoubleClick="OFutureHoldingsGrid_MouseDoubleClick"
+                          AutomationProperties.Name="보유 해외선물 현황">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="계약코드" Binding="{Binding Symbol}" Width="96"/>
+                        <DataGridTextColumn Header="계약명" Binding="{Binding Name}" Width="1.5*"/>
+                        <DataGridTextColumn Header="구분" Binding="{Binding SideLabel}" Width="78" ElementStyle="{StaticResource SideSignTextStyle}"/>
+                        <DataGridTextColumn Header="통화" Binding="{Binding CurrencyCode}" Width="58" ElementStyle="{StaticResource CenterCellTextStyle}"/>
+                        <DataGridTextColumn Header="보유수량" Binding="{Binding Quantity, StringFormat=N0}" Width="78" ElementStyle="{StaticResource RightCellTextStyle}"/>
+                        <DataGridTextColumn Header="매입단가" Binding="{Binding AveragePriceText}" Width="*" ElementStyle="{StaticResource RightCellTextStyle}"/>
+                        <DataGridTextColumn Header="현재가" Binding="{Binding CurrentPriceText}" Width="*" ElementStyle="{StaticResource RightCellTextStyle}"/>
+                        <DataGridTextColumn Header="평가손익" Binding="{Binding ProfitLossText}" Width="1.1*" ElementStyle="{StaticResource ProfitSignTextStyle}"/>
+                        <DataGridTextColumn Header="위탁수수료" Binding="{Binding CommissionText}" Width="92" ElementStyle="{StaticResource RightCellTextStyle}"/>
+                        <DataGridTextColumn Header="만기일" Binding="{Binding MaturityDateText}" Width="96" ElementStyle="{StaticResource CenterCellTextStyle}"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+
+                <TextBlock Grid.Row="2" Text="{Binding OFutureHoldingsStatus}" Margin="2,4,2,0"
                            Foreground="{DynamicResource Brush.TextSecondary}" FontSize="12"/>
             </Grid>
         </GroupBox>

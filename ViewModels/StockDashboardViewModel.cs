@@ -484,9 +484,11 @@ namespace DumbTrader.ViewModels
             var strategyName = aiLevels.Count > 0 ? $"AI:{card.StrategyLabel}" : guide.Strategy;
             if (SelectedStockCard?.shcode == card.shcode && card.IsAiManaged)
                 StrategySignalText = $"[AI 운용] {card.StrategyLabel} · {card.ExecutionStateText}";
+            var aiTraces = _supervisor?.GetChartTraces("Stock", card.shcode) ?? [];
+            var combinedTraces = _traces.ForSymbol(card.shcode).Concat(aiTraces).ToArray();
             DisplayChart = StockChartDataAdapter.Create(instrument, rows, combinedSignals,
                 combinedLevels.Length > 0 ? combinedLevels : null,
-                _traces.ForSymbol(card.shcode), strategyName);
+                combinedTraces, strategyName);
         }
 
         private async Task LoadSelectedChartDataAsync()

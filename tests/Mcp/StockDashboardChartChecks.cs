@@ -151,6 +151,48 @@ internal static class StockDashboardChartChecks
             Check(result is { Success: true, Message: "HOLD" } && result.Traces.Any(point =>
                 point.Kind == StrategyTraceKind.Line && point.Value == 100), $"{name} emits its own evaluated moving average on HOLD.");
         }
+
+        var contract = new OFutureContract
+        {
+            Symbol = "TESTF", Name = "Test Future", TickSize = 0.25, TickValue = 5, OpeningMargin = 1000, CurrencyCode = "USD"
+        };
+        foreach (var name in new[] { "main01.cs", "main02.cs", "main03.cs" })
+        {
+            var file = Path.Combine(AppContext.BaseDirectory, "strategy", "ofuture", name);
+            var ctx = new Dictionary<string, object>();
+            ScriptResult? last = null;
+            for (var i = 0; i < 60; i++)
+            {
+                var dt = new DateTime(2026, 11, 1, 9, 0, 0).AddMinutes(i * 10);
+                var price = 100.0 + Math.Sin(i * 0.2) * 2.0;
+                var fGlobals = new OFutureStrategyGlobals
+                {
+                    Contract = contract,
+                    RealData = new()
+                    {
+                        Symbol = contract.Symbol,
+                        OverseasDate = dt.ToString("yyyyMMdd", CultureInfo.InvariantCulture),
+                        KoreaDate = dt.ToString("yyyyMMdd", CultureInfo.InvariantCulture),
+                        TradeTime = dt.ToString("HHmmss", CultureInfo.InvariantCulture),
+                        KoreaTradeTime = dt.ToString("HHmmss", CultureInfo.InvariantCulture),
+                        Open = price - 0.25, High = price + 0.5, Low = price - 0.5, Price = price,
+                        TradeQuantity = 100, TotalQuantity = 100 * (i + 1)
+                    },
+                    IsSimulation = true,
+                    SeedMoney = 50_000,
+                    SimulationDate = dt.Date,
+                    CompletedBarIntervalMinutes = 10,
+                    PositionSide = "FLAT",
+                    PositionQuantity = 0,
+                    Context = ctx
+                };
+                last = await scripts.RunScriptFromFileAsync(file, fGlobals) as ScriptResult;
+                Check(last is { Success: true } && last.Message is "BUY" or "SELL" or "HOLD",
+                    $"ofuture/{name} returned valid ScriptResult on bar {i}.");
+            }
+            Check(last is { Traces.Count: > 0, FuturePriceLevels: not null },
+                $"ofuture/{name} emits chart traces and price levels after warmup.");
+        }
     }
 
     private static void VerifyTraceProjection()

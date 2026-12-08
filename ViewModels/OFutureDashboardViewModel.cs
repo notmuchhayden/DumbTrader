@@ -73,6 +73,7 @@ namespace DumbTrader.ViewModels
         public string MinuteStatus { get => _minuteStatus; private set => SetProperty(ref _minuteStatus, value); }
         public string RequestStatus { get => _requestStatus; private set { if (SetProperty(ref _requestStatus, value)) OnPropertyChanged(nameof(DashboardStatusText)); } }
         public string ConnectionStatus => _sessionService.IsConnected ? "Xing 연결" : "Xing 연결 끊김";
+        public bool IsReceivingOFutureData => _isReceivingOFutureData;
         public string ReceivingStatus => !_isActive ? "화면 비활성" : !_isReceivingOFutureData ? "수신 정지"
             : _dashboardSubscriptions.Count > 0 ? "OVC 구독 중" : "OVC 구독 대기";
         public string LastTradeReceivedText => _lastLiveTradeReceivedAtUtc?.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture) ?? "없음";
@@ -153,6 +154,7 @@ namespace DumbTrader.ViewModels
         public ICommand SelectOneMinuteRangeCommand { get; }
         public ICommand StartOFutureReceivingCommand { get; }
         public ICommand StopOFutureReceivingCommand { get; }
+        public ICommand ToggleOFutureReceivingCommand { get; }
 
         public void Activate()
         {
@@ -288,6 +290,7 @@ namespace DumbTrader.ViewModels
             SelectOneMinuteRangeCommand = new RelayCommand(SelectOneMinuteRange);
             StartOFutureReceivingCommand = new RelayCommand(StartOFutureReceiving);
             StopOFutureReceivingCommand = new RelayCommand(StopOFutureReceiving);
+            ToggleOFutureReceivingCommand = new RelayCommand(ToggleOFutureReceiving);
 
             RebuildOFutureCards();
             SelectedOFutureCard = OFutureCards.FirstOrDefault();
@@ -398,6 +401,12 @@ namespace DumbTrader.ViewModels
             if (!ReferenceEquals(SelectedOFutureCard, nextSelection))
                 SelectedOFutureCard = nextSelection;
             if (SelectedOFutureCard is null) LoadSelectedOFutureChartData();
+        }
+
+        private void ToggleOFutureReceiving(object? parameter)
+        {
+            if (_isReceivingOFutureData) StopOFutureReceiving(parameter);
+            else StartOFutureReceiving(parameter);
         }
 
         private void StartOFutureReceiving(object? parameter)
@@ -1093,8 +1102,13 @@ namespace DumbTrader.ViewModels
             return manual.Concat(ai).OrderBy(e => e.Timestamp);
         }
 
-        private IEnumerable<StrategyTraceFrame> SelectedChartTraces() =>
-            _chartTraces.ForSymbol(_isActive ? SelectedOFutureCard?.Symbol : null);
+        private IEnumerable<StrategyTraceFrame> SelectedChartTraces()
+        {
+            if (!_isActive || SelectedOFutureCard?.Symbol is not { } symbol) return [];
+            var manual = _chartTraces.ForSymbol(symbol);
+            var ai = _supervisor?.GetChartTraces("OFuture", symbol) ?? [];
+            return manual.Concat(ai);
+        }
 
         private OFuturePriceGuide? SelectedPriceGuide() =>
             SelectedOFutureCard?.Symbol is { } symbol
@@ -1162,6 +1176,7 @@ namespace DumbTrader.ViewModels
             OnPropertyChanged(nameof(TradeSideVolume));
             OnPropertyChanged(nameof(TradeTimes));
             OnPropertyChanged(nameof(ConnectionStatus));
+            OnPropertyChanged(nameof(IsReceivingOFutureData));
             OnPropertyChanged(nameof(ReceivingStatus));
             OnPropertyChanged(nameof(LastTradeReceivedText));
             OnPropertyChanged(nameof(LastTradeStoredText));

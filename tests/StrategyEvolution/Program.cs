@@ -781,6 +781,26 @@ static async Task VerifyStockChartReplayAsync(string root)
         fills.All(e => e.SignalId.HasValue && signals[e.SignalId.Value].Timestamp < e.Timestamp) &&
         result is { BuyCount: 1, SellCount: 1, HasOpenPosition: false } && Math.Abs(result.FinalCapital - 1029.34) < 1e-8,
         "Requested size, next-open fills and both sides' costs match the stock simulation ledger.");
+
+    var sizedMain = Path.Combine(root, "stock-sized-main.cs");
+    File.WriteAllText(sizedMain, """
+        var hasPos = Context.TryGetValue("HasPosition", out var hp) && hp is bool b && b;
+        var cap = Context.TryGetValue("AvailableCapital", out var c) && c is double d ? d : (double)SeedMoney;
+        var posQty = Context.TryGetValue("PositionQuantity", out var q) && q is long l ? l : 0L;
+        if (!hasPos && RealData.price == 100)
+            return new ScriptResult(true, "BUY", (int)Math.Floor(cap * 0.5 / RealData.price));
+        if (hasPos && RealData.price == 130)
+            return new ScriptResult(true, "SELL", (int)posQty);
+        return new ScriptResult(true, "HOLD", 0);
+        """);
+    var sizedAssignment = new StrategyStockInfo { Stock = new StockInfo { shcode = symbol },
+        Strategy = new StrategyInfo { MainStrategyPath = sizedMain } };
+    var sizedResult = await new SimulationService(factory, new StrategyService(factory, log, null!), log)
+        .RunAsync(sizedAssignment, 1000, firstDay) ?? throw new Exception("Missing sized stock simulation snapshot.");
+    var sizedFills = sizedResult.ChartEvents.Where(e => e.Kind != OFutureChartEventKind.Signal).ToArray();
+    Check(sizedFills is [{ Kind: OFutureChartEventKind.Entry, Price: 108, Quantity: 5 },
+                         { Kind: OFutureChartEventKind.Exit, Price: 138, Quantity: 5 }],
+        "Stock simulation honors script-computed quantity within available capital.");
 }
 
 static async Task VerifyFutureChartReplayAsync()

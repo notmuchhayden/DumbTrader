@@ -6,8 +6,31 @@ public sealed record SupervisorScriptInput(SupervisorBar[] Bars, decimal LastPri
     long LongQuantity, long ShortQuantity, long SellableQuantity, long PendingBuy, long PendingSell,
     decimal AveragePrice, bool CanEnterLong, bool CanEnterShort)
 {
+    public string Market { get; init; } = string.Empty;
+    public string Symbol { get; init; } = string.Empty;
+    public decimal BestBid { get; init; }
+    public decimal BestAsk { get; init; }
+
+    public decimal? SpreadPercent => BestBid > 0 && BestAsk >= BestBid
+        ? (BestAsk - BestBid) / BestBid * 100m
+        : null;
+    public bool IsStock => string.Equals(Market, "Stock", StringComparison.OrdinalIgnoreCase);
+    public bool IsOFuture => string.Equals(Market, "OFuture", StringComparison.OrdinalIgnoreCase);
+
     public decimal BuyLimit => TickSize > 0 ? decimal.Floor(LastPrice / TickSize) * TickSize : 0;
     public decimal SellLimit => TickSize > 0 ? decimal.Ceiling(LastPrice / TickSize) * TickSize : 0;
+
+    public List<StrategyTraceValue> RecordedTraces { get; } = new();
+
+    public void Trace(string series, StrategyTraceKind kind, decimal? value, string? detail = null) =>
+        Trace(series, kind, value.HasValue ? (double)value.Value : (double?)null, detail);
+
+    public void Trace(string series, StrategyTraceKind kind, double? value, string? detail = null)
+    {
+        if (string.IsNullOrWhiteSpace(series)) return;
+        if (value is double d && !double.IsFinite(d)) return;
+        RecordedTraces.Add(new StrategyTraceValue(series, kind, value, detail));
+    }
 
     public SupervisorScriptOrder EnterLong(decimal? stopLossPrice = null, decimal? trailingStopPercent = null,
         decimal allocationHint = 1.0m, string? tag = null) =>

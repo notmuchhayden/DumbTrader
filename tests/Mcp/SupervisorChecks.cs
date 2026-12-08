@@ -22,7 +22,15 @@ internal static class SupervisorChecks
                 string.IsNullOrWhiteSpace(strategy.BestFor) || string.IsNullOrWhiteSpace(strategy.AvoidWhen))
                 throw new InvalidOperationException($"카탈로그 전략 {strategy.Id}에 Playbook 메타데이터가 누락되었습니다.");
             var assignment = await catalog.AssignAsync("compile", "compile", strategy, now, CancellationToken.None);
-            await catalog.EvaluateAsync(assignment, new(rising, 125, 1, 0, 0, 0, 0, 0, 0, true, false), CancellationToken.None);
+            Check(assignment.Source.TrimStart().StartsWith("/*", StringComparison.Ordinal),
+                $"카탈로그 전략 {strategy.Id}에 파일 첫머리 상세 주석이 누락되었습니다.");
+            var evalInput = new SupervisorScriptInput(rising, 125, 1, 0, 0, 0, 0, 0, 0, true, false)
+            {
+                Market = strategy.Markets[0],
+                Symbol = "TEST"
+            };
+            await catalog.EvaluateAsync(assignment, evalInput, CancellationToken.None);
+            Check(evalInput.RecordedTraces.Count > 0, $"카탈로그 전략 {strategy.Id}가 차트 트레이스를 기록하지 않았습니다.");
         }
         await VerifyNewCatalogStrategiesAsync(catalog, now);
         store.Assign(await catalog.AssignAsync(Broker.Future.Key, Broker.Contract.Id, catalog.Strategies["trend-short"], now,
@@ -42,6 +50,7 @@ internal static class SupervisorChecks
         Check(broker.Submissions.Any(row => row == (Broker.Equity.Id, SupervisorOrderSide.Buy, 1L)), "stock script sends a buy");
         Check(broker.Submissions.Any(row => row == (Broker.Contract.Id, SupervisorOrderSide.Buy, 2L)), "futures defensive script closes the short holding");
         Check(supervisor.GetStatus(Broker.Contract.Id).Any(row => row.Strategy == "defensive"), "details contain the applied strategy");
+        Check(supervisor.GetChartTraces("Stock", Broker.Equity.Symbol).Count > 0, "supervisor records chart traces for evaluated AI strategies");
         var reopened = new SupervisorStore(storePath);
         var saved = reopened.LastOrder(Broker.Stock.Key, Broker.Equity.Id) ?? throw new InvalidOperationException("Order was not persisted.");
         Check(saved.StrategyId == "trend-long" && saved.SourceHash?.Length == 64, "order records identify the executed script");
@@ -135,6 +144,19 @@ internal static class SupervisorChecks
             await catalog.AssignAsync("t", "t", catalog.Strategies["profit-lock"], now, CancellationToken.None),
             new(lockBars, 107.2m, 0.1m, 5, 0, 5, 0, 0, 100m, false, false), CancellationToken.None);
         Check(lockOrder is { Side: SupervisorOrderSide.Sell, Quantity: 5, Tag: "profit-lock-long" }, "profit-lock protects profit on pullback from peak");
+
+        // 7. 스프레드 과다 가드 검증 (1% 스프레드 시 신규 진입 차단)
+        var wideSpreadInput = new SupervisorScriptInput(squeezeBars, 102.2m, 0.1m, 0, 0, 0, 0, 0, 0, true, false)
+        {
+            Market = "Stock",
+            Symbol = "TEST",
+            BestBid = 100m,
+            BestAsk = 101m
+        };
+        var blockedBySpread = await catalog.EvaluateAsync(
+            await catalog.AssignAsync("t", "t", catalog.Strategies["squeeze-breakout"], now, CancellationToken.None),
+            wideSpreadInput, CancellationToken.None);
+        Check(blockedBySpread is null && wideSpreadInput.RecordedTraces.Count > 0, "wide spread blocks new entry while still emitting traces");
     }
 
     private static async Task VerifyManualControlAsync(string folder, SupervisorCatalog catalog)

@@ -233,7 +233,8 @@
                       <TabItem Header="시뮬레이션 차트">
                           <Grid>
                               <charts:StockChart x:Name="SimulationChart" Data="{Binding SimulationViewModel.SimulationChart}"
-                                                 ShowIndicators="False" InitialVisibleBars="120">
+                                                 ShowIndicators="False" InitialVisibleBars="120"
+                                                 SingleLineHeader="True" ShowMarkerLegend="True">
                                   <charts:StockChart.Style>
                                       <Style TargetType="charts:StockChart" BasedOn="{StaticResource ThemedStockChart}">
                                           <Style.Triggers>

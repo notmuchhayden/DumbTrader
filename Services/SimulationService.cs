@@ -89,7 +89,8 @@ namespace DumbTrader.Services
             var instrument = MarketSnapshotBuilder.Stock(watchlist.Stock);
             var costs = options.StockCosts;
             var terms = _archive?.Terms(instrument) ?? [];
-            var ledger = new StrategyLedger(instrument, costs, seedMoney, options.MaxQuantity);
+            const int stockMaxQuantity = int.MaxValue;
+            var ledger = new StrategyLedger(instrument, costs, seedMoney, stockMaxQuantity);
 
             var mainPath = watchlist.Strategy?.MainStrategyPath ?? "";
             SupervisorStrategy? supervisorStrategy = null;
@@ -162,14 +163,20 @@ namespace DumbTrader.Services
                         0,
                         0,
                         canEnterLong,
-                        false);
+                        false)
+                    {
+                        Market = "Stock",
+                        Symbol = instrument.Symbol
+                    };
 
                     var supOrder = await _supervisorCatalog!.EvaluateSourceAsync(supervisorSource, input, cancellationToken).ConfigureAwait(false);
+                    if (input.RecordedTraces.Count > 0)
+                        traces.Add(new(instrument.Symbol, mainPath, day, input.RecordedTraces.ToArray()) { IntervalMinutes = 0 });
                     if (supOrder is null) continue;
 
                     var action = supOrder.Side == SupervisorOrderSide.Buy ? "BUY" : "SELL";
                     var qty = supOrder.Side == SupervisorOrderSide.Buy && ledger.Position == 0
-                        ? PositionSizer.SizeSimulationEntry(instrument, seedMoney + ledger.Metrics.NetProfit, bar.Close, options.MaxQuantity, supOrder, riskSettings)
+                        ? PositionSizer.SizeSimulationEntry(instrument, seedMoney + ledger.Metrics.NetProfit, bar.Close, stockMaxQuantity, supOrder, riskSettings)
                         : Math.Max(1L, supOrder.Quantity);
                     var signal = BarExecution.Signal(bar, instrument, action, (int)Math.Min(int.MaxValue, qty));
                     events.Add(new(signal.SignalId, day, bar.Close, signal.Requested, action, OFutureChartEventKind.Signal,
@@ -181,6 +188,7 @@ namespace DumbTrader.Services
 
                 context["HasPosition"] = ledger.Position != 0;
                 context["PositionQuantity"] = ledger.Position;
+                context["AvailableCapital"] = Math.Max(0.0, seedMoney + ledger.Realized);
                 var execution = _strategyService.RunSimulationStep(watchlist, CreateSimulationData(item), seedMoney, context, scripts);
                 traces.AddRange(execution.ChartTraces(watchlist, day).Select(frame => frame with { IntervalMinutes = 0 }));
                 if (execution.MainResult is not { Success: true, Message: "BUY" or "SELL" } main) continue;
@@ -195,7 +203,7 @@ namespace DumbTrader.Services
             var m = ledger.Metrics;
             var report = new ExecutionReport(runId, DateTimeOffset.UtcNow, "국내주식 상세", System.IO.Path.GetFileName(mainPath),
                 BarExecution.Hash(scripts.Select(x => new { File = System.IO.Path.GetFileName(x.Key), Source = x.Value })),
-                BarExecution.Hash(bars), BarExecution.Version, instrument, costs, options.MaxQuantity, seedMoney,
+                BarExecution.Hash(bars), BarExecution.Version, instrument, costs, stockMaxQuantity, seedMoney,
                 seedMoney + m.NetProfit, "UTC · 서울 거래 세션", bars.ToArray(), orders.ToArray()) { FeeTerms = terms };
             _archive?.Save(report);
             return new SimulationRunResult(instrument.Symbol, watchlist.Stock.hname, seedMoney, report.Final,

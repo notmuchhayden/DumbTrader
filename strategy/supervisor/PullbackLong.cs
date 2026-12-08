@@ -1,14 +1,64 @@
+/* ============================================================================
+ * 전략 ID  : pullback-long (추세 눌림목 반등)
+ * 대상     : 국내주식 / 해외선물 · 5분봉 · 매수 진입 & 롱 보유 관리
+ * 개요     : 상승 추세(MA5 >= MA20)에서 직전 봉 저가가 5~20이평 부근까지 단기
+ *            눌림을 준 뒤 현재 봉이 직전 봉 고가를 돌파하며 재상승할 때 진입한다.
+ * ----------------------------------------------------------------------------
+ * [진입 조건 (EnterLong)]
+ *  - CanEnterLong == true, 미보유, 미체결 없음, 스프레드 <= 0.5%, 장중 국내주식 15:10 이전
+ *  - MA(5) >= MA(20) & 직전 봉 저가가 MA(20)*0.99 ~ MA(5)*1.003 구간에서 눌림 지지
+ *  - 현재 봉 종가 > 직전 봉 고가 & 종가 > MA(20) & 양봉 이상(Close >= Open)
+ *
+ * [청산 / 호스트 보호 조건]
+ *  - 스크립트 청산: 종가 < MA(20) * 0.992 또는 종가 < 직전 5봉 최저가
+ *  - 호스트 보호  : stopLossPrice = Min(5봉 저가, MA20*0.99), trailing = 2.0%, allocationHint = 0.95
+ *
+ * [차트 시각화 (Trace)]
+ *  - Line      : 이동평균(5), 이동평균(20)
+ *  - Step      : 5봉 지지선, 직전봉 고가(돌파 기준)
+ *  - Band      : 상승 눌림 가능 구간
+ *  - Condition : 눌림목 반등 진입 / 지지 이탈 청산
+ * ============================================================================ */
+
 if (Bars.Length < 20 || PendingBuy > 0 || PendingSell > 0)
     return null;
+
 var latest = Bars[^1];
 var prev = Bars[^2];
 var close = latest.Close;
+if (close <= 0)
+    return null;
+
 var fast = Bars.TakeLast(5).Average(bar => bar.Close);
 var slow = Bars.TakeLast(20).Average(bar => bar.Close);
-var swingLow = Bars.TakeLast(5).Min(bar => bar.Low);
+var swingLow = Bars.Skip(Bars.Length - 6).Take(5).Min(bar => bar.Low);
+var trendOk = fast >= slow;
+
+Trace("이동평균(5)", StrategyTraceKind.Line, fast);
+Trace("이동평균(20)", StrategyTraceKind.Line, slow);
+Trace("5봉 지지선", StrategyTraceKind.Step, swingLow);
+Trace("상승 추세 구간", StrategyTraceKind.Band, trendOk ? 1m : 0m, $"직전고가 {prev.High:G8}");
+
 if (LongQuantity > 0 && SellableQuantity > 0 && (close < slow * 0.992m || close < swingLow))
+{
+    Trace("눌림 지지 이탈 청산", StrategyTraceKind.Condition, close, $"지지 {swingLow:G8} · MA20 {slow:G8}");
     return ExitLong(tag: "pullback-exit");
+}
+
+var isIntraday = (latest.ClosedAt - prev.ClosedAt) <= TimeSpan.FromHours(1);
+var kst = latest.ClosedAt.ToOffset(TimeSpan.FromHours(9)).TimeOfDay;
+var closingWindow = IsStock && isIntraday && kst >= new TimeSpan(15, 10, 0) && kst <= new TimeSpan(15, 35, 0);
+var entryGuardOk = (SpreadPercent is null or <= 0.5m) && !closingWindow;
+
 if (CanEnterLong && LongQuantity == 0 && ShortQuantity == 0 &&
-    fast >= slow && prev.Low <= fast * 1.003m && prev.Low >= slow * 0.99m && close > prev.High && close > slow)
-    return EnterLong(stopLossPrice: Math.Min(swingLow, slow * 0.99m), trailingStopPercent: 2.0m, allocationHint: 0.95m, tag: "pullback-entry");
+    entryGuardOk && trendOk &&
+    prev.Low <= fast * 1.003m && prev.Low >= slow * 0.99m &&
+    close > prev.High && close > slow && latest.Close >= latest.Open)
+{
+    var stop = Math.Min(swingLow, slow * 0.99m);
+    var safeStop = stop < close ? stop : close * 0.985m;
+    Trace("눌림목 반등 진입", StrategyTraceKind.Condition, close, $"직전고가 {prev.High:G8} 돌파 · 손절 {safeStop:G8}");
+    return EnterLong(stopLossPrice: safeStop, trailingStopPercent: 2.0m, allocationHint: 0.95m, tag: "pullback-entry");
+}
+
 return null;

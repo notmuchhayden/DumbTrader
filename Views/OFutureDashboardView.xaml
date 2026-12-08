@@ -5,133 +5,177 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:charts="clr-namespace:DumbTrader.Charts;assembly=DumbTrader.Charts"
              mc:Ignorable="d" Background="{DynamicResource Brush.Background}">
-    <Grid Margin="12" MinWidth="760" MinHeight="500">
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="0.20*" MinWidth="180" />
-            <ColumnDefinition Width="8" />
-            <ColumnDefinition Width="0.80*" MinWidth="560" />
-        </Grid.ColumnDefinitions>
-        <Border Grid.Column="0" Style="{StaticResource PanelSurface}" Padding="8">
-            <Grid>
-                <Grid.RowDefinitions><RowDefinition Height="40" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-                <TextBlock Text="관심계약" Style="{StaticResource TitleLarge}" Margin="4,0" VerticalAlignment="Center" />
-                <DataGrid Grid.Row="1" ItemsSource="{Binding OFutureWatchlist}" SelectedItem="{Binding SelectedOFutureContract, Mode=TwoWay}"
-                          AutoGenerateColumns="False" IsReadOnly="True" CanUserResizeColumns="True" HeadersVisibility="Column"
-                          Foreground="{DynamicResource Brush.TextPrimary}" Background="{DynamicResource Brush.CardAlt}"
-                          BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" SelectionMode="Single">
-                    <DataGrid.Columns>
-                        <DataGridTextColumn Header="계약명" Binding="{Binding Name}" Width="*" />
-                        <DataGridTextColumn Header="계약코드" Binding="{Binding Symbol}" Width="*" />
-                    </DataGrid.Columns>
-                </DataGrid>
-            </Grid>
-        </Border>
-        <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Center" VerticalAlignment="Stretch" Background="{DynamicResource Brush.Border}" ShowsPreview="True" />
-        <Grid Grid.Column="2">
-            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" MinHeight="240" /><RowDefinition Height="8" /><RowDefinition Height="116" MinHeight="92" /></Grid.RowDefinitions>
-            <Border Grid.Row="0" Style="{StaticResource PanelSurface}" Margin="0,0,0,8" Padding="10">
-            <DockPanel>
-                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
-                    <Button Content="수신 시작" Style="{StaticResource PrimaryButton}" Command="{Binding StartOFutureReceivingCommand}" Margin="6,0" Padding="12,4" />
-                    <Button Content="수신 정지" Command="{Binding StopOFutureReceivingCommand}" Margin="6,0" Padding="12,4" />
-                </StackPanel>
-                <StackPanel Orientation="Vertical" VerticalAlignment="Center">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="해외선물 모니터" Style="{StaticResource TitleLarge}" />
-                        <TextBlock Text="{Binding SelectedContractName}" Margin="12,0,6,0" VerticalAlignment="Center" FontWeight="SemiBold" />
-                        <TextBlock Text="{Binding SelectedContractSymbol}" VerticalAlignment="Center" Foreground="{DynamicResource Brush.TextSecondary}" />
-                    </StackPanel>
-                    <TextBlock Text="{Binding DashboardStatusText}" Foreground="{DynamicResource Brush.TextSecondary}" FontSize="11" />
-                    <TextBlock Text="{Binding StrategySignalText}" Foreground="{DynamicResource Brush.TextSecondary}" FontSize="11" Margin="0,2,0,0" />
-                    <TextBlock Text="{Binding ChartStatus}" Foreground="{DynamicResource Brush.TextSecondary}" FontSize="11" />
-                    <TextBlock Text="△ 매수 신호   ▽ 매도 신호   ● 진입 체결   ◆ 청산 체결" FontSize="11" />
-                </StackPanel>
-            </DockPanel>
-            </Border>
-            <DockPanel Grid.Row="1" Margin="0,0,0,6">
-                <TextBlock Text="분봉 기간" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{DynamicResource Brush.TextSecondary}" />
-                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
-                    <StackPanel.Resources>
-                        <Style x:Key="MinuteRangeButtonStyle" TargetType="Button" BasedOn="{StaticResource ActionButton}">
-                            <Setter Property="Margin" Value="2,0" />
-                            <Setter Property="Padding" Value="10,3" />
-                            <Setter Property="MinWidth" Value="48" />
-                            <Style.Triggers>
-                                <MultiDataTrigger>
-                                    <MultiDataTrigger.Conditions>
-                                        <Condition Binding="{Binding OneMinuteRange}" Value="Latest" />
-                                        <Condition Binding="{Binding CommandParameter, RelativeSource={RelativeSource Self}}" Value="Latest" />
-                                    </MultiDataTrigger.Conditions>
-                                    <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-                                    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
-                                </MultiDataTrigger>
-                                <MultiDataTrigger>
-                                    <MultiDataTrigger.Conditions>
-                                        <Condition Binding="{Binding OneMinuteRange}" Value="Week" />
-                                        <Condition Binding="{Binding CommandParameter, RelativeSource={RelativeSource Self}}" Value="Week" />
-                                    </MultiDataTrigger.Conditions>
-                                    <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-                                    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
-                                </MultiDataTrigger>
-                                <MultiDataTrigger>
-                                    <MultiDataTrigger.Conditions>
-                                        <Condition Binding="{Binding OneMinuteRange}" Value="Month" />
-                                        <Condition Binding="{Binding CommandParameter, RelativeSource={RelativeSource Self}}" Value="Month" />
-                                    </MultiDataTrigger.Conditions>
-                                    <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-                                    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
-                                </MultiDataTrigger>
-                                <MultiDataTrigger>
-                                    <MultiDataTrigger.Conditions>
-                                        <Condition Binding="{Binding OneMinuteRange}" Value="All" />
-                                        <Condition Binding="{Binding CommandParameter, RelativeSource={RelativeSource Self}}" Value="All" />
-                                    </MultiDataTrigger.Conditions>
-                                    <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
-                                    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
-                                </MultiDataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </StackPanel.Resources>
-                    <Button Content="최근 거래일" Command="{Binding SelectOneMinuteRangeCommand}" CommandParameter="Latest" Style="{StaticResource MinuteRangeButtonStyle}" />
-                    <Button Content="1주" Command="{Binding SelectOneMinuteRangeCommand}" CommandParameter="Week" Style="{StaticResource MinuteRangeButtonStyle}" />
-                    <Button Content="1개월" Command="{Binding SelectOneMinuteRangeCommand}" CommandParameter="Month" Style="{StaticResource MinuteRangeButtonStyle}" />
-                    <Button Content="전체" Command="{Binding SelectOneMinuteRangeCommand}" CommandParameter="All" Style="{StaticResource MinuteRangeButtonStyle}" />
-                </StackPanel>
-                <TextBlock Text="{Binding MinuteStatus}" ToolTip="{Binding MinuteStatus}" TextTrimming="CharacterEllipsis"
-                           VerticalAlignment="Center" Margin="12,0,0,0"
-                           Foreground="{DynamicResource Brush.TextSecondary}" FontSize="11" />
-            </DockPanel>
-            <Grid Grid.Row="2">
-                <Grid.ColumnDefinitions><ColumnDefinition Width="1*" MinWidth="220" /><ColumnDefinition Width="2*" MinWidth="300" /></Grid.ColumnDefinitions>
-                <Grid.RowDefinitions><RowDefinition Height="*" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-                <GroupBox Grid.Column="0" Grid.Row="0" Header="일봉" Margin="0,0,4,4" Background="{DynamicResource Brush.CardAlt}">
-                    <charts:StockChart x:Name="DailyChart" Data="{Binding DailyChart}" Compact="True"
-                                       ShowIndicators="False" IncludePriceGuidesInRange="True" InitialVisibleBars="61" />
-                </GroupBox>
-                <GroupBox Grid.Column="0" Grid.Row="1" Header="10분봉" Margin="0,4,4,0" Background="{DynamicResource Brush.CardAlt}">
-                    <charts:StockChart x:Name="TenMinuteChart" Data="{Binding TenMinuteChart}" Compact="True"
-                                       ShowIndicators="False" InitialVisibleBars="500" />
-                </GroupBox>
-                <GroupBox Grid.Column="1" Grid.Row="0" Grid.RowSpan="2" Header="1분봉" Margin="4,0,0,0" Background="{DynamicResource Brush.CardAlt}">
-                    <charts:StockChart x:Name="OneMinuteChart" Data="{Binding OneMinuteChart}" Compact="True"
-                                       ShowIndicators="False" InitialVisibleBars="1500" />
-                </GroupBox>
-            </Grid>
-            <GridSplitter Grid.Row="3" Height="4" HorizontalAlignment="Stretch" VerticalAlignment="Center" Background="{DynamicResource Brush.Border}" ShowsPreview="True" />
-            <GroupBox Grid.Row="4" Header="OVC 실시간 체결" Background="{DynamicResource Brush.CardAlt}">
+    <Grid Margin="10,6,10,10" MinWidth="760" MinHeight="500">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- 상단 중앙: 주식 모니터와 동일한 납작한 수신 시작/정지 토글 버튼 -->
+        <Grid Grid.Row="0" Margin="0,0,0,4">
+            <Button HorizontalAlignment="Center"
+                    Command="{Binding ToggleOFutureReceivingCommand}"
+                    Height="24" MinWidth="110" Padding="14,1" FontSize="12" FontWeight="SemiBold"
+                    AutomationProperties.Name="해외선물 실시간 시세 수신 토글">
+                <Button.Style>
+                    <Style TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
+                        <Setter Property="Content" Value="▶ 수신 시작" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsReceivingOFutureData}" Value="True">
+                                <Setter Property="Content" Value="■ 수신 정지" />
+                                <Setter Property="Background" Value="#146C43" />
+                                <Setter Property="BorderBrush" Value="#146C43" />
+                                <Setter Property="Foreground" Value="White" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Button.Style>
+            </Button>
+        </Grid>
+
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="0.20*" MinWidth="180" />
+                <ColumnDefinition Width="8" />
+                <ColumnDefinition Width="0.80*" MinWidth="560" />
+            </Grid.ColumnDefinitions>
+            <Border Grid.Column="0" Style="{StaticResource PanelSurface}" Padding="8">
                 <Grid>
-                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-                    <TextBlock Text="{Binding DashboardStatusText}" Margin="8,4" Foreground="{DynamicResource Brush.TextSecondary}" FontSize="11" />
-                    <UniformGrid Grid.Row="1" Columns="3" Rows="2" Margin="8">
-                        <StackPanel Orientation="Horizontal" Margin="4"><TextBlock Text="체결가  " FontWeight="Bold"/><TextBlock Text="{Binding TradePrice}"/></StackPanel>
-                        <StackPanel Orientation="Horizontal" Margin="4"><TextBlock Text="전일 대비  " FontWeight="Bold"/><TextBlock Text="{Binding TradeChange}"/></StackPanel>
-                        <StackPanel Orientation="Horizontal" Margin="4"><TextBlock Text="시가/고가/저가  " FontWeight="Bold"/><TextBlock Text="{Binding TradeOhl}"/></StackPanel>
-                        <StackPanel Orientation="Horizontal" Margin="4"><TextBlock Text="건별/누적량  " FontWeight="Bold"/><TextBlock Text="{Binding TradeVolume}"/></StackPanel>
-                        <StackPanel Orientation="Horizontal" Margin="4"><TextBlock Text="매수/매도량  " FontWeight="Bold"/><TextBlock Text="{Binding TradeSideVolume}"/></StackPanel>
-                        <TextBlock Text="{Binding TradeTimes}" Margin="4" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                    </UniformGrid>
+                    <Grid.RowDefinitions><RowDefinition Height="32" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                    <TextBlock Text="관심계약" Style="{StaticResource TitleLarge}" FontSize="15" Margin="4,0" VerticalAlignment="Center" />
+                    <DataGrid Grid.Row="1" ItemsSource="{Binding OFutureWatchlist}" SelectedItem="{Binding SelectedOFutureContract, Mode=TwoWay}"
+                              AutoGenerateColumns="False" IsReadOnly="True" CanUserResizeColumns="True" HeadersVisibility="Column"
+                              Foreground="{DynamicResource Brush.TextPrimary}" Background="{DynamicResource Brush.CardAlt}"
+                              BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" SelectionMode="Single">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="계약명" Binding="{Binding Name}" Width="*" />
+                            <DataGridTextColumn Header="계약코드" Binding="{Binding Symbol}" Width="*" />
+                        </DataGrid.Columns>
+                    </DataGrid>
                 </Grid>
-            </GroupBox>
+            </Border>
+            <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Center" VerticalAlignment="Stretch" Background="{DynamicResource Brush.Border}" ShowsPreview="True" />
+            <Grid Grid.Column="2">
+                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" MinHeight="260" /><RowDefinition Height="6" /><RowDefinition Height="92" MinHeight="78" /></Grid.RowDefinitions>
+                <Border Grid.Row="0" Style="{StaticResource PanelSurface}" Margin="0,0,0,5" Padding="8,5">
+                    <StackPanel Orientation="Vertical">
+                        <!-- 1줄: 제목 · 종목명 · 코드 · 기호 범례 · 우측 차트 요약 -->
+                        <DockPanel LastChildFill="True">
+                            <TextBlock DockPanel.Dock="Right" Text="{Binding ChartStatus}" ToolTip="{Binding ChartStatus}"
+                                       Foreground="{DynamicResource Brush.TextSecondary}" FontSize="11"
+                                       VerticalAlignment="Center" Margin="10,0,0,0" TextTrimming="CharacterEllipsis" />
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="해외선물 모니터" FontSize="13" FontWeight="Bold" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource Brush.TextPrimary}" />
+                                <TextBlock Text="{Binding SelectedContractName}" Margin="10,0,5,0" VerticalAlignment="Center"
+                                           FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource Brush.TextPrimary}" />
+                                <TextBlock Text="{Binding SelectedContractSymbol}" VerticalAlignment="Center"
+                                           FontSize="11.5" Foreground="{DynamicResource Brush.TextSecondary}" />
+                                <TextBlock Text="△ 매수 신호  ▽ 매도 신호  ● 진입 체결  ◆ 청산 체결"
+                                           Margin="12,0,0,0" VerticalAlignment="Center" FontSize="11"
+                                           Foreground="{DynamicResource Brush.TextSecondary}" />
+                            </StackPanel>
+                        </DockPanel>
+                        <!-- 2줄: 연결·수신 상태 + 전략 상태를 한 줄에 압축 (호버 시 전체 툴팁) -->
+                        <TextBlock Margin="0,2,0,0" FontSize="11" Foreground="{DynamicResource Brush.TextSecondary}"
+                                   TextTrimming="CharacterEllipsis">
+                            <TextBlock.Text>
+                                <MultiBinding StringFormat="{}{0}  |  {1}">
+                                    <Binding Path="DashboardStatusText" />
+                                    <Binding Path="StrategySignalText" />
+                                </MultiBinding>
+                            </TextBlock.Text>
+                            <TextBlock.ToolTip>
+                                <MultiBinding StringFormat="{}{0}&#x0a;{1}">
+                                    <Binding Path="DashboardStatusText" />
+                                    <Binding Path="StrategySignalText" />
+                                </MultiBinding>
+                            </TextBlock.ToolTip>
+                        </TextBlock>
+                    </StackPanel>
+                </Border>
+                <DockPanel Grid.Row="1" Margin="0,0,0,4">
+                    <TextBlock Text="분봉 기간" VerticalAlignment="Center" Margin="0,0,8,0" FontSize="11.5" Foreground="{DynamicResource Brush.TextSecondary}" />
+                    <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
+                        <StackPanel.Resources>
+                            <Style x:Key="MinuteRangeButtonStyle" TargetType="Button" BasedOn="{StaticResource ActionButton}">
+                                <Setter Property="Margin" Value="2,0" />
+                                <Setter Property="Padding" Value="9,2" />
+                                <Setter Property="FontSize" Value="11.5" />
+                                <Setter Property="MinWidth" Value="44" />
+                                <Style.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding OneMinuteRange}" Value="Latest" />
+                                            <Condition Binding="{Binding CommandParameter, RelativeSource={RelativeSource Self}}" Value="Latest" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                                    </MultiDataTrigger>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding OneMinuteRange}" Value="Week" />
+                                            <Condition Binding="{Binding CommandParameter, RelativeSource={RelativeSource Self}}" Value="Week" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                                    </MultiDataTrigger>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding OneMinuteRange}" Value="Month" />
+                                            <Condition Binding="{Binding CommandParameter, RelativeSource={RelativeSource Self}}" Value="Month" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                                    </MultiDataTrigger>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding OneMinuteRange}" Value="All" />
+                                            <Condition Binding="{Binding CommandParameter, RelativeSource={RelativeSource Self}}" Value="All" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}" />
+                                        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}" />
+                                    </MultiDataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </StackPanel.Resources>
+                        <Button Content="최근 거래일" Command="{Binding SelectOneMinuteRangeCommand}" CommandParameter="Latest" Style="{StaticResource MinuteRangeButtonStyle}" />
+                        <Button Content="1주" Command="{Binding SelectOneMinuteRangeCommand}" CommandParameter="Week" Style="{StaticResource MinuteRangeButtonStyle}" />
+                        <Button Content="1개월" Command="{Binding SelectOneMinuteRangeCommand}" CommandParameter="Month" Style="{StaticResource MinuteRangeButtonStyle}" />
+                        <Button Content="전체" Command="{Binding SelectOneMinuteRangeCommand}" CommandParameter="All" Style="{StaticResource MinuteRangeButtonStyle}" />
+                    </StackPanel>
+                    <TextBlock Text="{Binding MinuteStatus}" ToolTip="{Binding MinuteStatus}" TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center" Margin="12,0,0,0"
+                               Foreground="{DynamicResource Brush.TextSecondary}" FontSize="11" />
+                </DockPanel>
+                <Grid Grid.Row="2">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="1*" MinWidth="220" /><ColumnDefinition Width="2*" MinWidth="300" /></Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="*" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                    <GroupBox Grid.Column="0" Grid.Row="0" Header="일봉" Margin="0,0,4,4" Background="{DynamicResource Brush.CardAlt}">
+                        <charts:StockChart x:Name="DailyChart" Data="{Binding DailyChart}" Compact="True"
+                                           ShowIndicators="False" IncludePriceGuidesInRange="True" InitialVisibleBars="61" />
+                    </GroupBox>
+                    <GroupBox Grid.Column="0" Grid.Row="1" Header="10분봉" Margin="0,4,4,0" Background="{DynamicResource Brush.CardAlt}">
+                        <charts:StockChart x:Name="TenMinuteChart" Data="{Binding TenMinuteChart}" Compact="True"
+                                           ShowIndicators="False" InitialVisibleBars="500" />
+                    </GroupBox>
+                    <GroupBox Grid.Column="1" Grid.Row="0" Grid.RowSpan="2" Header="1분봉" Margin="4,0,0,0" Background="{DynamicResource Brush.CardAlt}">
+                        <charts:StockChart x:Name="OneMinuteChart" Data="{Binding OneMinuteChart}" Compact="True"
+                                           ShowIndicators="False" InitialVisibleBars="1500" />
+                    </GroupBox>
+                </Grid>
+                <GridSplitter Grid.Row="3" Height="4" HorizontalAlignment="Stretch" VerticalAlignment="Center" Background="{DynamicResource Brush.Border}" ShowsPreview="True" />
+                <GroupBox Grid.Row="4" Header="OVC 실시간 체결" Background="{DynamicResource Brush.CardAlt}">
+                    <UniformGrid Columns="3" Rows="2" Margin="6,2">
+                        <StackPanel Orientation="Horizontal" Margin="4,2"><TextBlock Text="체결가  " FontWeight="Bold"/><TextBlock Text="{Binding TradePrice}"/></StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="4,2"><TextBlock Text="전일 대비  " FontWeight="Bold"/><TextBlock Text="{Binding TradeChange}"/></StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="4,2"><TextBlock Text="시가/고가/저가  " FontWeight="Bold"/><TextBlock Text="{Binding TradeOhl}"/></StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="4,2"><TextBlock Text="건별/누적량  " FontWeight="Bold"/><TextBlock Text="{Binding TradeVolume}"/></StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="4,2"><TextBlock Text="매수/매도량  " FontWeight="Bold"/><TextBlock Text="{Binding TradeSideVolume}"/></StackPanel>
+                        <TextBlock Text="{Binding TradeTimes}" Margin="4,2" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                    </UniformGrid>
+                </GroupBox>
+            </Grid>
         </Grid>
     </Grid>
 </UserControl>

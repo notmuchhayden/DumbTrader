@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <PlatformTarget>x86</PlatformTarget>
-    <DefaultItemExcludes>$(DefaultItemExcludes);**\obj\**;**\bin\**;DumbTrader.McpHost\**;DumbTrader.Charts\**;DumbTrader.Charts.Demo\**;DumbTrader.TrInventory\**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);**\obj\**;**\bin\**;artifacts\**;installer\**;DumbTrader.McpHost\**;DumbTrader.Charts\**;DumbTrader.Charts.Demo\**;DumbTrader.TrInventory\**</DefaultItemExcludes>
     <TrInventoryOutput>$(BaseIntermediateOutputPath)$(Configuration)\$(TargetFramework)\broker-tr-inventory.json</TrInventoryOutput>
   </PropertyGroup>
 
@@ -74,6 +74,8 @@
     <None Remove="Assets\splash.png" />
     <Compile Remove="strategy\**\*.cs" />
     <Compile Remove="tests\**\*.cs" />
+    <Compile Remove="artifacts\**\*.cs" />
+    <Compile Remove="installer\**\*.cs" />
   </ItemGroup>
   
   <ItemGroup>
