@@ -19,12 +19,29 @@ namespace DumbTrader.Services
             _filePath = Path.Combine(dir, "login.json");
         }
 
+        internal LoginService(string filePath)
+        {
+            var dir = Path.GetDirectoryName(filePath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            _filePath = filePath;
+        }
+
         public void SaveLogin(LoginModel login)
         {
             if (login.Password != null)
             {
                 login.EncryptedPasswordBase64 = Protect(login.Password);
                 login.Password = null;
+            }
+            if (!string.IsNullOrEmpty(login.CertPassword))
+            {
+                login.EncryptedCertPasswordBase64 = Protect(login.CertPassword);
+                login.CertPassword = null;
+            }
+            else
+            {
+                login.EncryptedCertPasswordBase64 = null;
+                login.CertPassword = null;
             }
             var json = JsonSerializer.Serialize(login, new JsonSerializerOptions { WriteIndented = true });
             File.WriteAllText(_filePath, json, Encoding.UTF8);
@@ -45,6 +62,17 @@ namespace DumbTrader.Services
                 catch
                 {
                     login.Password = null;
+                }
+            }
+            if (login?.EncryptedCertPasswordBase64 != null)
+            {
+                try
+                {
+                    login.CertPassword = Unprotect(login.EncryptedCertPasswordBase64);
+                }
+                catch
+                {
+                    login.CertPassword = null;
                 }
             }
             return login;

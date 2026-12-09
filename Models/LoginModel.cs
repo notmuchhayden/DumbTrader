@@ -18,5 +18,15 @@ namespace DumbTrader.Models
 
         // Encrypted password stored for persistence (Base64)
         public string? EncryptedPasswordBase64 { get; set; }
+
+        // Certificate password kept in memory only; do not serialize plain password
+        [JsonIgnore]
+        public string? CertPassword { get; set; }
+
+        // Encrypted certificate password stored for persistence (Base64)
+        public string? EncryptedCertPasswordBase64 { get; set; }
+
+        // Selected Xing server key ("demo" or "live")
+        public string? Server { get; set; }
     }
 }

@@ -19,11 +19,18 @@ namespace DumbTrader.Views
                 }
             }
 
-            if (this.DataContext is LoginViewModel viewModel && !string.IsNullOrEmpty(viewModel.Password))
+            if (this.DataContext is LoginViewModel viewModel)
             {
-                UserPasswordBox.Password = viewModel.Password;
+                if (!string.IsNullOrEmpty(viewModel.Password))
+                    UserPasswordBox.Password = viewModel.Password;
+                if (!string.IsNullOrEmpty(viewModel.CertPassword))
+                    CertPasswordBox.Password = viewModel.CertPassword;
             }
-            Closed += (_, _) => UserPasswordBox.Clear();
+            Closed += (_, _) =>
+            {
+                UserPasswordBox.Clear();
+                CertPasswordBox.Clear();
+            };
         }
 
         private void PasswordBox_PasswordChanged(object sender, RoutedEventArgs e)
@@ -31,6 +38,14 @@ namespace DumbTrader.Views
             if (this.DataContext is LoginViewModel viewModel)
             {
                 viewModel.Password = ((PasswordBox)sender).Password;
+            }
+        }
+
+        private void CertPasswordBox_PasswordChanged(object sender, RoutedEventArgs e)
+        {
+            if (this.DataContext is LoginViewModel viewModel)
+            {
+                viewModel.CertPassword = ((PasswordBox)sender).Password;
             }
         }
     }

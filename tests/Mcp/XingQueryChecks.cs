@@ -65,6 +65,7 @@ internal static class XingQueryChecks
             await TimeoutAndErrorAsync(dispatcher, executor, sender, token);
             await BalanceAccountScopeAsync(dispatcher, executor, session, sender, token);
             await SummaryBalancesAsync(dispatcher, executor, session, sender, token);
+            await LoginServerSelectionAsync(dispatcher);
             await SupervisorFutureAccountReadsAsync(dispatcher, executor, sender, token);
             await StockMappingAsync(dispatcher, executor, sender, token);
             await SupervisorChecks.CheckAnalystAsync(executor, token);
@@ -590,6 +591,74 @@ internal static class XingQueryChecks
         }
     }
 
+    private static async Task LoginServerSelectionAsync(Dispatcher dispatcher)
+    {
+        var directory = Directory.CreateTempSubdirectory("dumbtrader-login-test-");
+        try
+        {
+            var loginPath = Path.Combine(directory.FullName, "login.json");
+            var session = DispatchProxy.Create<IXASessionService, SessionProxy>();
+            var proxy = (SessionProxy)session;
+
+            await dispatcher.InvokeAsync(() =>
+            {
+                using var accountSession = new AccountQuerySession(session);
+                var store = new LoginService(loginPath);
+                var vm = new DumbTrader.ViewModels.LoginViewModel(session, store, accountSession);
+                Check(vm.SelectedServer == DumbTrader.ViewModels.LoginViewModel.DemoServer && !vm.RequiresCertificate,
+                    "login defaults to demo server without certificate requirement");
+
+                vm.Username = "user1";
+                vm.Password = "pw1234";
+                vm.CertPassword = "ignored-in-demo";
+                Check(vm.LoginCommand.CanExecute(null), "demo login is ready without certificate password");
+                vm.LoginCommand.Execute(null);
+                Check(proxy.LastConnected == ("demo.ebestsec.co.kr", 20001) &&
+                      proxy.LastLogin == ("user1", "pw1234", "", 0, false),
+                    "demo login connects to demo.ebestsec.co.kr:20001 and omits cert password");
+                proxy.Login();
+                Check(accountSession.Password == "pw1234" && vm.Password.Length == 0 && vm.CertPassword.Length == 0,
+                    "successful demo login retains account password in session and clears view-model secrets");
+
+                var vmLive = new DumbTrader.ViewModels.LoginViewModel(session, store, accountSession)
+                {
+                    SelectedServer = DumbTrader.ViewModels.LoginViewModel.LiveServer,
+                    Username = "liveUser",
+                    Password = "acctPw",
+                    SavePassword = true
+                };
+                Check(vmLive.RequiresCertificate && !vmLive.LoginCommand.CanExecute(null),
+                    "live server requires a certificate password before login");
+                vmLive.CertPassword = "certSecret!";
+                Check(vmLive.LoginCommand.CanExecute(null), "live login enables once certificate password is entered");
+                vmLive.LoginCommand.Execute(null);
+                Check(proxy.LastConnected == ("hts.ebestsec.co.kr", 20001) &&
+                      proxy.LastLogin == ("liveUser", "acctPw", "certSecret!", 0, false),
+                    "live login connects to hts.ebestsec.co.kr:20001 and forwards certificate password");
+                proxy.Login();
+                Check(accountSession.Password == "acctPw" && vmLive.Password.Length == 0 && vmLive.CertPassword.Length == 0,
+                    "live login keeps account password for TRs and clears in-memory view-model secrets");
+
+                var rawJson = File.ReadAllText(loginPath);
+                Check(!rawJson.Contains("acctPw", StringComparison.Ordinal) &&
+                      !rawJson.Contains("certSecret!", StringComparison.Ordinal),
+                    "saved login file never stores plain passwords");
+
+                var reloaded = new DumbTrader.ViewModels.LoginViewModel(session, new LoginService(loginPath), accountSession);
+                Check(reloaded.SelectedServer == DumbTrader.ViewModels.LoginViewModel.LiveServer &&
+                      reloaded.Username == "liveUser" &&
+                      reloaded.Password == "acctPw" &&
+                      reloaded.CertPassword == "certSecret!" &&
+                      reloaded.SavePassword,
+                    "reloaded login restores live server selection and DPAPI-protected passwords");
+            }).Task;
+        }
+        finally
+        {
+            Directory.Delete(directory.FullName, recursive: true);
+        }
+    }
+
     private static async Task SupervisorFutureAccountReadsAsync(Dispatcher dispatcher, XingQueryExecutor executor,
         FakeBroker sender, CancellationToken token)
     {
@@ -767,6 +836,8 @@ internal static class XingQueryChecks
     {
         private readonly Dictionary<string, Delegate?> _handlers = [];
         internal string[] Accounts { get; set; } = [];
+        internal (string Host, int Port)? LastConnected { get; private set; }
+        internal (string Id, string Pwd, string CertPwd, int Type, bool ShowErr)? LastLogin { get; private set; }
         internal void Disconnect() => _handlers.GetValueOrDefault("Disconnect")?.DynamicInvoke();
         internal void Login() => CompleteLogin("0000");
         internal void CompleteLogin(string code) => _handlers.GetValueOrDefault("Login")?.DynamicInvoke(code, "");
@@ -775,9 +846,14 @@ internal static class XingQueryChecks
         {
             var name = targetMethod!.Name;
             if (name == "get_IsConnected") return true;
+            if (name == "Connect") { LastConnected = ((string)args![0]!, (int)args[1]!); return true; }
             if (name == "GetAccountListCount") return Accounts.Length;
             if (name == "GetAccountList") return Accounts[(int)args![0]!];
-            if (name == "Login") return true;
+            if (name == "Login")
+            {
+                LastLogin = ((string)args![0]!, (string)args[1]!, (string)args[2]!, (int)args[3]!, (bool)args[4]!);
+                return true;
+            }
             if (name.StartsWith("Add", StringComparison.Ordinal))
                 _handlers[name[3..^12]] = Delegate.Combine(_handlers.GetValueOrDefault(name[3..^12]), (Delegate)args![0]!);
             if (name.StartsWith("Remove", StringComparison.Ordinal))

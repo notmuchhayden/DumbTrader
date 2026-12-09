@@ -15,14 +15,14 @@ internal sealed class AccountQuerySession : IDisposable
         session.AddDisconnectEventHandler(Clear);
     }
 
-    internal bool Login(string username, string password)
+    internal bool Login(string username, string password, string certPassword = "")
     {
         Clear();
         _pendingPassword = password;
         var submitted = false;
         try
         {
-            submitted = _session.Login(username, password, "", 0, false);
+            submitted = _session.Login(username, password, certPassword, 0, false);
             return submitted;
         }
         finally
