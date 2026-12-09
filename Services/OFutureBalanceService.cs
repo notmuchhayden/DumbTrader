@@ -52,13 +52,13 @@ public sealed class OFutureBalanceService(XingQueryExecutor queries, LoggingServ
     private static OFutureBalanceRow[] ReadRows(XingTrResponse response, string account)
     {
         var echoed = response.GetFieldData(TrCode + "OutBlock1", "AcntNo", 0);
-        if (!string.IsNullOrWhiteSpace(echoed) && !XingAccountAccess.Matches(echoed, account))
+        if (!XingAccountAccess.MatchesOptionalEcho(echoed, account))
             throw new XingQueryException("response_error", "잔고 응답의 계좌가 조회 요청과 일치하지 않습니다.");
         var rows = new OFutureBalanceRow[response.GetBlockCount(Block)];
         for (var row = 0; row < rows.Length; row++)
         {
-            string Field(string name) => response.GetFieldData(Block, name, row).Trim();
-            if (!XingAccountAccess.Matches(Field("AcntNo"), account))
+            string Field(string name) => response.GetFieldData(Block, name, row).Trim('\0', ' ', '\t', '\r', '\n');
+            if (!XingAccountAccess.MatchesOptionalEcho(Field("AcntNo"), account))
                 throw new XingQueryException("response_error", "잔고 응답의 계좌가 조회 요청과 일치하지 않습니다.");
             rows[row] = new(Field("AcntNo"), Field("TrdDt"), Field("CrcyObjCode"), Field("OvrsFutsDps"),
                 Field("CustmMnyioAmt"), Field("AbrdFutsLqdtPnlAmt"), Field("AbrdFutsCmsnAmt"), Field("PrexchDps"),

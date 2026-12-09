@@ -214,11 +214,40 @@ public sealed partial class MarketReadService(IDbContextFactory<DumbTraderDbCont
     internal static string InstrumentId(OFutureContract contract) => Future(contract.Symbol, contract.Name,
         contract.ExchangeCode, contract.CurrencyCode, contract.MaturityYear, contract.MaturityMonth).InstrumentId;
 
+    internal static string? FormatContractMonth(string year, string month) =>
+        int.TryParse(year.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var y) &&
+        y is >= 1990 and <= 2099 && TryParseContractMonthNumber(month, out var m)
+            ? FormattableString.Invariant($"{y:D4}-{m:D2}")
+            : null;
+
+    internal static bool TryParseContractMonthNumber(string month, out int number)
+    {
+        var normalized = month.Trim().ToUpperInvariant();
+        if (int.TryParse(normalized, NumberStyles.Integer, CultureInfo.InvariantCulture, out number) && number is >= 1 and <= 12)
+            return true;
+        number = normalized switch
+        {
+            "F" => 1,
+            "G" => 2,
+            "H" => 3,
+            "J" => 4,
+            "K" => 5,
+            "M" => 6,
+            "N" => 7,
+            "Q" => 8,
+            "U" => 9,
+            "V" => 10,
+            "X" => 11,
+            "Z" => 12,
+            _ => 0
+        };
+        return number != 0;
+    }
+
     private static Instrument Future(string symbol, string name, string exchange, string currency, string year, string month)
     {
         exchange = string.IsNullOrWhiteSpace(exchange) ? "UNKNOWN" : exchange.Trim().ToUpperInvariant();
-        var maturity = int.TryParse(year, out var y) && int.TryParse(month, out var m) && y is >= 1990 and <= 2099 && m is >= 1 and <= 12
-            ? FormattableString.Invariant($"{y:D4}-{m:D2}") : null;
+        var maturity = FormatContractMonth(year, month);
         var contractId = maturity is null ? symbol : $"{symbol}@{maturity}";
         return new($"OFuture/{exchange}/{contractId}", "OFuture", exchange, symbol, name,
             string.IsNullOrWhiteSpace(currency) ? null : currency, maturity, true, ["1d", "1m", "10m"], ["1m", "10m"], ["1d", "1m", "10m"]);

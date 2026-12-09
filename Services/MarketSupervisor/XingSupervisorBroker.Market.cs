@@ -387,7 +387,7 @@ internal sealed partial class XingSupervisorBroker
                 : null)
             .OfType<SupervisorCandidate>().ToArray(), token);
 
-    private static SupervisorInstrument? FutureInstrument(OFutureContract row, bool isWatchlist = false)
+    internal static SupervisorInstrument? FutureInstrument(OFutureContract row, bool isWatchlist = false)
     {
         var id = MarketReadService.InstrumentId(row);
         var marker = id.LastIndexOf('@');
@@ -482,9 +482,9 @@ internal sealed partial class XingSupervisorBroker
         {
             const string block = "o3105OutBlock";
             string Field(string name) => Text(q, block, name);
-            var contract = FormattableString.Invariant($"{Integer(q, block, "LstngYr"):D4}-{Integer(q, block, "LstngM"):D2}");
+            var contract = MarketReadService.FormatContractMonth(Field("LstngYr"), Field("LstngM"));
             if (Field("Symbol") != instrument.Symbol || Field("ExchCd").ToUpperInvariant() != instrument.Exchange ||
-                instrument.ContractMonth != contract)
+                contract is null || instrument.ContractMonth != contract)
                 throw new InvalidOperationException("시세 조회의 해외선물 거래소·계약월이 일치하지 않습니다.");
             var now = clock.GetUtcNow();
             var opened = LocalAt(Field("OvsStrDay"), Field("OvsStrTm"), zone);

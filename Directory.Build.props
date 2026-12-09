@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <!-- DumbTrader 단일 버전 원본 (exe 파일 속성 · AboutWindow · Inno Setup 배포 모두 여기서 자동 참조) -->
-    <Version>1.0.0</Version>
+    <Version>1.0.2</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>DumbTrader</Product>
     <Company>DumbTrader</Company>

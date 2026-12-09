@@ -343,7 +343,7 @@ public sealed class XingQueryExecutor : IDisposable
             catch (Exception error)
             {
                 page.Armed = false;
-                if (page.Result.TrySetException(AsQueryError(error, "prepare_error"))) Log(page, "prepare_error");
+                if (page.Result.TrySetException(AsQueryError(error, "prepare_error"))) Log(page, "prepare_error", error);
                 // Leave completion of the occupied scheduler slot to the scheduler's send-failure path.
                 return -1;
             }
@@ -361,7 +361,7 @@ public sealed class XingQueryExecutor : IDisposable
             }
             catch (Exception error)
             {
-                if (page.Result.TrySetException(AsQueryError(error, "response_error"))) Log(page, "response_error");
+                if (page.Result.TrySetException(AsQueryError(error, "response_error"))) Log(page, "response_error", error);
             }
             finally { owner._scheduler.Complete(Code, page); }
         }
@@ -370,12 +370,13 @@ public sealed class XingQueryExecutor : IDisposable
             error is XingQueryException or MarketReadException or OperationCanceledException ? error
             : new XingQueryException(category, $"{Code} 조회를 처리하지 못했습니다.", error);
 
-        private void Log(Page page, string result)
+        private void Log(Page page, string result, Exception? error = null)
         {
             var now = Stopwatch.GetTimestamp();
             var wait = Stopwatch.GetElapsedTime(page.Queued, page.Sent == 0 ? now : page.Sent).TotalMilliseconds;
             var elapsed = page.Sent == 0 ? 0 : Stopwatch.GetElapsedTime(page.Sent, now).TotalMilliseconds;
-            owner._log.Log($"Xing TR {Code} {_id:N} {priority} page={page.Index + 1} wait={wait:0}ms response={elapsed:0}ms {result}");
+            var detail = error is null ? "" : $" ({error.GetType().Name}: {error.Message})";
+            owner._log.Log($"Xing TR {Code} {_id:N} {priority} page={page.Index + 1} wait={wait:0}ms response={elapsed:0}ms {result}{detail}");
         }
 
         private void DetachActive()

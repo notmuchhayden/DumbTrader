@@ -225,8 +225,7 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
                             !Read("ExchCd").Equals(exchange, StringComparison.OrdinalIgnoreCase))
                             throw Invalid("응답의 거래소가 요청 계약 ID와 일치하지 않습니다.");
                         if (contractMonth is { } month &&
-                            (!int.TryParse(Read("LstngYr"), out var yearValue) || !int.TryParse(Read("LstngM"), out var monthValue) ||
-                             !FormattableString.Invariant($"{yearValue:D4}-{monthValue:D2}").Equals(month, StringComparison.Ordinal)))
+                            !string.Equals(MarketReadService.FormatContractMonth(Read("LstngYr"), Read("LstngM")), month, StringComparison.Ordinal))
                             throw Invalid("응답의 계약월이 요청 계약 ID와 일치하지 않습니다.");
                         var rowData = new Dictionary<string, object?>(StringComparer.Ordinal);
                         foreach (var column in definition.Columns)

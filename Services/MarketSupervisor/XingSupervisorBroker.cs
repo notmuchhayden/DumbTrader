@@ -51,15 +51,21 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
         }
 
         var cash = await ReadFutureCashAsync(account, password, epoch, token).ConfigureAwait(false);
-        var days = cash.Select(item => item.Day).Distinct().ToArray();
-        if (days.Length != 1 || Math.Abs(days[0].DayNumber - date.DayNumber) > 1)
+        var days = cash.Select(item => item.Day).OfType<DateOnly>().Distinct().ToArray();
+        if (days.Any(day => Math.Abs(day.DayNumber - date.DayNumber) > 1))
             throw new InvalidOperationException("해외선물 예탁금의 거래일을 확인할 수 없습니다.");
-        date = days[0];
+        if (days.Length > 0)
+            date = days.Max();
         var positions = await ReadFuturePositionsAsync(account, password, date, epoch, token).ConfigureAwait(false);
         var history = await ReadFutureOrdersAsync(account, password, date, epoch, token).ConfigureAwait(false);
         CheckEpoch(epoch);
         return new(account, epoch, beginning, positions, history)
-        { TradeDay = date, Funds = cash.GroupBy(item => item.Currency).ToDictionary(group => group.Key, group => group.Min(x => x.Cash)) };
+        {
+            TradeDay = date,
+            Funds = cash.Where(item => item.Currency.Length > 0)
+                .GroupBy(item => item.Currency, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => group.Min(x => x.Cash), StringComparer.OrdinalIgnoreCase)
+        };
     }
 
     private async Task<(IReadOnlyDictionary<string, SupervisorPosition> Positions, decimal Cash)> ReadStockBalancesAsync(
@@ -71,7 +77,7 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
         {
             RequireAccount(Text(q, "CSPAQ12300OutBlock1", "AcntNo"), account);
             const string block = "CSPAQ12300OutBlock3";
-            var rows = Enumerable.Range(0, q.GetBlockCount(block)).Select(i =>
+            var rows = Enumerable.Range(0, BlockCount(q, block)).Select(i =>
             {
                 var quantity = Integer(q, block, "BalQty", i);
                 var cashHolding = Text(q, block, "LoanDt", i) is "" or "00000000";
@@ -79,7 +85,7 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
                     cashHolding ? Math.Min(quantity, Integer(q, block, "SellAbleQty", i)) : 0,
                     Decimal(q, block, "AvrUprc", i));
             }).ToArray();
-            return ((Rows: rows, Cash: Decimal(q, "CSPAQ12300OutBlock2", "MgnRat100pctOrdAbleAmt")), Next(q, q.ContinueKey));
+            return ((Rows: rows, Cash: Decimal(q, "CSPAQ12300OutBlock2", "MgnRat100pctOrdAbleAmt")), NextBlockB(q));
         }, token, XingRequestPriority.Order).ConfigureAwait(false);
         return (Positions(pages.SelectMany(page => page.Rows)), pages[0].Cash);
     }
@@ -92,7 +98,7 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
             ("sortgb", "1"), ("cts_ordno", cursor ?? "")), q =>
         {
             const string block = "t0425OutBlock1";
-            var rows = Enumerable.Range(0, q.GetBlockCount(block)).Select(i => Order(
+            var rows = Enumerable.Range(0, BlockCount(q, block)).Select(i => Order(
                 StockSymbol(Text(q, block, "expcode", i)), Text(q, block, "ordno", i), Text(q, block, "medosu", i),
                 Integer(q, block, "qty", i), Decimal(q, block, "price", i), Integer(q, block, "ordrem", i),
                 KoreaTime(date, Text(q, block, "ordtime", i)))).OfType<SupervisorBrokerOrder>().ToArray();
@@ -101,22 +107,30 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
         return UniqueOrders(pages.SelectMany(page => page));
     }
 
-    private async Task<(DateOnly Day, string Currency, decimal Cash)[]> ReadFutureCashAsync(SupervisorAccount account,
+    private async Task<(DateOnly? Day, string Currency, decimal Cash)[]> ReadFutureCashAsync(SupervisorAccount account,
         string password, long epoch, CancellationToken token)
     {
         var pages = await PagesAsync("CIDBQ03000", epoch, (q, _) => XingTrInput.Set(q, "CIDBQ03000InBlock1",
-            ("RecCnt", "1"), ("AcntTpCode", "1"), ("AcntNo", account.Number), ("AcntPwd", password), ("TrdDt", "")), q =>
-        {
-            const string block = "CIDBQ03000OutBlock2";
-            var rows = Enumerable.Range(0, q.GetBlockCount(block)).Select(i =>
-            {
-                RequireAccount(Text(q, block, "AcntNo", i), account);
-                return (ParseDay(Text(q, block, "TrdDt", i)), Text(q, block, "CrcyObjCode", i).ToUpperInvariant(),
-                    Decimal(q, block, "AbrdFutsOrdAbleAmt", i));
-            }).ToArray();
-            return (rows, Next(q, q.ContinueKey));
-        }, token, XingRequestPriority.Order).ConfigureAwait(false);
+            ("RecCnt", "1"), ("AcntTpCode", "1"), ("AcntNo", account.Number), ("AcntPwd", password), ("TrdDt", "")),
+            q => ParseFutureCashPage(q, account), token, XingRequestPriority.Order).ConfigureAwait(false);
         return pages.SelectMany(page => page).ToArray();
+    }
+
+    internal static ((DateOnly? Day, string Currency, decimal Cash)[] Rows, string? Continuation) ParseFutureCashPage(
+        IXAQueryService q, SupervisorAccount account)
+    {
+        RequireAccount(Text(q, "CIDBQ03000OutBlock1", "AcntNo"), account);
+        var blockDay = TryParseDay(Text(q, "CIDBQ03000OutBlock1", "TrdDt"));
+        const string block = "CIDBQ03000OutBlock2";
+        var rows = Enumerable.Range(0, BlockCount(q, block)).Select(i =>
+        {
+            RequireAccount(Text(q, block, "AcntNo", i), account);
+            var day = TryParseDay(Text(q, block, "TrdDt", i)) ?? blockDay;
+            var currency = Text(q, block, "CrcyObjCode", i).ToUpperInvariant();
+            var cash = currency.Length > 0 ? OptionalDecimal(q, block, "AbrdFutsOrdAbleAmt", i) : 0m;
+            return (day, currency, cash);
+        }).ToArray();
+        return (rows, NextBlockB(q));
     }
 
     private async Task<IReadOnlyDictionary<string, SupervisorPosition>> ReadFuturePositionsAsync(SupervisorAccount account,
@@ -124,48 +138,63 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
     {
         var pages = await PagesAsync("CIDBQ01500", epoch, (q, _) => XingTrInput.Set(q, "CIDBQ01500InBlock1",
             ("RecCnt", "1"), ("AcntTpCode", "1"), ("AcntNo", account.Number), ("Pwd", password),
-            ("QryDt", DateKey(date)), ("FcmAcntNo", "")), q =>
-        {
-            RequireAccount(Text(q, "CIDBQ01500OutBlock1", "AcntNo"), account);
-            const string block = "CIDBQ01500OutBlock2";
-            var rows = Enumerable.Range(0, q.GetBlockCount(block)).Select(i =>
-            {
-                var quantity = Integer(q, block, "BalQty", i);
-                var symbol = Text(q, block, "IsuCodeVal", i);
-                var price = Decimal(q, block, "PchsPrc", i);
-                return Text(q, block, "BnsTpCode", i) switch
-                {
-                    "2" => new SupervisorPosition(symbol, quantity, 0, quantity, price),
-                    "1" => new SupervisorPosition(symbol, 0, quantity, 0, price),
-                    _ => throw new InvalidOperationException("해외선물 포지션 방향을 확인할 수 없습니다.")
-                };
-            }).ToArray();
-            return (rows, Next(q, q.ContinueKey));
-        }, token, XingRequestPriority.Order).ConfigureAwait(false);
+            ("QryDt", DateKey(date)), ("FcmAcntNo", "")), q => ParseFuturePositionsPage(q, account),
+            token, XingRequestPriority.Order).ConfigureAwait(false);
         return Positions(pages.SelectMany(page => page));
+    }
+
+    internal static (SupervisorPosition[] Rows, string? Continuation) ParseFuturePositionsPage(
+        IXAQueryService q, SupervisorAccount account)
+    {
+        RequireAccount(Text(q, "CIDBQ01500OutBlock1", "AcntNo"), account);
+        const string block = "CIDBQ01500OutBlock2";
+        var rows = Enumerable.Range(0, BlockCount(q, block)).Select(i =>
+        {
+            var quantity = Integer(q, block, "BalQty", i);
+            var symbol = Text(q, block, "IsuCodeVal", i);
+            if (quantity == 0 || symbol.Length == 0) return null;
+            var price = OptionalDecimal(q, block, "PchsPrc", i);
+            return Text(q, block, "BnsTpCode", i) switch
+            {
+                "2" => new SupervisorPosition(symbol, quantity, 0, quantity, price),
+                "1" => new SupervisorPosition(symbol, 0, quantity, 0, price),
+                _ => throw new InvalidOperationException("해외선물 포지션 방향을 확인할 수 없습니다.")
+            };
+        }).OfType<SupervisorPosition>().ToArray();
+        return (rows, NextBlockB(q));
     }
 
     private async Task<SupervisorBrokerOrder[]> ReadFutureOrdersAsync(SupervisorAccount account, string password,
         DateOnly date, long epoch, CancellationToken token)
     {
-        var pages = await PagesAsync("CIDBQ01800", epoch, (q, _) => XingTrInput.Set(q, "CIDBQ01800InBlock1",
-            ("RecCnt", "1"), ("AcntTpCode", "1"), ("AcntNo", account.Number), ("Pwd", password), ("OrdDt", DateKey(date)),
-            ("ThdayTpCode", "0"), ("OrdStatCode", "0"), ("BnsTpCode", "0"), ("QryTpCode", "0")), q =>
-        {
-            RequireAccount(Text(q, "CIDBQ01800OutBlock1", "AcntNo"), account);
-            const string block = "CIDBQ01800OutBlock2";
-            var rows = Enumerable.Range(0, q.GetBlockCount(block)).Select(i =>
-            {
-                if (ParseDay(Text(q, block, "OrdDt", i)) != date)
-                    throw new InvalidOperationException("해외선물 주문 응답의 거래일이 일치하지 않습니다.");
-                return Order(Text(q, block, "IsuCodeVal", i), Text(q, block, "OvrsFutsOrdNo", i),
-                    Text(q, block, "BnsTpCode", i), Integer(q, block, "OrdQty", i),
-                    Decimal(q, block, "OvrsDrvtOrdPrc", i), Integer(q, block, "UnercQty", i),
-                    KoreaTime(date, Text(q, block, "OrdTime", i)));
-            }).OfType<SupervisorBrokerOrder>().ToArray();
-            return (rows, Next(q, q.ContinueKey));
-        }, token, XingRequestPriority.Order).ConfigureAwait(false);
+        var pages = await PagesAsync("CIDBQ01800", epoch, (q, _) => PrepareFutureOrdersInput(q, account, password, date),
+            q => ParseFutureOrdersPage(q, account, date), token, XingRequestPriority.Order).ConfigureAwait(false);
         return UniqueOrders(pages.SelectMany(page => page));
+    }
+
+    internal static void PrepareFutureOrdersInput(IXAQueryService q, SupervisorAccount account, string password, DateOnly date) =>
+        XingTrInput.Set(q, "CIDBQ01800InBlock1",
+            ("RecCnt", "1"), ("AcntNo", account.Number), ("Pwd", password), ("OrdDt", DateKey(date)),
+            ("ThdayTpCode", "0"), ("OrdStatCode", "0"), ("BnsTpCode", "0"), ("QryTpCode", "0"));
+
+    internal static (SupervisorBrokerOrder[] Rows, string? Continuation) ParseFutureOrdersPage(
+        IXAQueryService q, SupervisorAccount account, DateOnly date)
+    {
+        RequireAccount(Text(q, "CIDBQ01800OutBlock1", "AcntNo"), account);
+        const string block = "CIDBQ01800OutBlock2";
+        var rows = Enumerable.Range(0, BlockCount(q, block)).Select(i =>
+        {
+            if (TryParseDay(Text(q, block, "OrdDt", i)) is { } orderDay && orderDay != date)
+                throw new InvalidOperationException("해외선물 주문 응답의 거래일이 일치하지 않습니다.");
+            var symbol = Text(q, block, "IsuCodeVal", i);
+            var number = Text(q, block, "OvrsFutsOrdNo", i);
+            var remaining = OptionalInteger(q, block, "UnercQty", i);
+            if ((symbol.Length == 0 || number.TrimStart('0').Length == 0) && remaining == 0) return null;
+            return Order(symbol, number, Text(q, block, "BnsTpCode", i), OptionalInteger(q, block, "OrdQty", i),
+                OptionalDecimal(q, block, "OvrsDrvtOrdPrc", i), remaining,
+                KoreaTime(date, Text(q, block, "OrdTime", i)));
+        }).OfType<SupervisorBrokerOrder>().ToArray();
+        return (rows, NextBlockB(q));
     }
 
     private static SupervisorBrokerOrder? Order(string symbol, string number, string side, long quantity, decimal price,
@@ -205,7 +234,7 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
             CheckEpoch(epoch);
             rows.Add(page.Value);
             cursor = page.Continuation;
-            if (cursor is not null && (!seen.Add(cursor) || rows.Count >= 20))
+            if (cursor is not null && ((cursor.Length > 0 && !seen.Add(cursor)) || rows.Count >= 20))
                 throw new InvalidOperationException($"{code} 연속 조회가 완료되지 않았습니다.");
             return cursor is not null;
         }, token, priority, paged: true, lifetime: TimeSpan.FromSeconds(25)).ConfigureAwait(false);
@@ -231,13 +260,22 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
 
     private static void RequireAccount(string actual, SupervisorAccount account)
     {
-        if (!XingAccountAccess.Matches(actual, account.Number))
+        if (!XingAccountAccess.MatchesOptionalEcho(actual, account.Number))
             throw new InvalidOperationException("계좌 조회 응답이 선택 계좌와 일치하지 않습니다.");
     }
 
     private static string? Next(IXAQueryService q, string value) => !q.IsNext ? null :
-        value.Trim() is { Length: > 0 } key ? key : throw new InvalidOperationException("TR 연속 조회 키가 없습니다.");
-    private static string Text(IXAQueryService q, string block, string field, int row = 0) => q.GetFieldData(block, field, row).Trim();
+        value.Trim('\0', ' ', '\t', '\r', '\n') is { Length: > 0 } key ? key
+        : throw new InvalidOperationException("TR 연속 조회 키가 없습니다.");
+    private static string? NextBlockB(IXAQueryService q) => !q.IsNext ? null :
+        (q.ContinueKey ?? string.Empty).Trim('\0', ' ', '\t', '\r', '\n');
+    private static int BlockCount(IXAQueryService q, string block) => Math.Max(0, q.GetBlockCount(block));
+    private static string Text(IXAQueryService q, string block, string field, int row = 0) =>
+        (q.GetFieldData(block, field, row) ?? string.Empty).Trim('\0', ' ', '\t', '\r', '\n');
+    private static decimal OptionalDecimal(IXAQueryService q, string block, string field, int row = 0) =>
+        Text(q, block, field, row) is { Length: > 0 } text && text != "-" ? Decimal(q, block, field, row) : 0m;
+    private static long OptionalInteger(IXAQueryService q, string block, string field, int row = 0) =>
+        Text(q, block, field, row) is { Length: > 0 } text && text != "-" ? Integer(q, block, field, row) : 0L;
     private static decimal Decimal(IXAQueryService q, string block, string field, int row = 0) =>
         decimal.TryParse(Text(q, block, field, row), NumberStyles.Number, CultureInfo.InvariantCulture, out var number) ? number :
             throw new InvalidOperationException($"{block}/{field} 시세 또는 계좌 응답 형식을 확인하세요.");
@@ -246,7 +284,17 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
             throw new InvalidOperationException($"{block}/{field} 수량 응답 형식을 확인하세요.");
     private static DateOnly KoreaDay(DateTimeOffset at) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(at, MarketTime.Seoul).Date);
     private static string DateKey(DateOnly date) => date.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
-    private static DateOnly ParseDay(string value) => DateOnly.ParseExact(value, "yyyyMMdd", CultureInfo.InvariantCulture);
+    private static DateOnly? TryParseDay(string value)
+    {
+        if (string.IsNullOrEmpty(value) || value.All(c => c is '0' or '-')) return null;
+        if (DateOnly.TryParseExact(value, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var compact))
+            return compact;
+        if (DateOnly.TryParseExact(value, ["yyyy-MM-dd", "yyyy/MM/dd"], CultureInfo.InvariantCulture, DateTimeStyles.None, out var separated))
+            return separated;
+        return null;
+    }
+    private static DateOnly ParseDay(string value) =>
+        TryParseDay(value) ?? throw new InvalidOperationException("계좌 또는 시세 응답의 날짜 형식을 확인하세요.");
     private static DateTimeOffset? KoreaTime(DateOnly day, string time) =>
         time.Length >= 6 ? MarketReadState.KoreaTradeTime(DateKey(day), time[..6]) : null;
     private static string StockSymbol(string value) => value.Length == 7 && value[0] == 'A' ? value[1..] : value;

@@ -922,7 +922,8 @@ internal sealed class MarketSupervisor : IDisposable
     private void Report(string operation, Exception ex)
     {
         SetMessage($"{operation} · {ex.Message}");
-        _log.Log($"AI 운용 {operation} · {ex.GetType().Name}: {ex.Message}");
+        var detail = ex.InnerException is { } inner ? $"{ex.Message} ({inner.GetType().Name}: {inner.Message})" : ex.Message;
+        _log.Log($"AI 운용 {operation} · {ex.GetType().Name}: {detail}");
         NotifyStateChanged();
     }
 

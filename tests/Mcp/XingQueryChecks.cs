@@ -65,6 +65,7 @@ internal static class XingQueryChecks
             await TimeoutAndErrorAsync(dispatcher, executor, sender, token);
             await BalanceAccountScopeAsync(dispatcher, executor, session, sender, token);
             await SummaryBalancesAsync(dispatcher, executor, session, sender, token);
+            await SupervisorFutureAccountReadsAsync(dispatcher, executor, sender, token);
             await StockMappingAsync(dispatcher, executor, sender, token);
             await SupervisorChecks.CheckAnalystAsync(executor, token);
             Console.WriteLine("Xing TR checks passed (inventory, coalescing and cache, rate limits, MCP grants, reconnect, account scope, stock storage, supervisor evidence).");
@@ -344,10 +345,10 @@ internal static class XingQueryChecks
         var specification = await sender.NextAsync(token);
         await dispatcher.InvokeAsync(() => specification.Query.Respond("o3105OutBlock", new()
         {
-            ["Symbol"] = "CUSZ26", ["ExchCd"] = "HKEX", ["LstngYr"] = "2026", ["LstngM"] = "12", ["CrncyCd"] = "USD"
+            ["Symbol"] = "CUSZ26", ["ExchCd"] = "HKEX", ["LstngYr"] = "2026", ["LstngM"] = "Z", ["CrncyCd"] = "USD"
         })).Task;
         Check(specification.Input["symbol"] == "CUSZ26" && Equals((await future.WaitAsync(token)).Rows.Single()["currency"], "USD"),
-            "futures output matches the requested exchange and contract month");
+            "futures output matches the requested exchange and contract month code");
 
         Task Respond(Sent request) => dispatcher.InvokeAsync(() => request.Query.Respond("t1101OutBlock",
             new() { ["shcode"] = "005930", ["offerho1"] = "70100" })).Task;
@@ -589,6 +590,102 @@ internal static class XingQueryChecks
         }
     }
 
+    private static async Task SupervisorFutureAccountReadsAsync(Dispatcher dispatcher, XingQueryExecutor executor,
+        FakeBroker sender, CancellationToken token)
+    {
+        var account = new SupervisorAccount("1234567801", "해외선물 테스트", "OFuture") { Key = "ofuture-test" };
+        var rows = new List<(DateOnly? Day, string Currency, decimal Cash)>();
+        var readTask = executor.ReadAsync("CIDBQ03000", (q, _) => XingTrInput.Set(q, "CIDBQ03000InBlock1",
+                ("RecCnt", "1"), ("AcntTpCode", "1"), ("AcntNo", account.Number), ("AcntPwd", "1234"), ("TrdDt", "")),
+            q => XingSupervisorBroker.ParseFutureCashPage(q, account),
+            page =>
+            {
+                rows.AddRange(page.Rows);
+                return page.Continuation is not null;
+            }, token, XingRequestPriority.Order, paged: true, lifetime: TimeSpan.FromSeconds(15));
+
+        var page1 = await sender.NextAsync(token);
+        await dispatcher.InvokeAsync(() =>
+        {
+            page1.Query.IsNext = true;
+            page1.Query.Output["CIDBQ03000OutBlock1"] = [new() { ["AcntNo"] = "1234****01\0", ["TrdDt"] = "" }];
+            page1.Query.RespondRows("CIDBQ03000OutBlock2",
+                new() { ["AcntNo"] = "12345678-01\0", ["TrdDt"] = "", ["CrcyObjCode"] = "USD\0", ["AbrdFutsOrdAbleAmt"] = "1250.50\0" },
+                new() { ["AcntNo"] = "", ["TrdDt"] = "00000000", ["CrcyObjCode"] = "EUR", ["AbrdFutsOrdAbleAmt"] = "" },
+                new() { ["AcntNo"] = "", ["TrdDt"] = "-", ["CrcyObjCode"] = "", ["AbrdFutsOrdAbleAmt"] = "-" });
+        }).Task;
+
+        var page2 = await sender.NextAsync(token);
+        Check(page2.Next, "CIDBQ03000 continues paging even when headtype=B ContinueKey is empty");
+        await dispatcher.InvokeAsync(() =>
+        {
+            page2.Query.IsNext = false;
+            page2.Query.Output["CIDBQ03000OutBlock1"] = [new() { ["AcntNo"] = account.Number }];
+            page2.Query.Respond("CIDBQ03000OutBlock2",
+                new() { ["AcntNo"] = account.Number, ["TrdDt"] = "2026-12-09\0", ["CrcyObjCode"] = "JPY", ["AbrdFutsOrdAbleAmt"] = "100000" });
+        }).Task;
+        await readTask;
+        Check(rows.Count == 4 && rows[0] == (null, "USD", 1250.50m) && rows[1] == (null, "EUR", 0m) &&
+              rows[3] == (new DateOnly(2026, 12, 9), "JPY", 100000m),
+            "CIDBQ03000 handles empty/formatted TrdDt, masked/blank AcntNo, NUL bytes, empty cash and headtype=B paging");
+
+        var mismatch = executor.ReadAsync("CIDBQ03000", (q, _) => XingTrInput.Set(q, "CIDBQ03000InBlock1",
+                ("RecCnt", "1"), ("AcntTpCode", "1"), ("AcntNo", account.Number), ("AcntPwd", "1234"), ("TrdDt", "")),
+            q => XingSupervisorBroker.ParseFutureCashPage(q, account), _ => false,
+            token, XingRequestPriority.Order, paged: true, lifetime: TimeSpan.FromSeconds(15));
+        var badSend = await sender.NextAsync(token);
+        await dispatcher.InvokeAsync(() => badSend.Query.Respond("CIDBQ03000OutBlock2",
+            new() { ["AcntNo"] = "8765432102", ["TrdDt"] = "20261209", ["CrcyObjCode"] = "USD", ["AbrdFutsOrdAbleAmt"] = "10" })).Task;
+        try { await mismatch; throw new InvalidOperationException("expected mismatched CIDBQ03000 account rejection"); }
+        catch (XingQueryException error) when (error.Code == "response_error" && error.InnerException is InvalidOperationException) { }
+
+        var posProxy = DispatchProxy.Create<IXAQueryService, QueryProxy>();
+        ((QueryProxy)posProxy).Output["CIDBQ01500OutBlock1"] = [new() { ["AcntNo"] = "" }];
+        ((QueryProxy)posProxy).Output["CIDBQ01500OutBlock2"] =
+        [
+            new() { ["BalQty"] = "0", ["IsuCodeVal"] = "", ["BnsTpCode"] = "", ["PchsPrc"] = "" },
+            new() { ["BalQty"] = "2", ["IsuCodeVal"] = "LHCZ26", ["BnsTpCode"] = "1", ["PchsPrc"] = "85.25" }
+        ];
+        var parsedPos = XingSupervisorBroker.ParseFuturePositionsPage(posProxy, account);
+        Check(parsedPos.Rows is [{ Symbol: "LHCZ26", ShortQuantity: 2, AveragePrice: 85.25m }],
+            "CIDBQ01500 skips zero-quantity rows and parses active futures positions");
+
+        var ordProxy = DispatchProxy.Create<IXAQueryService, QueryProxy>();
+        ordProxy.LoadFromResFile(Path.Combine(AppContext.BaseDirectory, "Res", "CIDBQ01800.res"));
+        var tradeDay = new DateOnly(2026, 12, 9);
+        XingSupervisorBroker.PrepareFutureOrdersInput(ordProxy, account, "1234", tradeDay);
+        ((QueryProxy)ordProxy).Output["CIDBQ01800OutBlock1"] = [new() { ["AcntNo"] = account.Number }];
+        ((QueryProxy)ordProxy).Output["CIDBQ01800OutBlock2"] =
+        [
+            new() { ["OrdDt"] = "", ["IsuCodeVal"] = "", ["OvrsFutsOrdNo"] = "", ["BnsTpCode"] = "", ["OrdQty"] = "", ["OvrsDrvtOrdPrc"] = "", ["UnercQty"] = "", ["OrdTime"] = "" },
+            new() { ["OrdDt"] = "20261209", ["IsuCodeVal"] = "LHCZ26", ["OvrsFutsOrdNo"] = "00012", ["BnsTpCode"] = "2", ["OrdQty"] = "1", ["OvrsDrvtOrdPrc"] = "85.10", ["UnercQty"] = "1", ["OrdTime"] = "221500" }
+        ];
+        var parsedOrd = XingSupervisorBroker.ParseFutureOrdersPage(ordProxy, account, tradeDay);
+        Check(parsedOrd.Rows is [{ Symbol: "LHCZ26", Number: "12", Side: SupervisorOrderSide.Buy, Remaining: 1 }],
+            "CIDBQ01800 ignores blank rows and parses active futures orders");
+
+        var monthPairs = new (string Code, string Expected)[]
+        {
+            ("F", "2026-01"), ("G", "2026-02"), ("H", "2026-03"), ("J", "2026-04"),
+            ("K", "2026-05"), ("M", "2026-06"), ("N", "2026-07"), ("Q", "2026-08"),
+            ("U", "2026-09"), ("V", "2026-10"), ("X", "2026-11"), ("Z", "2026-12"),
+            ("12", "2026-12")
+        };
+        foreach (var (code, expected) in monthPairs)
+        {
+            var inst = XingSupervisorBroker.FutureInstrument(new OFutureContract
+            {
+                Symbol = "CUSZ26",
+                Name = "USD/CNH",
+                ExchangeCode = "HKEX",
+                MaturityYear = "2026",
+                MaturityMonth = code
+            });
+            Check(inst is { ContractMonth: var m } && m == expected && inst.Id == $"OFuture/HKEX/CUSZ26@{expected}",
+                $"OFuture month code {code} maps to {expected}");
+        }
+    }
+
     private static async Task StockMappingAsync(Dispatcher dispatcher, XingQueryExecutor executor, FakeBroker sender, CancellationToken token)
     {
         var directory = Directory.CreateTempSubdirectory("dumbtrader-xing-stock-test-");
@@ -735,7 +832,19 @@ internal static class XingQueryChecks
             {
                 case "LoadFromResFile": _code = System.IO.Path.GetFileNameWithoutExtension((string)args![0]!); return true;
                 case "ClearBlockdata": _input.Clear(); return null;
-                case "SetFieldData": _input[(string)args![1]!] = (string)args[3]!; return null;
+                case "SetFieldData":
+                    var blockName = (string)args![0]!;
+                    var fieldName = (string)args[1]!;
+                    if (_code.Length > 0 && File.Exists(Path.Combine(AppContext.BaseDirectory, "Res", _code + ".res")))
+                    {
+                        var schema = XingTrResource.Load(_code);
+                        var block = schema.Blocks.FirstOrDefault(b => b.Name == blockName && b.Input)
+                            ?? throw new InvalidOperationException($"Unknown input block {_code}.{blockName}");
+                        if (!block.Fields.Any(f => f.Name == fieldName))
+                            throw new InvalidOperationException($"Unknown input field {_code}.{blockName}.{fieldName}");
+                    }
+                    _input[fieldName] = (string)args[3]!;
+                    return null;
                 case "Request": Broker.Publish(new(_code, (bool)args![0]!, new(_input), this)); return 0;
                 case "GetTRCountLimit": return 1;
                 case "GetTRCountRequest":
