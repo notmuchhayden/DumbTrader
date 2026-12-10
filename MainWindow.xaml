@@ -8,6 +8,7 @@
         xmlns:views="clr-namespace:DumbTrader.Views"
         mc:Ignorable="d"
         Title="DumbTrader"
+        Icon="pack://application:,,,/Assets/dumbtrader.ico"
         Width="1500" Height="900" MinWidth="1080" MinHeight="720"
         Background="{DynamicResource Brush.Background}"
         FontFamily="{StaticResource AppFont}" Foreground="{DynamicResource Brush.TextPrimary}"

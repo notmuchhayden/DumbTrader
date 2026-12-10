@@ -7,6 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <PlatformTarget>x86</PlatformTarget>
+    <ApplicationIcon>Assets\dumbtrader.ico</ApplicationIcon>
     <DefaultItemExcludes>$(DefaultItemExcludes);**\obj\**;**\bin\**;artifacts\**;installer\**;DumbTrader.McpHost\**;DumbTrader.Charts\**;DumbTrader.Charts.Demo\**;DumbTrader.TrInventory\**</DefaultItemExcludes>
     <TrInventoryOutput>$(BaseIntermediateOutputPath)$(Configuration)\$(TargetFramework)\broker-tr-inventory.json</TrInventoryOutput>
   </PropertyGroup>
@@ -72,6 +73,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="MarketRead.Tests" />
     <None Remove="Assets\splash.png" />
+    <None Remove="Assets\dumbtrader.ico" />
+    <None Remove="Assets\dumbtrader.png" />
     <Compile Remove="strategy\**\*.cs" />
     <Compile Remove="tests\**\*.cs" />
     <Compile Remove="artifacts\**\*.cs" />
@@ -79,6 +82,8 @@
   </ItemGroup>
   
   <ItemGroup>
+    <Resource Include="Assets\dumbtrader.ico" />
+    <Resource Include="Assets\dumbtrader.png" />
     <Content Include="Assets\splash.png">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>

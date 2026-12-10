@@ -7,6 +7,7 @@
         xmlns:vm="clr-namespace:DumbTrader.ViewModels"
         mc:Ignorable="d"
         Title="DumbTrader 로그인" SizeToContent="Height" Width="390"
+        Icon="pack://application:,,,/Assets/dumbtrader.ico"
         Background="{DynamicResource Brush.Background}" FontFamily="{StaticResource AppFont}"
         WindowStartupLocation="CenterScreen"
         ResizeMode="NoResize">

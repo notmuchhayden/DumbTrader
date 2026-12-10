@@ -24,6 +24,7 @@ internal sealed class FilterRegistrationWindow : Window
     {
         _store = store; _services = services;
         Title = "진입 필터 실험 등록"; Width = 690; Height = 720; MinHeight = 460; MinWidth = 510;
+        Icon = App.AppIcon;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/DumbTrader;component/Views/PerformanceTheme.xaml", UriKind.Relative) });
         SetResourceReference(BackgroundProperty, "Perf.Panel");

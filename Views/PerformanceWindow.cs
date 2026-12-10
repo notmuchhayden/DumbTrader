@@ -10,6 +10,7 @@ internal sealed class PerformanceWindow : Window
     internal PerformanceWindow()
     {
         Title = "DumbTrader · 성과 검증";
+        Icon = App.AppIcon;
         Width = 1280;
         Height = 870;
         MinWidth = 880;

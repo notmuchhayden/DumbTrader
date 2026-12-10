@@ -1,6 +1,7 @@
 <Window x:Class="DumbTrader.Views.ExecutionFeeWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="체결 비용 일정" Width="800" Height="510" MinWidth="650" MinHeight="455"
+    Icon="pack://application:,,,/Assets/dumbtrader.ico"
     WindowStartupLocation="CenterOwner" Background="{DynamicResource Perf.Panel}">
     <Window.Resources><ResourceDictionary><ResourceDictionary.MergedDictionaries>
         <ResourceDictionary Source="PerformanceTheme.xaml"/>

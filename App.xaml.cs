@@ -6,6 +6,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Data.Sqlite;
 using System.IO;
 using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace DumbTrader
 {
@@ -17,6 +19,9 @@ namespace DumbTrader
         private MarketPipeBridge? _marketBridge;
         private MarketFeedObserver? _marketFeed;
         public static IServiceProvider? ServiceProvider { get; private set; }
+        private static readonly Lazy<ImageSource> s_appIcon = new(() =>
+            BitmapFrame.Create(new Uri("pack://application:,,,/Assets/dumbtrader.ico", UriKind.Absolute)));
+        internal static ImageSource AppIcon => s_appIcon.Value;
 
         protected override void OnStartup(StartupEventArgs e)
         {

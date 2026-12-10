@@ -32,6 +32,8 @@ Compression=lzma2/normal
 SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x86compatible
+SetupIconFile=..\Assets\dumbtrader.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
 
 [Languages]
 Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"

@@ -1,15 +1,21 @@
 <Window x:Class="DumbTrader.Views.AboutWindow"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="About" Height="220" Width="360" WindowStartupLocation="CenterOwner"
+ Title="About" Height="230" Width="380" WindowStartupLocation="CenterOwner"
+ Icon="pack://application:,,,/Assets/dumbtrader.ico"
  Background="{DynamicResource Brush.Background}">
-    <Grid Margin="12">
+    <Grid Margin="14">
         <StackPanel>
-            <TextBlock x:Name="ProductText" Text="DumbTrader" FontSize="20" FontWeight="Bold" Foreground="{DynamicResource Brush.TextPrimary}" />
-            <TextBlock x:Name="VersionText" Text="Version" Foreground="{DynamicResource Brush.TextSecondary}" Margin="0,6,0,0" />
-            <TextBlock x:Name="CopyrightText" Text="© 2026 DumbTrader" Foreground="{DynamicResource Brush.TextSecondary}" Margin="0,6,0,14" />
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Image Source="pack://application:,,,/Assets/dumbtrader.png" Width="44" Height="44" Margin="0,0,12,0" RenderOptions.BitmapScalingMode="HighQuality" />
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="ProductText" Text="DumbTrader" FontSize="20" FontWeight="Bold" Foreground="{DynamicResource Brush.TextPrimary}" />
+                    <TextBlock x:Name="VersionText" Text="Version" Foreground="{DynamicResource Brush.TextSecondary}" Margin="0,2,0,0" />
+                </StackPanel>
+            </StackPanel>
+            <TextBlock x:Name="CopyrightText" Text="© 2026 DumbTrader" Foreground="{DynamicResource Brush.TextSecondary}" Margin="0,12,0,10" />
             <TextBlock Text="국내주식 및 해외선물 시세·전략·AI 자율 운용 플랫폼" Foreground="{DynamicResource Brush.TextSecondary}" TextWrapping="Wrap" />
-            <Button Width="80" Content="Close" HorizontalAlignment="Right" Margin="0,12,0,0" Click="Close_Click" />
+            <Button Width="80" Content="Close" HorizontalAlignment="Right" Margin="0,14,0,0" Click="Close_Click" />
         </StackPanel>
     </Grid>
 </Window>
