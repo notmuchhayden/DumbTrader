@@ -207,6 +207,7 @@ namespace DumbTrader.Services
                             var quantity = isEntry
                                 ? PositionSizer.SizeSimulationEntry(instrument, seedMoney + ledger.Metrics.NetProfit, bar.Close, maxContracts, supOrder, riskSettings)
                                 : Math.Max(1L, supOrder.Quantity);
+                            if (quantity <= 0) continue;
                             var signalOrder = BarExecution.Signal(replayBar, instrument, action, (int)Math.Min(int.MaxValue, quantity));
                             var signal = new OFutureChartEvent(signalOrder.SignalId, bar.Timestamp, bar.Close,
                                 signalOrder.Requested, action, OFutureChartEventKind.Signal, contract.Symbol, strategy, "모의",

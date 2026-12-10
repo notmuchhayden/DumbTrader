@@ -6,31 +6,40 @@ using System.Text.Json;
 
 namespace DumbTrader.Services;
 
-internal sealed class CodexSupervisorAnalyst(CodexStrategyGenerator codex, StrategyCandidateRepository options,
+internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator codex, StrategyCandidateRepository options,
     BrokerQueryCatalog catalog, SupervisorCatalog strategies, ISupervisorNews news, TimeProvider clock,
     SupervisorStore store, MarketRegimeAnalyzer? regimeAnalyzer = null,
-    ISupervisorReasoningSink? reasoningSink = null) : ISupervisorAnalyst
+    ISupervisorReasoningSink? reasoningSink = null, SupervisorResearchData? data = null, MarketFeedCoordinator? feed = null, SupervisorLab? lab = null) : ISupervisorAnalyst
 {
     private sealed record ToolStep(string Action, string? Query, string? EvidenceId, string? QueryId,
         string? Version, string? InstrumentId, string? StartDate, string? EndDate, string? Category,
-        SupervisorSelection[]? Selections);
+        SupervisorSelection[]? Selections, string[]? Ids = null, int? Offset = null, LabRequest? Experiment = null);
 
     private const string Schema = """
         {
           "type":"object","additionalProperties":false,
           "properties":{
-            "Action":{"type":"string","enum":["finish","search_news","open_source","search_tr","describe_tr","run_tr"]},
+            "Action":{"type":"string","enum":["finish","search_news","open_source","search_tr","describe_tr","run_tr","find_instruments","screen_candidates","compare_instruments","request_backtest"]},
             "Query":{"type":["string","null"]},"EvidenceId":{"type":["string","null"]},
             "QueryId":{"type":["string","null"]},"Version":{"type":["string","null"]},
             "InstrumentId":{"type":["string","null"]},"StartDate":{"type":["string","null"]},
             "EndDate":{"type":["string","null"]},"Category":{"type":["string","null"]},
+            "Experiment":{"type":["object","null"],"additionalProperties":false,"properties":{
+                "Strategy":{"type":"string"},"Filter":{"type":"string","enum":["spread","volume_surge","peer_strength"]},"Threshold":{"type":"number"},
+                "MinTrades":{"type":"integer"},"MaxDrawdown":{"type":"number"},"Parent":{"type":["string","null"]},"PeerId":{"type":["string","null"]},"WaitBars":{"type":"integer"}},
+                "required":["Strategy","Filter","Threshold","MinTrades","MaxDrawdown","Parent","PeerId","WaitBars"]},
+            "Ids":{"type":["array","null"],"items":{"type":"string"}},"Offset":{"type":["integer","null"]},
             "Selections":{"type":["array","null"],"items":{"type":"object","additionalProperties":false,
               "properties":{"InstrumentId":{"type":"string"},"Direction":{"type":"string","enum":["buy","sell","short","hold","watch"]},
                 "StrategyId":{"type":["string","null"]},"Reason":{"type":"string"},
-                "EvidenceIds":{"type":"array","items":{"type":"string"}}},
-              "required":["InstrumentId","Direction","StrategyId","Reason","EvidenceIds"]}}
+                "EvidenceIds":{"type":"array","items":{"type":"string"}},
+                "Recheck":{"type":["object","null"],"additionalProperties":false,"properties":{
+                    "IntervalMinutes":{"type":"integer"},"MaxSpreadTicks":{"type":["number","null"]},
+                    "MinVolume":{"type":["number","null"]},"ExpiresMinutes":{"type":"integer"}},
+                  "required":["IntervalMinutes","MaxSpreadTicks","MinVolume","ExpiresMinutes"]}} ,
+              "required":["InstrumentId","Direction","StrategyId","Reason","EvidenceIds","Recheck"]}}
           },
-          "required":["Action","Query","EvidenceId","QueryId","Version","InstrumentId","StartDate","EndDate","Category","Selections"]
+          "required":["Action","Query","EvidenceId","QueryId","Version","InstrumentId","StartDate","EndDate","Category","Selections","Ids","Offset","Experiment"]
         }
         """;
 
@@ -69,6 +78,7 @@ internal sealed class CodexSupervisorAnalyst(CodexStrategyGenerator codex, Strat
             account.Orders.Any(order => order.Symbol == row.Symbol && order.Remaining > 0))
             .Select(row => row.Id).Concat(movers.Keys).ToHashSet(StringComparer.Ordinal);
 
+        if(universe.ReviewContext is not null) wanted.UnionWith(relevant.Select(i=>i.Id));
         await LoadAsync("GDELT", () => news.SearchAsync(market == "Stock"
             ? "(KOSPI OR KOSDAQ OR Korea) (shares OR earnings OR stocks)"
             : "(futures OR commodities) (market OR price)", token)).ConfigureAwait(false);
@@ -109,7 +119,7 @@ internal sealed class CodexSupervisorAnalyst(CodexStrategyGenerator codex, Strat
             .ToArray();
 
         var analyzer = regimeAnalyzer ?? new MarketRegimeAnalyzer();
-        var regimes = await analyzer.AnalyzeCandidatesAsync(market, wantedInstruments, movers, strategies, token).ConfigureAwait(false);
+        var regimes = new Dictionary<string,CandidateRegimeSummary>(await analyzer.AnalyzeCandidatesAsync(market, wantedInstruments, movers, strategies, token).ConfigureAwait(false));
 
         foreach (var row in movers.Values.Where(row => row.LastPrice > 0 && row.Volume > 0))
         {
@@ -120,9 +130,28 @@ internal sealed class CodexSupervisorAnalyst(CodexStrategyGenerator codex, Strat
             { InstrumentId = row.Instrument.Id, SupportsEntry = true };
         }
 
+        var recentExperiments = lab is null ? Array.Empty<string>() : store.LabStatus(account.Account.Key);
         var usedTr = new HashSet<string>(StringComparer.Ordinal);
         var trace = new List<object>();
         var reads = 0;
+        var cacheHits = 0;
+        bool Reserve()
+        {
+            while (!token.IsCancellationRequested && StillSameSession())
+            {
+                var used = Volatile.Read(ref reads);
+                if (used >= 5) return false;
+                if (Interlocked.CompareExchange(ref reads, used + 1, used) == used) return true;
+            }
+            return false;
+        }
+        void CountResult(BrokerQueryResult result)
+        {
+            if (result.Source == "xing_cache") Interlocked.Increment(ref cacheHits);
+        }
+        Task<(DateTimeOffset At, SupervisorSelection[] Picks)?>? basicDecision = null;
+        var cohort = wantedInstruments.Where(i => !account.Positions.ContainsKey(i.Symbol) &&
+            !account.Orders.Any(o => o.Symbol == i.Symbol && o.Remaining > 0)).OrderBy(i => i.Id).Take(12).ToArray();
         var sessionId = Guid.NewGuid();
         reasoningSink?.BeginSession(new AiReasoningSessionLog(
             sessionId,
@@ -139,8 +168,26 @@ internal sealed class CodexSupervisorAnalyst(CodexStrategyGenerator codex, Strat
             null));
 
         bool StillSameSession() => catalog.SessionEpoch == account.Epoch;
+        async Task<ResearchReading> HydrateAsync(string id,int interval,string tag)
+        {
+            var item=universe.Instruments[id]; wanted.Add(id);
+            var reading=await ReadResearchAsync(item,interval,Reserve,StillSameSession,token,CountResult).ConfigureAwait(false);
+            if(reading.Bars.LastOrDefault() is { } last)
+            {
+                var candidate=marketCandidates.FirstOrDefault(c=>c.Instrument.Id==id) ?? new SupervisorCandidate(item,last.Close,null,null);
+                movers[id]=candidate with {BestBid=reading.Bid,BestAsk=reading.Ask};
+                regimes[id]=MarketRegimeAnalyzer.EvaluateFromBars(market,reading.Bars,$"{interval}m",movers[id],strategies);
+            }
+            var eid=$"market/research/{tag}/{id}"; var at=clock.GetUtcNow();
+            evidence[eid]=new(eid,$"비교 시세 {id}",null,reading.BookAt,at,JsonSerializer.Serialize(ResearchReading.Compare([reading],at,interval)))
+            {InstrumentId=id,SupportsEntry=reading.Issue is null && reading.Spread.HasValue && reading.BookAt<=at && at-reading.BookAt<=TimeSpan.FromSeconds(5) && reading.Bars.LastOrDefault() is { } b && at-b.ClosedAt<=TimeSpan.FromMinutes(interval+2)};
+            return reading;
+        }
         try
         {
+            if (data is not null)
+                foreach (var i in wantedInstruments.Where(i => !movers.ContainsKey(i.Id)).Take(1))
+                    await HydrateAsync(i.Id,5,"initial");
             for (var round = 0; round < 8; round++)
             {
                 if (!StillSameSession()) throw new InvalidOperationException("운용안 분석 중 Xing 로그인 세션이 변경되었습니다.");
@@ -172,7 +219,7 @@ internal sealed class CodexSupervisorAnalyst(CodexStrategyGenerator codex, Strat
                    - 상승 추세·눌림목이 유효하면 보유 관리를 지원하는 전략(hold 또는 기존 전략)을 유지한다.
                 3. 국면(Regime) × 전략(Strategies) 정밀 매칭 (AvoidWhen 엄수):
                    - 각 전략의 EntryRule, ExitRule, BestFor, AvoidWhen을 반드시 대조한다.
-                   - OpeningBreakout/Breakout/SqueezeBreakout: 돌파 국면에 우선 사용(변동성 수축 후 거래량 급증 돌파는 squeeze-breakout)하되, 당일 이미 과열(+15% 이상 급등)되었거나 20봉 위치가 95% 초과로 이격이 과도하면 추격 대신 pullback-long, vwap-reclaim 또는 watch를 선택한다.
+                   - OpeningBreakout/Breakout/SqueezeBreakout: 돌파 국면에 우선 사용(변동성 수축 후 거래량 급증 돌파는 squeeze-breakout)하되, 20봉 위치가 100%를 넘는 것은 고점 돌파의 정의다. 위치만으로 배제하지 않는다. 당일 이미 과열(+15% 이상 급등)되었다면 추격 대신 pullback-long, vwap-reclaim 또는 watch를 선택한다.
                    - PullbackLong/VwapReclaim: TrendUp/Pullback 국면에서 단기 이평 눌림 재상승은 pullback-long, 장중 수급 동반 VWAP 지지 반등은 vwap-reclaim을 선택한다.
                    - TrendLong: 정배열 상승 추세 초입~중반에 선택한다.
                    - Range/MeanReversionLong: Range 국면에서 박스 폭이 충분(BoxWidthPct >= 3%)하고 하단 부근이면 range, 단기 과매도(RSI/볼린저 하단) 투매 후 양봉 반전은 mean-reversion-long을 선택한다(악재 급락 추격 금지).
@@ -184,13 +231,17 @@ internal sealed class CodexSupervisorAnalyst(CodexStrategyGenerator codex, Strat
                    - 주문 가격·수량은 직접 지정하지 않는다(실행 엔진이 계좌 예산과 리스크 한도로 계산).
                 5. 도구 호출 및 토큰 효율:
                    - Candidates에 Quote와 Regime이 이미 포함되어 있으므로, 유망 소수 종목의 분봉·수급 상세 확인이 꼭 필요할 때만 search_tr → describe_tr → run_tr을 순서대로 쓴다.
+                   - find_instruments는 Query에 상품·코드·이름, Category에 거래소, StartDate/EndDate에 계약월(yyyy-MM)을 받아 마스터에서 찾는다. screen_candidates는 Category=volume/surge/change/value로 관측 종목을 정렬한다. Offset으로 다음 페이지를 읽는다. 국내주식은 InstrumentId를 지정해 그 종목과 같은 업종에서 검색한다. 미분류 종목은 비교 조회하면 업종이 수집된다.
+                   - compare_instruments는 Ids의 1~2개 표준 ID(목록 밖 마스터 종목 포함), Category에 1/5/10분, Query에 목적을 받는다. 누락·호가 시차·공통 완성봉을 확인한다.
+                   - 재확인이 필요하면 watch 선택에 Recheck를 포함한다. 지정 주기(1/5/10분) 완성 시 거래량 하한 및/또는 5초 내 호가 스프레드 상한(틱)을 확인하고 1~120분 후 만료한다.
+                   - 반복 신호·관망에 검증할 가설이 있으면 request_backtest를 선택한다. Query=가설, InstrumentId, EvidenceId, StartDate/EndDate(과거), Experiment에서 카탈로그 전략, 원신호 대비 바꿀 조건(spread=최대 틱, volume_surge=이전 20봉 대비 최소 배수, peer_strength=동종종목 같은 봉 최소 등락%), WaitBars(0~3), 최소 거래수와 최대낙폭(비율)을 고정한다. 통과 후 전진 모의, 자료 부족은 수집 대기다. RecentExperiments에 자료 부족 실험이 있으면 보충 가능한 데이터·기간을 확인해 같은 계열 후속 실험에 Parent를 지정한다.
                    - search_news에는 짧은 검색어 Query를, open_source에는 기존 EvidenceId를 쓴다.
                    - 조회할 때 Selections는 null로 두고, finish에서는 Selections만 채운다.
                    - Reason은 한국어로 구체적인 국면 수치·수급·뉴스 근거와 선택한 전략의 적합성을 간결히 적는다.
                 """ + "\n" + JsonSerializer.Serialize(new
                 {
-                    market, ObservedAt = account.ObservedAt, LocalTimeKst = kstTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), AccountFunds = account.Funds,
-                    Candidates = candidates, Universe = universe.Status,
+                    market, ReviewContext = universe.ReviewContext, ObservedAt = account.ObservedAt, LocalTimeKst = kstTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), AccountFunds = account.Funds,
+                    Candidates = candidates, Universe = universe.Status, RecentExperiments = recentExperiments,
                     Strategies = strategies.Strategies.Values.Where(strategy => strategy.Markets.Contains(market)).ToArray(),
                     Sources = evidence.Values.Where(item => item.Url is null || evidence.Count <= 70 ||
                         candidates.Any(row => item.Data.Contains($"[{universe.Instruments[row.Id].Symbol}]", StringComparison.Ordinal)) ||
@@ -200,6 +251,24 @@ internal sealed class CodexSupervisorAnalyst(CodexStrategyGenerator codex, Strat
                     RemainingCalls = 7 - round
                 }, JsonSerializerOptions.Web);
 
+            if (round == 0 && universe.CompareResearch && cohort.Length > 0)
+            {
+                feed?.ObserveResearch(cohort, began.AddMinutes(40));
+                var initialIds = wanted.ToHashSet(StringComparer.Ordinal);
+                var initialEvidence = new Dictionary<string, SupervisorEvidence>(evidence);
+                async Task<(DateTimeOffset, SupervisorSelection[])?> BasicAsync()
+                {
+                    try
+                    {
+                        var result = await new CodexStrategyGenerator(options).ExecuteAsync<ToolStep>(Guid.NewGuid(),
+                            prompt + "\n기본 자료로 판단하고 지금 finish만 반환한다.", settings, preferences.Effort, Schema, 64 * 1024,
+                            v => v.Action == "finish" && ValidSelections(v.Selections, account, universe, initialIds, initialEvidence, strategies), token);
+                        return (clock.GetUtcNow(), result.Selections!);
+                    }
+                    catch (Exception ex) { Trace.TraceWarning("기본 자료 비교 관측 실패: {0}", ex.GetType().Name); return null; }
+                }
+                basicDecision = BasicAsync();
+            }
             var input = round == 7 ? prompt + "\n마지막 호출이다. 확보한 정보로 finish만 반환한다." : prompt;
             var step = await codex.ExecuteAsync<ToolStep>(Guid.NewGuid(), input, settings, preferences.Effort, Schema, 64 * 1024,
                 value => value.Action == "finish"
@@ -207,8 +276,14 @@ internal sealed class CodexSupervisorAnalyst(CodexStrategyGenerator codex, Strat
                     : round < 7 && value.Selections is null, token).ConfigureAwait(false);
             if (step.Action == "finish")
             {
-                var plans = step.Selections!.Select(selection => new SupervisorPlan(account.Account.Key, selection, began, expires,
-                    selection.EvidenceIds.Select(id => evidence[id]).ToArray())).ToArray();
+                var selections = step.Selections!.ToDictionary(p => p.InstrumentId, StringComparer.Ordinal);
+                var plans = wanted.Select(id =>
+                {
+                    var selection = selections.GetValueOrDefault(id) ?? new SupervisorSelection(id, "watch", null, "AI 미선정", []);
+                    var baseline = regimes.GetValueOrDefault(id)?.RecommendedStrategies.FirstOrDefault();
+                    return new SupervisorPlan(account.Account.Key, selection, began, expires,
+                        selection.EvidenceIds.Select(key => evidence[key]).ToArray()) { RuleStrategyId = baseline };
+                }).ToArray();
                 var actionable = plans.Where(p => p.Selection.Direction != "watch").ToArray();
                 var watchCount = plans.Length - actionable.Length;
                 var summary = $"총 {plans.Length}건 평가 · 전략 배정 {actionable.Length}건 · 관망 {watchCount}건";
@@ -224,6 +299,20 @@ internal sealed class CodexSupervisorAnalyst(CodexStrategyGenerator codex, Strat
                 reasoningSink?.AppendStep(sessionId, new AiReasoningStepLog(
                     round + 1, clock.GetUtcNow(), "finish", summary, finishDetail, roundWatch.ElapsedMilliseconds));
                 reasoningSink?.CompleteSession(sessionId, clock.GetUtcNow(), "완료", warnings, summary);
+                var finished = clock.GetUtcNow();
+                if (basicDecision is not null && await basicDecision is { } basic && StillSameSession() && !token.IsCancellationRequested)
+                {
+                    ResearchArm Arm(SupervisorSelection? selection, DateTimeOffset at) => new(selection?.Direction ?? "watch",
+                        selection?.StrategyId, selection?.Reason ?? "AI 미선정", selection?.EvidenceIds ?? [], at);
+                    var localHour = kstTime.Hour;
+                    string session = market == "Stock" ? (kstTime.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday)
+                        && kstTime.TimeOfDay >= TimeSpan.FromHours(9) && kstTime.TimeOfDay < TimeSpan.FromHours(15.5) ? "정규장 시간대" : "정규장 외 시간대")
+                        : $"KST {localHour / 6 * 6:00}~{localHour / 6 * 6 + 6:00}시";
+                    store.SaveOpportunities(cohort.Select(i => new ResearchOpportunity(sessionId.ToString("N") + "/" + i.Id, account.Account.Key,
+                        i, began, session, settings.Model, preferences.Effort, round + 1, reads, cacheHits,
+                        market == "Stock" ? settings.StockCosts : settings.Costs,
+                        Arm(basic.Picks.FirstOrDefault(p => p.InstrumentId == i.Id), basic.At), Arm(selections.GetValueOrDefault(i.Id), finished))));
+                }
                 return plans;
             }
 
@@ -233,10 +322,72 @@ internal sealed class CodexSupervisorAnalyst(CodexStrategyGenerator codex, Strat
                 string? stepDetail = null;
                 switch (step.Action)
                 {
+                    case "request_backtest" when lab is not null && step.Experiment is { } experiment && step.InstrumentId is { } subject && wanted.Contains(subject) &&
+                        step.EvidenceId is { } ek && evidence.TryGetValue(ek,out var proof) && proof.InstrumentId==subject && step.Query is {Length:>3 and <=500} hypothesis:
+                        var job=await lab.RegisterAsync(account.Account.Key,sessionId,universe.Instruments[subject],experiment.PeerId is { } peer?universe.Instruments.GetValueOrDefault(peer):null,
+                            hypothesis,proof,experiment,step.StartDate,step.EndDate,token).ConfigureAwait(false);
+                        trace.Add(new {step.Action,job});stepSummary=$"백테스트 등록 {job[..10]}";break;
+                    case "find_instruments":
+                    {
+                        var query = step.Query?.Trim() ?? "";
+                        var hits = relevant.Where(i => (step.Category is null || i.Exchange.Equals(step.Category,StringComparison.OrdinalIgnoreCase)) &&
+                            (step.StartDate is null || string.CompareOrdinal(i.ContractMonth,step.StartDate)>=0) &&
+                            (step.EndDate is null || string.CompareOrdinal(i.ContractMonth,step.EndDate)<=0) &&
+                            new[]{i.Id,i.Name,i.BaseProductCode}.Any(v=>v?.Contains(query,StringComparison.OrdinalIgnoreCase)==true))
+                            .OrderBy(i=>i.ContractMonth).ThenBy(i=>i.Id,StringComparer.Ordinal).ToArray();
+                        var offset=Math.Clamp(step.Offset??0,0,hits.Length);
+                        trace.Add(new {step.Action,total=hits.Length,next=offset+20<hits.Length?(int?)(offset+20):null,rows=hits.Skip(offset).Take(20)});
+                        break;
+                    }
+                    case "screen_candidates":
+                    {
+                        Func<SupervisorCandidate,decimal?> metric = step.Category switch { "surge"=>r=>r.VolumeSurgePercent,"change"=>r=>r.ChangePercent,"value"=>r=>r.TradingValue,"volume" or null=>r=>r.Volume,_=>throw new InvalidOperationException("지원하지 않는 정렬 지표")};
+                        var sector=step.InstrumentId is { } anchor && market=="Stock" && universe.Instruments.ContainsKey(anchor) ? await ReadSectorAsync(anchor,Reserve,StillSameSession,token,CountResult) : null;
+                        var sectors=store.SectorsAt(clock.GetUtcNow());
+                        if(sector is not null)
+                        {
+                            foreach(var candidate in marketCandidates.Where(c=>!sectors.ContainsKey(c.Instrument.Id))
+                                .OrderByDescending(metric).Take(2))
+                                await ReadSectorAsync(candidate.Instrument.Id,Reserve,StillSameSession,token,CountResult);
+                            sectors=store.SectorsAt(clock.GetUtcNow());
+                        }
+                        var rows=marketCandidates.Where(r=>step.InstrumentId is null || sector is not null && sectors.GetValueOrDefault(r.Instrument.Id)?.Sector==sector).Where(r=>metric(r).HasValue).OrderByDescending(metric).ThenBy(r=>r.Instrument.Id,StringComparer.Ordinal).ToArray();
+                        var offset=Math.Clamp(step.Offset??0,0,rows.Length);
+                        trace.Add(new {step.Action,universe.ScannedAt,missingMetric=marketCandidates.Count(c=>!metric(c).HasValue),observed=marketCandidates.Length,sector, sectorSource="t3320", mapping=step.InstrumentId is null ? null : sectors.GetValueOrDefault(step.InstrumentId), missingSector=marketCandidates.Count(r=>!sectors.ContainsKey(r.Instrument.Id)),next=offset+20<rows.Length?(int?)(offset+20):null,rows=rows.Skip(offset).Take(20)});
+                        break;
+                    }
+                    case "compare_instruments" when step.Ids is { Length: >0 and <=2 } ids && ids.Distinct().Count()==ids.Length &&
+                        ids.All(i=>universe.Instruments.TryGetValue(i,out var instrument) && instrument.Market==market):
+                    {
+                        var interval=step.Category switch { null or "5"=>5,"1"=>1,"10"=>10,_=>throw new InvalidOperationException("분봉 주기 오류")};
+                        var readings=new List<ResearchReading>();
+                        foreach(var id in ids)
+                        {
+                            readings.Add(await HydrateAsync(id, interval, round.ToString(CultureInfo.InvariantCulture)));
+                            if(market=="Stock") await ReadSectorAsync(id,Reserve,StillSameSession,token,CountResult);
+                        }
+                        var comparisonTime=clock.GetUtcNow();
+                        bool commonFresh=readings.All(r=>r.BookAt is { } t && t<=comparisonTime && comparisonTime-t<=TimeSpan.FromSeconds(5)) &&
+                            readings[0].Bars.Any(b=>b.ClosedAt<=comparisonTime && comparisonTime-b.ClosedAt<=TimeSpan.FromMinutes(interval+2)
+                                && readings.All(r=>r.Bars.Any(other=>other.ClosedAt==b.ClosedAt)));
+                        if(!commonFresh || readings.Any(r=>r.Issue is not null || !r.Spread.HasValue))
+                            foreach(var id in ids)
+                            {
+                                var key=$"market/research/{round}/{id}";
+                                evidence[key]=evidence[key] with {SupportsEntry=false};
+                            }
+                        trace.Add(new {step.Action,step.Query,sectors=market=="Stock"?store.SectorsAt(clock.GetUtcNow()).Where(p=>ids.Contains(p.Key)).ToArray():null,comparison=ResearchReading.Compare(readings.ToArray(),clock.GetUtcNow(),interval)}); break;
+                    }
                     case "search_news" when step.Query is { Length: >= 5 and <= 160 } query:
                         var newsItems = await news.SearchAsync(query, token).ConfigureAwait(false);
                         AddSources(newsItems);
+                        var prev=wanted.ToHashSet();
                         Discover();
+                        var added=wanted.Except(prev).Select(id=>universe.Instruments[id]).ToArray();
+                        foreach(var item in added)
+                            if(marketCandidates.FirstOrDefault(r=>r.Instrument.Id==item.Id) is { } candidate) movers[item.Id]=candidate;
+                        foreach(var entry in await analyzer.AnalyzeCandidatesAsync(market,added,movers,strategies,token).ConfigureAwait(false)) regimes[entry.Key]=entry.Value;
+                        foreach(var item in added.Take(2)) await HydrateAsync(item.Id,5,round.ToString(CultureInfo.InvariantCulture));
                         stepSummary = $"뉴스 검색 \"{query}\" · {newsItems.Length}건";
                         stepDetail = string.Join("\n", newsItems.Take(5).Select(n => $"- {n.Id}: {n.Title}"));
                         break;
@@ -263,14 +414,15 @@ internal sealed class CodexSupervisorAnalyst(CodexStrategyGenerator codex, Strat
                         if (stepDetail.Length > 1000) stepDetail = stepDetail[..1000] + "…";
                         break;
                     case "run_tr" when step.QueryId is { } id && usedTr.Contains(id) && step.Version is { } version &&
-                        step.InstrumentId is { } instrument && wanted.Contains(instrument) && reads++ < 5:
+                        step.InstrumentId is { } instrument && wanted.Contains(instrument) :
                         var result = await catalog.RunAsync(id, version, new(instrument, step.StartDate, step.EndDate, step.Category),
-                            () => StillSameSession() && !token.IsCancellationRequested, token, StillSameSession).ConfigureAwait(false);
+                            Reserve, token, StillSameSession).ConfigureAwait(false);
+                        CountResult(result);
                         var data = JsonSerializer.Serialize(result, JsonSerializerOptions.Web);
                         var evidenceId = $"tr/{round.ToString(CultureInfo.InvariantCulture)}";
                         evidence[evidenceId] = new(evidenceId, $"{result.TrCode} · {instrument} · {result.Status}",
                             null, result.AsOfUtc, result.ReceivedAtUtc ?? clock.GetUtcNow(), data[..Math.Min(data.Length, 12000)])
-                        { InstrumentId = instrument, SupportsEntry = result.Status == "ok" };
+                        { InstrumentId = instrument, SupportsEntry = result.Status == "ok" && id is "stock.etf_nav" or "stock.order_book" or "future.contract_info" or "stock.investor_flow" };
                         trace.Add(new
                         {
                             action = "run_tr",
@@ -330,6 +482,7 @@ internal sealed class CodexSupervisorAnalyst(CodexStrategyGenerator codex, Strat
                 p.EvidenceIds.Length > 8 || p.EvidenceIds.Any(id => id is null || !evidence.ContainsKey(id)) ||
                 p.Direction is not ("buy" or "sell" or "short" or "hold" or "watch"))
                 return false;
+            if(p.Recheck is { } condition && (p.Direction != "watch" || !condition.Valid || !p.EvidenceIds.Any(id => evidence[id].InstrumentId == p.InstrumentId))) return false;
             var target = universe.Instruments[p.InstrumentId];
             if (target.Market != account.Account.Market || p.Direction == "short" && target.Market != "OFuture")
                 return false;

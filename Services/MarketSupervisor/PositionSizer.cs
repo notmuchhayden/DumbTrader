@@ -41,8 +41,6 @@ internal static class PositionSizer
         if (!hasCurrentSymbol && activePositionCount >= settings.MaxConcurrentPositions)
             return (null, $"최대 동시 보유 종목 수({settings.MaxConcurrentPositions}개) 도달로 신규 진입 보류");
 
-        if (!order.AutoSize && order.Quantity > 1)
-            return (order, null);
 
         var availableCash = account.Funds.GetValueOrDefault(quote.Currency);
         var unitCost = quote.Instrument.Market == "Stock" ? order.LimitPrice : quote.EntryMargin;
@@ -69,21 +67,24 @@ internal static class PositionSizer
 
         var finalQty = Math.Min(maxAffordableQty, sizedByBudget);
 
-        // 손절가가 명시된 국내주식의 경우 1회 최대 손실 한도(자산 * MaxRiskPerTradePercent)로 수량 추가 제한
-        if (quote.Instrument.Market == "Stock" && order.StopLossPrice is > 0 and var stopPrice)
-        {
-            var perShareRisk = Math.Abs(order.LimitPrice - stopPrice);
-            if (perShareRisk > 0)
-            {
-                var maxRiskAmount = totalEquity * settings.MaxRiskPerTradePercent;
-                var riskCapQty = (long)decimal.Floor(maxRiskAmount / perShareRisk);
-                if (riskCapQty >= 1)
-                    finalQty = Math.Min(finalQty, riskCapQty);
-            }
-        }
-
-        finalQty = Math.Max(1L, Math.Min(finalQty, maxAffordableQty));
+        if (!order.AutoSize && order.Quantity > 1)
+            finalQty = Math.Min(finalQty, order.Quantity);
+        var riskCap = RiskQuantity(quote.Instrument.Market, order, quote.TickSize, quote.TickValue,
+            totalEquity * settings.MaxRiskPerTradePercent);
+        finalQty = Math.Min(finalQty, riskCap);
+        if (finalQty <= 0)
+            return (null, "손절가·틱 가치 미확인 또는 1단위 예상 손실이 한도를 초과합니다.");
         return (order with { Quantity = finalQty }, null);
+    }
+
+    private static long RiskQuantity(string market, SupervisorScriptOrder order, decimal tick, decimal value, decimal budget)
+    {
+        if (order.StopLossPrice is not > 0)
+            return market == "OFuture" ? 0 : long.MaxValue;
+        var distance = (order.LimitPrice - order.StopLossPrice.Value) * (order.Side == SupervisorOrderSide.Buy ? 1 : -1);
+        if (distance <= 0 || market == "OFuture" && (tick <= 0 || value <= 0)) return 0;
+        var risk = market == "OFuture" ? decimal.Ceiling(distance / tick) * value : distance;
+        return (long)Math.Min(long.MaxValue, decimal.Floor(budget / risk));
     }
 
     public static long SizeSimulationEntry(
@@ -96,19 +97,21 @@ internal static class PositionSizer
     {
         var settings = (rawSettings ?? SupervisorRiskSettings.Default).Normalize();
         if (currentEquity <= 0 || price <= 0 || maxQuantity <= 0)
-            return 1;
+            return 0;
 
         var weight = (double)Math.Clamp(order.AllocationHint ?? 1.0m, 0.1m, 2.0m);
         var unitRequirement = instrument.Market == "OFuture" && instrument.Margin > 0
             ? instrument.Margin
             : price;
-        if (unitRequirement <= 0)
-            return 1;
+        if (unitRequirement <= 0 || currentEquity < unitRequirement)
+            return 0;
 
         var budget = currentEquity * (double)settings.MaxPositionPercent * weight;
         var qty = (long)Math.Floor(budget / unitRequirement);
         if (qty <= 0 && currentEquity >= unitRequirement)
             qty = 1;
-        return Math.Clamp(qty, 1L, maxQuantity);
+        var cap = RiskQuantity(instrument.Market, order, (decimal)instrument.TickSize, (decimal)instrument.TickValue,
+            (decimal)currentEquity * settings.MaxRiskPerTradePercent);
+        return Math.Min(cap, Math.Clamp(qty, 0L, maxQuantity));
     }
 }

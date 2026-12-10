@@ -10,6 +10,11 @@ internal static class SupervisorOrderRules
         < 200_000 => 100, < 500_000 => 500, _ => 1_000
     };
 
+    internal static bool FutureBookAllowsEntry(SupervisorQuote quote, DateTimeOffset now) =>
+        quote.Instrument.Market != "OFuture" || quote.BookObservedAt is { } at && at <= now &&
+        now - at <= TimeSpan.FromSeconds(5) && quote.BestBid > 0 && quote.BestAsk >= quote.BestBid &&
+        quote.TickSize > 0 && quote.BestAsk - quote.BestBid <= 2 * quote.TickSize;
+
     internal static string? Reject(SupervisorAccountState account, SupervisorQuote quote, SupervisorScriptInput input,
         SupervisorScriptOrder order, DateTimeOffset now)
     {
@@ -30,6 +35,8 @@ internal static class SupervisorOrderRules
         }
         if (order.Side == SupervisorOrderSide.Buy ? !input.CanEnterLong : !input.CanEnterShort)
             return "현재 운용안에서 신규 진입을 허용하지 않습니다.";
+        if (!FutureBookAllowsEntry(quote, now))
+            return "최근 5초 양방향 호가 대기 또는 스프레드 2틱 초과";
         var required = quote.Instrument.Market == "Stock" ? order.LimitPrice : quote.EntryMargin;
         return required > 0 && account.Funds.GetValueOrDefault(quote.Currency) / order.Quantity >= required
             ? null : "가용 현금 또는 증거금이 부족합니다.";

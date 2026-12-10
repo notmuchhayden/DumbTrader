@@ -21,6 +21,7 @@ internal sealed class SupervisorCatalog
             !File.Exists(ScriptPath(item.File))))
             throw new InvalidOperationException("전략 카탈로그에 잘못된 등록이 있습니다.");
         Strategies = strategies.ToDictionary(item => item.Id, StringComparer.Ordinal);
+        SourceHashes = strategies.ToDictionary(s => s.Id, s => RoslynScriptRunner.ComputeHash(ReadSource(s)), StringComparer.Ordinal);
     }
 
     internal static SupervisorCatalog? TryLoadDefault()
@@ -38,6 +39,7 @@ internal sealed class SupervisorCatalog
         }
     }
 
+    internal IReadOnlyDictionary<string, string> SourceHashes { get; }
     internal IReadOnlyDictionary<string, SupervisorStrategy> Strategies { get; }
 
     internal static string SimulationFileName(SupervisorStrategy strategy) => $"{SimulationPrefix}{strategy.Id}.cs";

@@ -63,6 +63,14 @@
             <TabItem Header="운용 현황">
                 <views:SupervisorStatusPanel AllInstruments="True"/>
             </TabItem>
+            <TabItem x:Name="ResearchTab" Header="시장 조사"><ScrollViewer Margin="12"><TextBlock x:Name="ResearchResult" TextWrapping="Wrap"/></ScrollViewer></TabItem>
+            <TabItem x:Name="ShadowTab" Header="모의 비교">
+                <StackPanel Margin="16">
+                    <TextBlock FontWeight="SemiBold" Text="규칙과 AI의 진입 성과"/>
+                    <TextBlock Margin="0,6,0,12" TextWrapping="Wrap" Text="분석 전용 운용 중 같은 후보에 1주·1계약을 배정합니다. 신호 이후 처음 관측한 유효 호가로 진입하고 30분 후 호가로 청산합니다. 손익에는 모의 비용이 포함되며 관망은 0으로 집계합니다."/>
+                    <TextBlock x:Name="ShadowResult" TextWrapping="Wrap"/>
+                </StackPanel>
+            </TabItem>
             <TabItem Header="전략 카탈로그">
                 <Grid Margin="8">
                     <Grid.RowDefinitions>

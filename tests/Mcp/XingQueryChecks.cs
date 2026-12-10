@@ -15,9 +15,9 @@ internal static class XingQueryChecks
 {
     private const string Instrument = "Stock/KOSPI/069500";
 
-    internal static async Task RunAsync(bool loadComResources)
+    internal static async Task RunAsync(bool loadComResources, bool researchOnly = false)
     {
-        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(65));
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(researchOnly ? 180 : 80));
         var token = lifetime.Token;
         var ready = new TaskCompletionSource<Dispatcher>(TaskCreationOptions.RunContinuationsAsynchronously);
         var owner = new Thread(() => { ready.SetResult(Dispatcher.CurrentDispatcher); Dispatcher.Run(); }) { IsBackground = true };
@@ -48,6 +48,7 @@ internal static class XingQueryChecks
             new LoggingService(), dispatcher, sender.CreateQuery)).Task;
         try
         {
+            if (researchOnly) { await MarketResearchChecks.RunAsync(executor,token); return; }
             foreach (var code in Resources) Check(XingTrResource.Load(code).Blocks.Any(block => !block.Input), $"response blocks for {code}");
             Check(XingTrResource.Load("o3107").Blocks.Any(block => block.Input && block.Repeated), "repeating input schema");
             Check(XingTrResource.Load("t8407").Blocks.Any(block => block.Name == "t8407OutBlock1" && block.Repeated), "t8407 correct repeated block");
@@ -351,6 +352,20 @@ internal static class XingQueryChecks
         Check(specification.Input["symbol"] == "CUSZ26" && Equals((await future.WaitAsync(token)).Rows.Single()["currency"], "USD"),
             "futures output matches the requested exchange and contract month code");
 
+        var bookInput=new BrokerQueryInput("OFuture/HKEX/CUSZ26@2026-12",null,null,null);
+        var futureBook=catalog.RunAsync("future.order_book",version,bookInput,Reserve,token);
+        var bookRequest=await sender.NextAsync(token);
+        await dispatcher.InvokeAsync(()=>bookRequest.Query.Respond("o3106OutBlock",new(){
+            ["symbol"]="CUSZ26",["offerho1"]="100.25",["offerrem1"]="11",["hotime"]="130503"})).Task;
+        var levels=(await futureBook).Rows.Single();
+        Check(bookRequest.Code=="o3106" && Equals(levels["bestAsk"],100.25m) && levels["bestBid"] is null &&
+            Equals(levels["askSize"],11m) && Equals(levels["quoteTime"],"130503"),"one-sided o3106 preserves raw time and missing bid");
+        var mismatch=catalog.RunAsync("future.order_book",version,bookInput with{InstrumentId="OFuture/HKEX/CUSH27@2027-03"},Reserve,token);
+        var wrong=await sender.NextAsync(token);
+        await dispatcher.InvokeAsync(()=>wrong.Query.Respond("o3106OutBlock",new(){["symbol"]="CUSZ26",["bidho1"]="100"})).Task;
+        try { await mismatch; throw new InvalidOperationException("cross-contract book accepted"); }
+        catch(XingQueryException e) when(e.Code=="response_error") { }
+
         Task Respond(Sent request) => dispatcher.InvokeAsync(() => request.Query.Respond("t1101OutBlock",
             new() { ["shcode"] = "005930", ["offerho1"] = "70100" })).Task;
     }
@@ -394,8 +409,10 @@ internal static class XingQueryChecks
                 "market grants cannot search broker tools");
             Check((await Call(first, "run_broker_query", new { arguments = new { instrumentId = Instrument, password = "test" } }))
                 .Error?.Code == "INVALID_ARGUMENT", "raw fields cannot be passed through the broker MCP tool");
-            Check(Data(await Call(first, "search_broker_queries", new { query = "", market = "OFuture" }))[0]
-                .GetProperty("queryId").GetString() == "future.contract_info", "broker search filters by market");
+            var futureQueries = Data(await Call(first, "search_broker_queries", new { query = "", market = "OFuture" }))
+                .EnumerateArray().Select(row => row.GetProperty("queryId").GetString()).ToArray();
+            Check(futureQueries.Contains("future.contract_info") && futureQueries.Contains("future.order_book") &&
+                futureQueries.All(id => id?.StartsWith("future.", StringComparison.Ordinal) == true), "broker search filters by market");
             const string queryId = "stock.market_alert";
             var version = CatalogVersion(catalog, queryId);
             object Args(string? cursor = null, string category = "halt")

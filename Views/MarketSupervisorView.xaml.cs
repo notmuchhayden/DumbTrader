@@ -312,6 +312,18 @@ public partial class MarketSupervisorView : UserControl
         Auto.IsEnabled = running;
         ReanalyzeButton.IsEnabled = running;
         ResetKillSwitchButton.Visibility = summary.KillSwitchActive ? Visibility.Visible : Visibility.Collapsed;
+        if (ResearchTab.IsSelected)
+        {
+            var items=_supervisor.Accounts.SelectMany(a=>_store.ResearchStatus(a.Key,DateTimeOffset.UtcNow).Concat(_store.LabStatus(a.Key))).ToArray();
+            ResearchResult.Text=items.Length==0?"재확인 조건 및 조사 결과 대기":string.Join("\n",items);
+        }
+        if (ShadowTab.IsSelected)
+        {
+            var results = _supervisor.Accounts.SelectMany(a => _store.ShadowSummary(a.Key).Concat(_store.OpportunityStatus(a.Key))).ToArray();
+            var bars = _supervisor.BarChecks;
+            ShadowResult.Text = (results.Length == 0 ? "선택한 계좌의 비교 신호를 기다리는 중입니다." : string.Join("\n\n", results)) +
+                $"\n\n이번 실행의 서버 봉 대조 {bars.Checked}건 · OHLCV 수정 {bars.Corrected}건";
+        }
         RefreshReasoningLogs();
     }
 

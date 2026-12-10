@@ -72,6 +72,7 @@ internal sealed partial class XingSupervisorBroker
                 var exchange = parts.Length >= 2 ? parts[1] : "KRX";
                 return new SupervisorInstrument(id, "Stock", row.shcode, row.hname, exchange, null)
                 {
+                    Currency = "KRW",
                     IsEtf = row.etfgubun == "1",
                     IsWatchlist = watchlistStockSymbols.Contains(row.shcode)
                 };
@@ -187,7 +188,7 @@ internal sealed partial class XingSupervisorBroker
 
         return new SupervisorUniverse(market, tradableCandidates, status)
         {
-            RawScannedCount = mergedCandidates.Length
+            RawScannedCount = mergedCandidates.Length, ScannedAt = clock.GetUtcNow()
         };
     }
 
@@ -394,6 +395,8 @@ internal sealed partial class XingSupervisorBroker
         if (marker < 0 || MarketTime.FutureZone(row.ExchangeCode.Trim().ToUpperInvariant()) is null) return null;
         return new(id, "OFuture", row.Symbol, row.Name, row.ExchangeCode.Trim().ToUpperInvariant(), id[(marker + 1)..])
         {
+            MasterTick = (decimal)row.TickSize, TickValue = (decimal)row.TickValue, Margin = (decimal)row.OpeningMargin,
+            Currency = row.CurrencyCode,
             BaseProductCode = string.IsNullOrWhiteSpace(row.BaseProductCode) ? null : row.BaseProductCode.Trim(),
             IsWatchlist = isWatchlist
         };
@@ -470,6 +473,7 @@ internal sealed partial class XingSupervisorBroker
             {
                 Tradable = at is not null && sessionOpen && book && floor > 0 && price >= floor && price <= ceiling,
                 IsFund = fund,
+                BookObservedAt = at,
                 BestBid = bid,
                 BestAsk = ask
             };
@@ -500,8 +504,7 @@ internal sealed partial class XingSupervisorBroker
             {
                 Tradable = at is not null && opened <= now && now < closed && day < lastDay && day < expiry,
                 EntryMargin = Math.Max(Decimal(q, block, "OpngMgn"), Decimal(q, block, "MntncMgn")),
-                BestBid = price,
-                BestAsk = price
+                TickValue = SafeDecimal(q, block, "MnChgAmt") ?? 0m
             };
         }, token);
 

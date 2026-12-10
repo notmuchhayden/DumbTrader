@@ -25,7 +25,7 @@ internal sealed record SupervisorPositionProtection(
     decimal TroughPrice,
     DateTimeOffset UpdatedAt);
 
-internal sealed class SupervisorStore
+internal sealed partial class SupervisorStore
 {
     private readonly string _connectionString;
 
@@ -50,6 +50,19 @@ internal sealed class SupervisorStore
             CREATE TABLE IF NOT EXISTS SupervisorAssignmentHistory (
                 Account TEXT NOT NULL, Instrument TEXT NOT NULL, Applied INTEGER NOT NULL, Strategy TEXT NOT NULL,
                 SourceHash TEXT NOT NULL, Body TEXT NOT NULL, PRIMARY KEY (Account, Instrument, Applied));
+            CREATE TABLE IF NOT EXISTS SupervisorShadowPairs (
+                Account TEXT NOT NULL, Instrument TEXT NOT NULL, Issued INTEGER NOT NULL, State TEXT NOT NULL,
+                Body TEXT NOT NULL, PRIMARY KEY(Account, Instrument, Issued));
+            CREATE UNIQUE INDEX IF NOT EXISTS SupervisorShadowActive ON SupervisorShadowPairs(Account,Instrument)
+                WHERE State IN ('signal','open');
+            CREATE TABLE IF NOT EXISTS SupervisorResearchPairs(Id TEXT PRIMARY KEY,Account TEXT,Due INTEGER,Done INTEGER,Body TEXT);
+            CREATE INDEX IF NOT EXISTS IX_ResearchPairs_Due ON SupervisorResearchPairs(Account,Done,Due);
+            CREATE TABLE IF NOT EXISTS SupervisorLabs(Id TEXT PRIMARY KEY,Account TEXT,Created INTEGER,Spec TEXT,State TEXT,Next INTEGER,Claim TEXT,Frozen TEXT,Report TEXT,Reason TEXT);
+            CREATE INDEX IF NOT EXISTS IX_Labs_Work ON SupervisorLabs(Account,State,Next);
+            CREATE TABLE IF NOT EXISTS SupervisorLabForward(Id TEXT, Start INTEGER, End INTEGER, Report TEXT, PRIMARY KEY(Id,Start));
+            CREATE TABLE IF NOT EXISTS SupervisorLabWindows(Id TEXT PRIMARY KEY,Instrument TEXT,Start INTEGER,End INTEGER);
+            CREATE TABLE IF NOT EXISTS SupervisorSectors(Instrument TEXT, Seen INTEGER, Sector TEXT, PRIMARY KEY(Instrument,Seen));
+            CREATE TABLE IF NOT EXISTS SupervisorReviewLog(Account TEXT,Instrument TEXT,Issued INTEGER,Event INTEGER,Body TEXT,PRIMARY KEY(Account,Instrument,Issued,Event));
             CREATE TABLE IF NOT EXISTS SupervisorOrders (
                 Account TEXT NOT NULL, Instrument TEXT NOT NULL, Bar INTEGER NOT NULL, At INTEGER NOT NULL,
                 Body TEXT NOT NULL, PRIMARY KEY (Account, Instrument, Bar));

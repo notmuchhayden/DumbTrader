@@ -24,6 +24,9 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
     // The output projection is explicit. Resource discovery alone cannot authorize a broker operation.
     private static readonly BrokerQueryDefinition[] Definitions =
     [
+        new("stock.sector","t3320","기업 업종 분류","업종 동종 종목 업종명 sector industry","t3320InBlock","t3320OutBlock",
+            [new("upgubunnm","sector","name")],["instrumentId"],[new("gicode","prefixedSymbol")],
+            "기업 기본정보 조회 시점의 업종 대분류",SymbolField:"gicode",SymbolHeader:"t3320OutBlock1",FreshSeconds:3600),
         new("stock.investor_flow", "t1702", "종목별 외국인·기관 순매수", "수급 투자자 순매수 외국인 외인 기관 investor flow",
             "t1702InBlock", "t1702OutBlock1",
             [new("date", "tradeDate", "YYYYMMDD"), new("tjj0016", "foreignNet", "주", true),
@@ -60,6 +63,13 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
              new("comp_yn", "constant", "Y"), new("sujung", "constant", "Y")],
             "한국 날짜 YYYY-MM-DD, 최근 31일 이내 구간. 당일 행은 장중 미확정 값일 수 있음",
             SymbolField: "shcode", FreshSeconds: 60, SymbolHeader: "t8410OutBlock", Compressed: true),
+        new("future.order_book", "o3106", "해외선물 최우선 호가·잔량", "해외선물 호가 스프레드 잔량 futures spread order book",
+            "o3106InBlock", "o3106OutBlock", [new("symbol", "symbol", "code"), new("price", "price", "quote units", true),
+             new("offerho1", "bestAsk", "quote units", true), new("bidho1", "bestBid", "quote units", true),
+             new("offerrem1", "askSize", "contracts", true), new("bidrem1", "bidSize", "contracts", true),
+             new("hotime", "quoteTime", "broker HHmmss")], ["instrumentId"], [new("symbol","symbol")],
+            "마스터에서 거래소와 계약월을 확인한 표준 계약 ID. 호가 수신 시각은 hotime 원문과 구분.",
+            SymbolField: "symbol", Market: "OFuture", FreshSeconds: 5),
         new("future.contract_info", "o3105", "해외선물 계약 명세와 최근 체결", "선물 계약월 만기 호가단위 통화 recent futures contract",
             "o3105InBlock", "o3105OutBlock",
             [new("Symbol", "symbol", "code"), new("ExchCd", "exchange", "exchange code"), new("CrncyCd", "currency", "ISO currency"),
@@ -96,7 +106,7 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
             SymbolField: "shcode", Market: "OFuture", FreshSeconds: 20, SymbolHeader: "o3103OutBlock")
     ];
 
-    private static string Version
+    internal static string Version
     {
         get
         {
@@ -207,9 +217,15 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
                 {
                     pageCount++;
                     received = response.ReceivedAtUtc;
+                    bool MatchesSymbol(string echoed)
+                    {
+                        var value=echoed.Trim();
+                        return value.Equals(symbol,StringComparison.OrdinalIgnoreCase) ||
+                            definition.Id=="stock.sector" && value.Equals("A"+symbol,StringComparison.OrdinalIgnoreCase);
+                    }
                     if (definition.SymbolHeader is { } identityBlock &&
                         response.GetBlockCount(definition.Output) != 0 &&
-                        !response.GetFieldData(identityBlock, definition.SymbolField!, 0).Trim().Equals(symbol, StringComparison.OrdinalIgnoreCase))
+                        !MatchesSymbol(response.GetFieldData(identityBlock, definition.SymbolField!, 0)))
                         throw new XingQueryException("response_error", "응답의 종목이 요청과 일치하지 않습니다.");
                     for (var row = 0; row < response.GetBlockCount(definition.Output); row++)
                     {
@@ -264,7 +280,7 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
     {
         var arguments = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["symbol"] = symbol, ["exchangeGroup"] = exchange switch { "KOSPI" => "1", "KOSDAQ" => "2", _ => "0" }
+            ["symbol"] = symbol, ["prefixedSymbol"] = "A" + symbol, ["exchangeGroup"] = exchange switch { "KOSPI" => "1", "KOSDAQ" => "2", _ => "0" }
         };
         if (definition.Parameters.Contains("startDate"))
         {

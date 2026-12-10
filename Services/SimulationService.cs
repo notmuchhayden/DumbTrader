@@ -178,6 +178,7 @@ namespace DumbTrader.Services
                     var qty = supOrder.Side == SupervisorOrderSide.Buy && ledger.Position == 0
                         ? PositionSizer.SizeSimulationEntry(instrument, seedMoney + ledger.Metrics.NetProfit, bar.Close, stockMaxQuantity, supOrder, riskSettings)
                         : Math.Max(1L, supOrder.Quantity);
+                    if (qty <= 0) continue;
                     var signal = BarExecution.Signal(bar, instrument, action, (int)Math.Min(int.MaxValue, qty));
                     events.Add(new(signal.SignalId, day, bar.Close, signal.Requested, action, OFutureChartEventKind.Signal,
                         instrument.Symbol, mainPath, $"카탈로그 전략({supervisorStrategy.Label}) 종가 판단")

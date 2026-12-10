@@ -11,6 +11,7 @@ internal static class SupervisorChecks
         var catalog = new SupervisorCatalog(Path.Combine(AppContext.BaseDirectory, "strategy", "supervisor"));
         var storePath = Path.Combine(folder, "supervisor.db");
         var store = new SupervisorStore(storePath);
+        await CheckSignalQualityAsync(catalog, store);
         var broker = new Broker();
         var analyst = new Analyst();
         using var supervisor = new MarketSupervisor(broker, analyst, store, catalog, TimeProvider.System, new LoggingService());
@@ -70,6 +71,7 @@ internal static class SupervisorChecks
             new(SupervisorOrderSide.Buy, 1, 125), now);
         Check(rejected?.Contains("신규 진입", StringComparison.Ordinal) == true, "a disabled entry policy blocks an opening order");
         await VerifyManualControlAsync(folder, catalog);
+        await VerifyShadowWatchAsync(folder, catalog);
         Console.WriteLine("Supervisor strategy catalog, stock/futures execution and restart deduplication passed.");
     }
 
@@ -157,6 +159,93 @@ internal static class SupervisorChecks
             await catalog.AssignAsync("t", "t", catalog.Strategies["squeeze-breakout"], now, CancellationToken.None),
             wideSpreadInput, CancellationToken.None);
         Check(blockedBySpread is null && wideSpreadInput.RecordedTraces.Count > 0, "wide spread blocks new entry while still emitting traces");
+    }
+
+    private static async Task CheckSignalQualityAsync(SupervisorCatalog catalog, SupervisorStore store)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var start = new DateTimeOffset(now.UtcTicks / TimeSpan.TicksPerMinute * TimeSpan.TicksPerMinute, TimeSpan.Zero).AddMinutes(-8);
+        using var feed = new MarketFeedCoordinator();
+        var stock = new SupervisorQuote(Broker.Equity, now, 100m, 1m, "KRW", 0, 0, [])
+            { Tradable = true, BookObservedAt = now, BestBid = 99m, BestAsk = 100m };
+        feed.SeedQuote(stock, 1);
+        void Tick(int seconds, decimal p, long n) => feed.ObserveTrade("Stock", Broker.Equity.Symbol, p, n, start.AddSeconds(seconds));
+        Tick(15, 1, 1); // subscribed during this minute
+        Tick(60, 100, 2);
+        Tick(72, 112, 3);
+        Tick(83, 91, 4);
+        Tick(113, 105, 6);
+        Tick(120, 500, 1000);
+        Check(feed.TryBuildLiveQuote(Broker.Equity, 1, now, out var live) &&
+            live.Bars.SequenceEqual([new SupervisorBar(start.AddMinutes(2),100,112,91,105,15)]),
+            "completed OHLCV excludes partial subscription and next bucket");
+        feed.SeedQuote(stock with { Bars = [live.Bars[0] with { Volume = 16 }] }, 1);
+        Check(feed.BarChecks == (1,1) && feed.TryBuildLiveQuote(Broker.Equity, 1, now, out live) &&
+            live.Bars.Single().Volume == 16, "server reconciliation supersedes provisional bars without gap fills");
+
+        var future = new SupervisorQuote(Broker.Contract, now, 100m, 0.25m, "USD", 0, 0, [])
+            { Tradable = true, EntryMargin = 50m, TickValue = 12.5m, BestBid = 100m, BestAsk = 100.5m, BookObservedAt = now };
+        Check(SupervisorOrderRules.FutureBookAllowsEntry(future, now) &&
+            !SupervisorOrderRules.FutureBookAllowsEntry(future with { BestAsk = 101m }, now) &&
+            !SupervisorOrderRules.FutureBookAllowsEntry(future with { BestBid = 0m }, now) &&
+            !SupervisorOrderRules.FutureBookAllowsEntry(future with { BookObservedAt = now.AddSeconds(-6) }, now),
+            "fresh two-sided futures book in ticks");
+        var account = new SupervisorAccountState(Broker.Future, 1, now, new Dictionary<string, SupervisorPosition>(), [])
+            { Funds = new Dictionary<string, decimal> { ["USD"] = 1000m } };
+        var input = new SupervisorScriptInput([], 100m, 0.25m, 0,0,0,0,0,0,true,false);
+        Check(PositionSizer.SizeOrder(account,future,input,input.EnterLong(99m)).Order is null &&
+            PositionSizer.SizeOrder(account,future,input,input.EnterLong(99.75m)).Order?.Quantity == 1,
+            "per-contract loss rejects zero affordable risk and caps at one");
+
+        var pair = new SupervisorShadowPair("paper",Broker.Contract.Id,1,"OFuture","USD",now,now.AddMinutes(20),
+            0.25m,12.5m,10000m,0.015m,new StrategyCosts(1,0), new("breakout","hash",1,now),new(null,null,0,null));
+        store.SaveShadow(pair);
+        Check(pair.Advance(future,now).State == "signal","book before decision cannot fill");
+        var at = now.AddSeconds(2);
+        var opened = pair.Advance(future with { BookObservedAt = at },at);
+        Check(opened.Rule.Entry == 100.5m && opened.State == "open","shadow buys on a subsequent ask");
+        store.SaveShadow(opened,"signal");
+        Check(store.OpenShadowPairs("paper").Single().Opened == at,"open comparison survives database round trip");
+        var end = at.AddMinutes(30);
+        var done = opened.Advance(future with { BestBid = 101m, BestAsk = 101.25m, BookObservedAt=end },end);
+        Check(done.Rule.Net == 23m && done.Ai.Net == 0m && done.State == "closed","shadow P&L includes spread, multiplier and costs");
+        store.SaveShadow(done,"open");
+        Check(!store.OpenShadowPairs("paper").Any() && store.ShadowSummary("paper").Single().Contains("놓친 이익 1건"),"paired outcomes and watch attribution");
+        Check(opened.Advance(null,end.AddMinutes(3)).State == "missing","missing exit never marked as flat P&L");
+
+        var opening = await catalog.AssignAsync("t","t",catalog.Strategies["opening-breakout"],now,CancellationToken.None);
+        async Task<SupervisorScriptOrder?> AtHour(int hour)
+        {
+            var close = new DateTimeOffset(2026,12,10,hour,55,0,TimeSpan.FromHours(9));
+            var bars = Enumerable.Range(0,9).Select(i=>new SupervisorBar(close.AddMinutes((i-9)*5),100,101,99,100,100))
+                .Append(new(close,101,103,100,102,180)).ToArray();
+            return await catalog.EvaluateAsync(opening,new(bars,102,1,0,0,0,0,0,0,true,false) { Market="Stock" },CancellationToken.None);
+        }
+        Check(await AtHour(9) is not null && await AtHour(13) is null,"opening breakout stock entry window");
+    }
+
+    private sealed class WatchAnalyst : ISupervisorAnalyst
+    {
+        public Task<SupervisorPlan[]> PlanAsync(SupervisorAccountState account, SupervisorUniverse universe, CancellationToken token)
+        {
+            var now = DateTimeOffset.UtcNow;
+            return Task.FromResult<SupervisorPlan[]>([new(account.Account.Key, new(Broker.Equity.Id, "watch", null, "관망", []),
+                now, now.AddMinutes(30), []) { RuleStrategyId = "trend-long" }]);
+        }
+    }
+
+    private static async Task VerifyShadowWatchAsync(string folder, SupervisorCatalog catalog)
+    {
+        var store = new SupervisorStore(Path.Combine(folder, "shadow-watch.db"));
+        var broker = new Broker();
+        using var supervisor = new MarketSupervisor(broker, new WatchAnalyst(), store, catalog, TimeProvider.System, new LoggingService());
+        supervisor.Configure([Broker.Stock], auto: false);
+        supervisor.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        while (store.OpenShadowPairs(Broker.Stock.Key).FirstOrDefault() is not { State: "open", Rule.Direction: 1, Ai.Direction: 0 })
+            await Task.Delay(100, timeout.Token);
+        Check(broker.Submissions.IsEmpty && store.LastOrder(Broker.Stock.Key, Broker.Equity.Id) is null,
+            "analysis-only evaluates a watch against the independent rule without touching the order ledger");
     }
 
     private static async Task VerifyManualControlAsync(string folder, SupervisorCatalog catalog)
@@ -329,7 +418,7 @@ internal static class SupervisorChecks
             var now = DateTimeOffset.UtcNow;
             return Task.FromResult(new SupervisorQuote(instrument, now, 125, 1,
                 instrument.Market == "Stock" ? "KRW" : "USD", 0, 0, Series(now, true))
-            { Tradable = true, EntryMargin = 1 });
+            { Tradable = true, EntryMargin = 1, BestBid = 125, BestAsk = 125, BookObservedAt = now });
         }
 
         public Task<SupervisorDispatch> SubmitAsync(SupervisorAccountState account, SupervisorQuote quote,

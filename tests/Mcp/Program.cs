@@ -8,9 +8,9 @@ using DumbTrader.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
-if (args is ["--xing-queries"] or ["--xing-resource-load"])
+if (args is ["--xing-queries"] or ["--xing-resource-load"] or ["--market-research"])
 {
-    try { await XingQueryChecks.RunAsync(args is ["--xing-resource-load"]); }
+    try { await XingQueryChecks.RunAsync(args is ["--xing-resource-load"], args is ["--market-research"]); }
     catch (Exception error) { Console.Error.WriteLine(error); Environment.ExitCode = 1; }
     return;
 }
@@ -25,6 +25,13 @@ if (args is ["--stock-chart", var historyPath])
 if (args is ["--stdio", var clientId, var grantsPath, var pipeName])
 {
     await new StdioServer(Guid.Parse(clientId), grantsPath, pipeName).RunAsync(Console.In, Console.Out);
+    return;
+}
+
+if (args.FirstOrDefault() == "exec" && args.Contains("market-research-fixture"))
+{
+    Console.InputEncoding = System.Text.Encoding.UTF8;
+    await MarketResearchChecks.ReplyAsync(args, await Console.In.ReadToEndAsync());
     return;
 }
 
@@ -86,6 +93,12 @@ var folder = Path.Combine(Path.GetTempPath(), "DumbTrader.Mcp.Tests." + Guid.New
 Directory.CreateDirectory(folder);
 try
 {
+    if (args is ["--supervisor"])
+    {
+        await SupervisorChecks.RunAsync(folder);
+        Console.WriteLine("Supervisor checks passed.");
+        return;
+    }
     if (args is ["--performance-filters"])
     {
         PerformanceFilterChecks.Run(folder);

@@ -9,32 +9,60 @@ internal sealed class MarketFeedCoordinator : IDisposable
 {
     private const string OwnerName = "supervisor";
 
-    private sealed record LiveTick(decimal Price, decimal BestBid, decimal BestAsk, DateTimeOffset ObservedAt);
-    private sealed record SeededSeries(SupervisorQuote BaseQuote, DateTimeOffset SeededAtUtc, List<SupervisorBar> Bars);
+    private sealed record LiveTick(decimal Price, DateTimeOffset ObservedAt);
+    private sealed record Book(decimal Bid, decimal Ask, DateTimeOffset At);
+    private sealed class Bucket
+    {
+        internal SupervisorBar? Bar;
+        internal bool CompleteFromStart;
+        internal DateTimeOffset FirstAt;
+        internal DateTimeOffset LastAt;
+    }
+    private sealed class SeededSeries(SupervisorQuote initial)
+    {
+        public SupervisorQuote BaseQuote = initial;
+        public DateTimeOffset SeededAtUtc;
+        public List<SupervisorBar> Bars { get; } = [];
+        public Dictionary<DateTimeOffset, SupervisorBar> Provisional { get; } = [];
+    }
+    private long _barsChecked, _barsCorrected;
+    internal (long Checked, long Corrected) BarChecks => (Interlocked.Read(ref _barsChecked), Interlocked.Read(ref _barsCorrected));
 
     private readonly StockRealDataService? _stockFeed;
     private readonly OFutureRealDataService? _futureFeed;
     private readonly StockMinuteBarStore? _stockMinuteStore;
     private readonly TimeProvider _clock;
+    private readonly PerformanceMarketRecorder? _recorder;
+    private readonly ConcurrentDictionary<string,(SupervisorInstrument Item,DateTimeOffset Until)> _interest=new();
+    internal void ObserveResearch(IEnumerable<SupervisorInstrument> items,DateTimeOffset until)
+    {
+        foreach(var item in items)_interest.AddOrUpdate(item.Id,(item,until),(_,prior)=>prior.Until>=until?prior:(item,until));
+    }
+    internal void ClearResearch()=>_interest.Clear();
     private readonly object _subscriptionGate = new();
     private readonly Dictionary<string, SupervisorInstrument> _subscribed = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string Market, string Symbol), LiveTick> _latestTicks = new();
     private readonly ConcurrentDictionary<(string InstrumentId, int Interval), SeededSeries> _series = new();
-    private readonly ConcurrentDictionary<(string Market, string Symbol, int Interval), long> _lastBucketNotified = new();
+    private readonly ConcurrentDictionary<(string Market, string Symbol), Book> _books = new();
+    private readonly ConcurrentDictionary<(string Market, string Symbol, int Interval), Bucket> _buckets = new();
     private readonly ConcurrentDictionary<(string Symbol, string Date, string Time), StockMinuteBar> _pendingStockBars = new();
     private DateTimeOffset _nextStockFlushUtc = DateTimeOffset.MinValue;
     private int _flushingStockBars;
     private bool _disposed;
 
     public event Action<string, string, decimal, DateTimeOffset>? LiveTickObserved;
-    public event Action<string, string, int>? BarCompleted;
+    public event Action<string, string, int, SupervisorBar>? BarCompleted;
+
+    internal (decimal Bid, decimal Ask, DateTimeOffset At)? LatestBook(string market, string symbol) =>
+        _books.TryGetValue((market, symbol), out var book) ? (book.Bid, book.Ask, book.At) : null;
 
     public MarketFeedCoordinator(
         StockRealDataService? stockFeed = null,
         OFutureRealDataService? futureFeed = null,
         StockMinuteBarStore? stockMinuteStore = null,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null, PerformanceMarketRecorder? recorder = null)
     {
+        _recorder=recorder;
         _stockFeed = stockFeed;
         _futureFeed = futureFeed;
         _stockMinuteStore = stockMinuteStore;
@@ -57,7 +85,10 @@ internal sealed class MarketFeedCoordinator : IDisposable
         SupervisorInstrument[] toRemove;
         lock (_subscriptionGate)
         {
-            var desired = activeInstruments
+            foreach(var row in _interest.Where(p=>p.Value.Until<=_clock.GetUtcNow()))_interest.TryRemove(row);
+            var targets=_interest.Values.Select(v=>v.Item).ToArray();
+            _recorder?.WatchResearch(targets);
+            var desired = activeInstruments.Concat(targets)
                 .GroupBy(i => i.Id, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
@@ -74,6 +105,13 @@ internal sealed class MarketFeedCoordinator : IDisposable
         {
             foreach (var item in toRemove)
             {
+                _books.TryRemove((item.Market, item.Symbol), out _);
+                _latestTicks.TryRemove((item.Market, item.Symbol), out _);
+                foreach (var interval in new[] { 1, 5, 10 })
+                {
+                    _buckets.TryRemove((item.Market, item.Symbol, interval), out _);
+                    _series.TryRemove((item.Id, interval), out _);
+                }
                 try
                 {
                     if (item.Market == "Stock" && _stockFeed is not null)
@@ -124,15 +162,41 @@ internal sealed class MarketFeedCoordinator : IDisposable
     public void SeedQuote(SupervisorQuote quote, int intervalMinutes)
     {
         var copy = quote.Bars.OrderBy(b => b.ClosedAt).TakeLast(100).ToList();
-        _series[(quote.Instrument.Id, intervalMinutes)] = new SeededSeries(quote, _clock.GetUtcNow(), copy);
-        if (quote.LastPrice > 0)
+        var series = _series.GetOrAdd((quote.Instrument.Id, intervalMinutes), _ => new SeededSeries(quote));
+        lock (series.Bars)
         {
-            _latestTicks[(quote.Instrument.Market, quote.Instrument.Symbol.ToUpperInvariant())] = new LiveTick(
-                quote.LastPrice,
-                quote.BestBid > 0 ? quote.BestBid : quote.LastPrice,
-                quote.BestAsk > 0 ? quote.BestAsk : quote.LastPrice,
-                quote.ObservedAt > DateTimeOffset.MinValue ? quote.ObservedAt : _clock.GetUtcNow());
+            foreach (var bar in copy)
+            {
+                if (!series.Provisional.Remove(bar.ClosedAt, out var local)) continue;
+                Interlocked.Increment(ref _barsChecked);
+                if (local != bar) Interlocked.Increment(ref _barsCorrected);
+            }
+            var merged = copy.Concat(series.Bars).DistinctBy(b => b.ClosedAt).OrderBy(b => b.ClosedAt).TakeLast(100).ToArray();
+            series.Bars.Clear();
+            series.Bars.AddRange(merged);
+            if (merged.Length > 0)
+                foreach (var stale in series.Provisional.Keys.Where(t => t < merged[0].ClosedAt).ToArray()) series.Provisional.Remove(stale);
+            series.BaseQuote = quote;
+            series.SeededAtUtc = _clock.GetUtcNow();
         }
+        var key = (quote.Instrument.Market, quote.Instrument.Symbol.ToUpperInvariant());
+        if (quote.LastPrice > 0)
+            _latestTicks.AddOrUpdate(key, new LiveTick(quote.LastPrice, quote.ObservedAt),
+                (_, old) => old.ObservedAt >= quote.ObservedAt ? old : new(quote.LastPrice, quote.ObservedAt));
+        if (quote.BookObservedAt is { } at)
+            ObserveBook(key, quote.BestBid, quote.BestAsk, at);
+    }
+
+    private void ObserveBook((string Market, string Symbol) key, decimal bid, decimal ask, DateTimeOffset at)
+    {
+        var book = new Book(bid, ask, at);
+        _books.AddOrUpdate(key, book, (_, old) => old.At > at ? old : book);
+    }
+
+    internal SupervisorQuote WithLatestBook(SupervisorQuote quote)
+    {
+        if (!_books.TryGetValue((quote.Instrument.Market, quote.Instrument.Symbol.ToUpperInvariant()), out var book)) return quote;
+        return quote with { BestBid = book.Bid, BestAsk = book.Ask, BookObservedAt = book.At };
     }
 
     public bool TryBuildLiveQuote(SupervisorInstrument instrument, int intervalMinutes, DateTimeOffset now, out SupervisorQuote quote)
@@ -140,65 +204,33 @@ internal sealed class MarketFeedCoordinator : IDisposable
         quote = default!;
         if (!_series.TryGetValue((instrument.Id, intervalMinutes), out var seeded))
             return false;
-        if (now - seeded.SeededAtUtc > TimeSpan.FromSeconds(55))
-            return false;
+
         if (!_latestTicks.TryGetValue((instrument.Market, instrument.Symbol.ToUpperInvariant()), out var tick))
             return false;
         if (now - tick.ObservedAt > TimeSpan.FromSeconds(45) || tick.Price <= 0)
             return false;
 
         SupervisorBar[] barsSnapshot;
+        SupervisorQuote basis;
         lock (seeded.Bars)
-            barsSnapshot = EnsureCompletedBar(seeded.Bars, tick.Price, intervalMinutes, now, seeded.BaseQuote.Tradable);
+        {
+            if (now - seeded.SeededAtUtc > TimeSpan.FromSeconds(55)) return false;
+            barsSnapshot = seeded.Bars.ToArray();
+            basis = seeded.BaseQuote;
+        }
 
         var tickSize = instrument.Market == "Stock"
-            ? SupervisorOrderRules.StockTick(tick.Price, seeded.BaseQuote.IsFund)
-            : seeded.BaseQuote.TickSize;
+            ? SupervisorOrderRules.StockTick(tick.Price, basis.IsFund)
+            : basis.TickSize;
 
-        quote = seeded.BaseQuote with
+        quote = WithLatestBook(basis) with
         {
             ObservedAt = tick.ObservedAt,
             LastPrice = tick.Price,
             TickSize = tickSize,
-            BestBid = tick.BestBid > 0 ? tick.BestBid : tick.Price,
-            BestAsk = tick.BestAsk > 0 ? tick.BestAsk : tick.Price,
             Bars = barsSnapshot
         };
         return true;
-    }
-
-    public static SupervisorQuote EnsureRecentCompletedBar(SupervisorQuote quote, int intervalMinutes, DateTimeOffset now)
-    {
-        if (!quote.Tradable || quote.Bars.Length == 0 || intervalMinutes <= 0)
-            return quote;
-        var list = quote.Bars.ToList();
-        var updated = EnsureCompletedBar(list, quote.LastPrice, intervalMinutes, now, quote.Tradable);
-        return updated.Length == quote.Bars.Length ? quote : quote with { Bars = updated };
-    }
-
-    private static SupervisorBar[] EnsureCompletedBar(List<SupervisorBar> bars, decimal fallbackPrice, int intervalMinutes,
-        DateTimeOffset now, bool tradable)
-    {
-        if (!tradable || bars.Count == 0 || intervalMinutes <= 0)
-            return bars.ToArray();
-
-        var last = bars[^1];
-        var span = TimeSpan.FromMinutes(intervalMinutes);
-        var elapsed = now - last.ClosedAt;
-        // 거래가 일시적으로 없는 종목에서 최대 3개 구간 이내 공백은 직전 종가 보합봉(거래량 0)으로 연결해 평가 교착 방지
-        if (elapsed >= span && elapsed <= TimeSpan.FromMinutes(intervalMinutes * 3 + 5))
-        {
-            var carryPrice = last.Close > 0 ? last.Close : fallbackPrice;
-            var nextClose = last.ClosedAt + span;
-            while (nextClose <= now && bars.Count < 120)
-            {
-                bars.Add(new SupervisorBar(nextClose, carryPrice, carryPrice, carryPrice, carryPrice, 0));
-                nextClose += span;
-            }
-            while (bars.Count > 100)
-                bars.RemoveAt(0);
-        }
-        return bars.ToArray();
     }
 
     private void OnStockRealData(object? sender, RealS3_K3_Data data)
@@ -207,12 +239,15 @@ internal sealed class MarketFeedCoordinator : IDisposable
         var symbol = data.shcode.Trim().ToUpperInvariant();
         var now = _clock.GetUtcNow();
         var price = (decimal)data.price;
-        var bid = data.bidho > 0 ? (decimal)data.bidho : price;
-        var ask = data.offerho > 0 ? (decimal)data.offerho : price;
-        _latestTicks[("Stock", symbol)] = new LiveTick(price, bid, ask, now);
+        var bid = Math.Max(0m, (decimal)data.bidho);
+        var ask = Math.Max(0m, (decimal)data.offerho);
+        _latestTicks[("Stock", symbol)] = new LiveTick(price, now);
+        ObserveBook(("Stock", symbol), bid, ask, now);
 
         RecordStockMinuteTick(symbol, data, now);
-        NotifyIntervalsIfClosed("Stock", symbol, price, data.cvolume > 0 ? data.cvolume : 0, now);
+        if (MarketTime.TryTime(TimeZoneInfo.ConvertTime(now, MarketTime.Seoul).ToString("yyyyMMdd"), data.chetime, out var local) &&
+            MarketTime.TryUtc(local, MarketTime.Seoul, out var tradedAt))
+            ObserveTrade("Stock", symbol, price, Math.Max(0, data.cvolume), tradedAt);
         LiveTickObserved?.Invoke("Stock", symbol, price, now);
     }
 
@@ -222,14 +257,10 @@ internal sealed class MarketFeedCoordinator : IDisposable
         var symbol = data.Symbol.Trim().ToUpperInvariant();
         var now = _clock.GetUtcNow();
         var price = (decimal)data.Price;
-        var previous = _latestTicks.GetValueOrDefault(("OFuture", symbol));
-        _latestTicks[("OFuture", symbol)] = new LiveTick(
-            price,
-            previous?.BestBid is > 0 and var b ? b : price,
-            previous?.BestAsk is > 0 and var a ? a : price,
-            now);
-
-        NotifyIntervalsIfClosed("OFuture", symbol, price, Math.Max(0, data.TradeQuantity), now);
+        _latestTicks[("OFuture", symbol)] = new LiveTick(price, now);
+        if (MarketTime.TryTime(data.KoreaDate, data.KoreaTradeTime, out var local) &&
+            MarketTime.TryUtc(local, MarketTime.Seoul, out var tradedAt))
+            ObserveTrade("OFuture", symbol, price, Math.Max(0, data.TradeQuantity), tradedAt);
         LiveTickObserved?.Invoke("OFuture", symbol, price, now);
     }
 
@@ -239,59 +270,49 @@ internal sealed class MarketFeedCoordinator : IDisposable
         var symbol = book.Symbol.Trim().ToUpperInvariant();
         var bid = book.BidPrices.Length > 0 && book.BidPrices[0] > 0 ? (decimal)book.BidPrices[0] : 0m;
         var ask = book.AskPrices.Length > 0 && book.AskPrices[0] > 0 ? (decimal)book.AskPrices[0] : 0m;
-        if (bid <= 0 && ask <= 0) return;
-        var now = _clock.GetUtcNow();
-        _latestTicks.AddOrUpdate(("OFuture", symbol),
-            _ => new LiveTick(bid > 0 ? bid : ask, bid, ask, now),
-            (_, existing) => existing with
-            {
-                BestBid = bid > 0 ? bid : existing.BestBid,
-                BestAsk = ask > 0 ? ask : existing.BestAsk,
-                ObservedAt = now
-            });
+        ObserveBook(("OFuture", symbol), bid, ask, _clock.GetUtcNow());
     }
 
-    private void NotifyIntervalsIfClosed(string market, string symbol, decimal price, long tradeVol, DateTimeOffset now)
+    internal void ObserveTrade(string market, string symbol, decimal price, long quantity, DateTimeOffset at)
     {
         foreach (var interval in new[] { 1, 5, 10 })
         {
-            var spanTicks = TimeSpan.FromMinutes(interval).Ticks;
-            var bucketCloseTicks = now.UtcTicks / spanTicks * spanTicks;
-            var key = (market, symbol, interval);
-            var prev = _lastBucketNotified.GetOrAdd(key, bucketCloseTicks);
-            if (bucketCloseTicks > prev && _lastBucketNotified.TryUpdate(key, bucketCloseTicks, prev))
+            var span = TimeSpan.FromMinutes(interval).Ticks;
+            var close = new DateTimeOffset((at.UtcTicks / span + 1) * span, TimeSpan.Zero);
+            var bucket = _buckets.GetOrAdd((market, symbol, interval), _ => new Bucket());
+            SupervisorBar? completed = null;
+            lock (bucket)
             {
-                AppendCompletedLiveBar(market, symbol, interval, new DateTimeOffset(bucketCloseTicks, TimeSpan.Zero), price, tradeVol);
-                BarCompleted?.Invoke(market, symbol, interval);
-            }
-        }
-    }
-
-    private void AppendCompletedLiveBar(string market, string symbol, int interval, DateTimeOffset closedAtUtc, decimal price, long volume)
-    {
-        foreach (var (seriesKey, seeded) in _series)
-        {
-            if (seriesKey.Interval != interval) continue;
-            if (!string.Equals(seeded.BaseQuote.Instrument.Market, market, StringComparison.Ordinal) ||
-                !string.Equals(seeded.BaseQuote.Instrument.Symbol, symbol, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            lock (seeded.Bars)
-            {
-                if (seeded.Bars.Count == 0 || seeded.Bars[^1].ClosedAt < closedAtUtc)
+                var old = bucket.Bar;
+                if (old is not null && close < old.ClosedAt) continue;
+                if (old?.ClosedAt == close)
                 {
-                    var open = seeded.Bars.Count > 0 ? seeded.Bars[^1].Close : price;
-                    seeded.Bars.Add(new SupervisorBar(
-                        closedAtUtc,
-                        open,
-                        Math.Max(open, price),
-                        Math.Min(open, price),
-                        price,
-                        volume));
-                    if (seeded.Bars.Count > 100)
-                        seeded.Bars.RemoveAt(0);
+                    bucket.Bar = old with { Open = at < bucket.FirstAt ? price : old.Open,
+                        High = Math.Max(old.High, price), Low = Math.Min(old.Low, price),
+                        Close = at >= bucket.LastAt ? price : old.Close, Volume = old.Volume + quantity };
+                    if (at < bucket.FirstAt) bucket.FirstAt = at;
+                    if (at > bucket.LastAt) bucket.LastAt = at;
+                    continue;
+                }
+                if (bucket.CompleteFromStart) completed = old;
+                bucket.CompleteFromStart = old is not null || at.UtcTicks % span == 0;
+                bucket.FirstAt = bucket.LastAt = at;
+                bucket.Bar = new(close, price, price, price, price, quantity);
+            }
+            if (completed is null) continue;
+            foreach (var (key, series) in _series)
+            {
+                var instrument = series.BaseQuote.Instrument;
+                if (key.Interval != interval || instrument.Market != market || instrument.Symbol != symbol) continue;
+                lock (series.Bars)
+                {
+                    if (series.Bars.Count > 0 && series.Bars[^1].ClosedAt >= completed.ClosedAt) continue;
+                    series.Bars.Add(completed);
+                    series.Provisional[completed.ClosedAt] = completed;
+                    if (series.Bars.Count > 100) series.Bars.RemoveAt(0);
                 }
             }
+            BarCompleted?.Invoke(market, symbol, interval, completed);
         }
     }
 
@@ -325,12 +346,13 @@ internal sealed class MarketFeedCoordinator : IDisposable
         {
             try
             {
-                var batch = new List<StockMinuteBar>();
-                foreach (var pendingKey in _pendingStockBars.Keys.ToArray())
-                    if (_pendingStockBars.TryRemove(pendingKey, out var bar))
-                        batch.Add(bar);
-                if (batch.Count > 0)
-                    await _stockMinuteStore.SaveAsync(batch, marketLocal.Date, prune: false).ConfigureAwait(false);
+                var before = dateKey + timeKey;
+                var batch = _pendingStockBars.Where(p => string.CompareOrdinal(p.Key.Date + p.Key.Time, before) < 0).ToArray();
+                if (batch.Length > 0)
+                {
+                    await _stockMinuteStore.SaveAsync(batch.Select(p => p.Value), marketLocal.Date, prune: false).ConfigureAwait(false);
+                    foreach (var pair in batch) _pendingStockBars.TryRemove(pair);
+                }
             }
             catch { }
             finally { Interlocked.Exchange(ref _flushingStockBars, 0); }
@@ -340,6 +362,7 @@ internal sealed class MarketFeedCoordinator : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
+        SyncActiveInstruments([]);
         _disposed = true;
         if (_stockFeed is not null)
             _stockFeed.RealDataUpdated -= OnStockRealData;
@@ -348,6 +371,5 @@ internal sealed class MarketFeedCoordinator : IDisposable
             _futureFeed.RealDataUpdated -= OnFutureRealData;
             _futureFeed.OrderBookUpdated -= OnFutureOrderBook;
         }
-        SyncActiveInstruments([]);
     }
 }

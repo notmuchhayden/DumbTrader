@@ -12,8 +12,12 @@ internal sealed record SupervisorAccount(string Number, string Label, string Mar
 internal sealed record SupervisorInstrument(string Id, string Market, string Symbol, string Name,
     string Exchange, string? ContractMonth)
 {
-    internal bool IsEtf { get; init; }
-    internal string? BaseProductCode { get; init; }
+    public decimal MasterTick { get; init; }
+    public decimal TickValue { get; init; }
+    public decimal Margin { get; init; }
+    public string Currency { get; init; } = "";
+    public bool IsEtf { get; init; }
+    public string? BaseProductCode { get; init; }
     internal bool IsWatchlist { get; init; }
 }
 
@@ -33,20 +37,23 @@ internal sealed record SupervisorAccountState(SupervisorAccount Account, long Ep
 internal sealed record SupervisorCandidate(SupervisorInstrument Instrument, decimal? LastPrice,
     decimal? ChangePercent, long? Volume)
 {
-    internal decimal? TradingValue { get; init; }
-    internal decimal? VolumeSurgePercent { get; init; }
-    internal decimal? DayOpen { get; init; }
-    internal decimal? DayHigh { get; init; }
-    internal decimal? DayLow { get; init; }
-    internal decimal? BestBid { get; init; }
-    internal decimal? BestAsk { get; init; }
-    internal string[] Sources { get; init; } = [];
-    internal bool IsWatchlist { get; init; }
+    public decimal? TradingValue { get; init; }
+    public decimal? VolumeSurgePercent { get; init; }
+    public decimal? DayOpen { get; init; }
+    public decimal? DayHigh { get; init; }
+    public decimal? DayLow { get; init; }
+    public decimal? BestBid { get; init; }
+    public decimal? BestAsk { get; init; }
+    public string[] Sources { get; init; } = [];
+    public bool IsWatchlist { get; init; }
 }
 
 internal sealed record SupervisorUniverse(IReadOnlyDictionary<string, SupervisorInstrument> Instruments,
     IReadOnlyList<SupervisorCandidate> Candidates, string Status)
 {
+    internal DateTimeOffset ScannedAt { get; init; }
+    internal bool CompareResearch { get; init; }
+    internal string? ReviewContext { get; init; }
     internal int RawScannedCount { get; init; }
 }
 
@@ -56,6 +63,8 @@ internal sealed record SupervisorQuote(SupervisorInstrument Instrument, DateTime
     internal bool Tradable { get; init; }
     internal bool IsFund { get; init; }
     internal decimal EntryMargin { get; init; }
+    internal decimal TickValue { get; init; }
+    internal DateTimeOffset? BookObservedAt { get; init; }
     internal decimal BestBid { get; init; }
     internal decimal BestAsk { get; init; }
 }
@@ -67,10 +76,22 @@ internal sealed record SupervisorStrategy(string Id, string File, string Label, 
     string? EntryRule = null, string? ExitRule = null, string? BestFor = null, string? AvoidWhen = null);
 
 internal sealed record SupervisorSelection(string InstrumentId, string Direction, string? StrategyId,
-    string Reason, string[] EvidenceIds);
+    string Reason, string[] EvidenceIds)
+{
+    public RecheckCondition? Recheck { get; init; }
+}
+
+internal sealed record RecheckCondition(int IntervalMinutes, decimal? MaxSpreadTicks, decimal? MinVolume, int ExpiresMinutes)
+{
+    internal bool Valid => IntervalMinutes is 1 or 5 or 10 && ExpiresMinutes is >= 1 and <= 120 &&
+        (MaxSpreadTicks.HasValue || MinVolume.HasValue) && MaxSpreadTicks is not (<= 0 or > 100) && MinVolume is not < 0;
+}
 
 internal sealed record SupervisorPlan(string AccountKey, SupervisorSelection Selection, DateTimeOffset IssuedAt,
-    DateTimeOffset ExpiresAt, SupervisorEvidence[] Evidence);
+    DateTimeOffset ExpiresAt, SupervisorEvidence[] Evidence)
+{
+    public string? RuleStrategyId { get; init; }
+}
 
 internal sealed record SupervisorAssignment(string AccountKey, string InstrumentId, string StrategyId,
     string Source, string SourceHash, DateTimeOffset AppliedAt);
@@ -78,8 +99,8 @@ internal sealed record SupervisorAssignment(string AccountKey, string Instrument
 internal sealed record SupervisorEvidence(string Id, string Title, string? Url, DateTimeOffset? PublishedAt,
     DateTimeOffset ReceivedAt, string Data)
 {
-    internal string? InstrumentId { get; init; }
-    internal bool SupportsEntry { get; init; }
+    public string? InstrumentId { get; init; }
+    public bool SupportsEntry { get; init; }
 }
 
 internal sealed record SupervisorStatus(string InstrumentId, string InstrumentName, string AccountLabel, string Direction, string Reason,

@@ -22,6 +22,9 @@ internal sealed class PerformanceMarketRecorder(ResearchStore store, LoggingServ
             instruments.Select(i => (i.Market, i.Symbol)).ToHashSet()));
     }
 
+    private HashSet<(string,string)> _researchBooks = [];
+    internal void WatchResearch(IEnumerable<SupervisorInstrument> instruments) => Volatile.Write(ref _researchBooks,instruments.Select(i=>(i.Market,i.Symbol)).ToHashSet());
+
     internal void RecordTrade(OperationTrade trade)
     {
         if (Volatile.Read(ref _targets).Studies.Contains((trade.Market, trade.Symbol)))
@@ -31,7 +34,7 @@ internal sealed class PerformanceMarketRecorder(ResearchStore store, LoggingServ
     internal void RecordBook(PerformanceBook book)
     {
         var key = (book.Market, book.Symbol);
-        if (!Volatile.Read(ref _targets).Books.Contains(key) || !book.Usable) return;
+        if ((!Volatile.Read(ref _targets).Books.Contains(key) && !Volatile.Read(ref _researchBooks).Contains(key)) || !book.Usable) return;
         var second = book.ObservedAt.ToUnixTimeSeconds();
         lock (_bookSeconds)
         {

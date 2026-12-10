@@ -86,6 +86,8 @@ namespace DumbTrader
             services.AddSingleton<ISupervisorReasoningSink>(sp => sp.GetRequiredService<SupervisorReasoningLogBuffer>());
             services.AddSingleton<ISupervisorNews, SupervisorNews>();
             services.AddSingleton<ISupervisorBroker, XingSupervisorBroker>();
+            services.AddSingleton<SupervisorResearchData>();
+            services.AddSingleton<SupervisorLab>();
             services.AddSingleton<ISupervisorAnalyst, CodexSupervisorAnalyst>();
             services.AddSingleton<MarketSupervisor>();
 
