@@ -327,6 +327,23 @@ public partial class MarketSupervisorView : UserControl
         RefreshReasoningLogs();
     }
 
+    internal void ShowReasoningLog(string? analysisSessionId)
+    {
+        ReasoningLogTab.IsSelected = true;
+        if (Guid.TryParse(analysisSessionId, out var id))
+        {
+            ReasoningAutoSelectCheck.IsChecked = false;
+            _selectedReasoningSessionId = id;
+        }
+        RefreshReasoningLogs(force: true);
+        if (Guid.TryParse(analysisSessionId, out var requested) && _selectedReasoningSessionId != requested)
+        {
+            ReasoningSessionGrid.SelectedItem = null;
+            RenderSelectedReasoningSession(null);
+            ReasoningWarningsText.Text = "해당 발표의 AI 추론 로그가 남아 있지 않습니다.";
+        }
+    }
+
     private void RefreshReasoningLogs(bool force = false)
     {
         var (version, sessions) = _supervisor.GetReasoningLogsSnapshot();

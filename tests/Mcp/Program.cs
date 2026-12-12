@@ -119,6 +119,21 @@ try
         Console.WriteLine("Supervisor checks passed.");
         return;
     }
+    if (args is ["--monitoring-view"])
+    {
+        await MonitoringViewChecks.RunAsync(folder);
+        return;
+    }
+    if (args is ["--monitoring"])
+    {
+        MonitoringTapeChecks.Run();
+        MonitoringDecisionChecks.Run();
+        MonitoringResearchChecks.Run();
+        MonitoringValidationChecks.Run();
+        await MonitoringViewChecks.RunAsync(folder);
+        Console.WriteLine("AI monitoring checks passed.");
+        return;
+    }
     if (args is ["--performance-filters"])
     {
         PerformanceFilterChecks.Run(folder);

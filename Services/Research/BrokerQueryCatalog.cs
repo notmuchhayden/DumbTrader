@@ -76,7 +76,14 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
              new("MtrtDt", "lastTradableDate", "YYYYMMDD"), new("UntPrc", "tickSize", "quote units", true),
              new("TrdP", "lastTradePrice", "currency", true), new("KorDate", "tradeDateKorea", "YYYYMMDD"),
              new("RcvTm", "tradeTimeKorea", "HHmmss"), new("LstngYr", "contractYear", "year", true),
-             new("LstngM", "contractMonth", "month", true)], ["instrumentId"], [new("symbol", "symbol")],
+             new("LstngM", "contractMonth", "month", true), new("BscGdsCd", "baseProduct", "code"),
+             new("MnChgAmt", "tickValue", "currency", true), new("FnlDlDt", "lastTradingDate", "YYYYMMDD"),
+             new("ApplDate", "appliedDate", "YYYYMMDD"), new("OpngMgn", "openingMargin", "currency", true),
+             new("MntncMgn", "maintenanceMargin", "currency", true),
+             new("OvsStrDay", "sessionStartDate", "YYYYMMDD"), new("OvsStrTm", "sessionStartTime", "HHmmss"),
+             new("OvsEndDay", "sessionEndDate", "YYYYMMDD"), new("OvsEndTm", "sessionEndTime", "HHmmss"),
+             new("OvsDate", "tradeDateLocal", "YYYYMMDD"), new("TrdTm", "tradeTimeLocal", "HHmmss")],
+            ["instrumentId"], [new("symbol", "symbol")],
             "해외선물 표준 계약 ID로 조회. 통화는 currency 필드를 사용", SymbolField: "Symbol", Market: "OFuture", FreshSeconds: 10,
             ContractDetails: true),
         new("stock.minute_bars", "t8412", "국내주식 장중 분봉", "분봉 장중 단기 추세 돌파 변동성 minute bars intraday",
@@ -247,6 +254,9 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
                         foreach (var column in definition.Columns)
                         {
                             var raw = Read(column.Field);
+                            if (definition.ContractDetails && column.Field == "LstngM" &&
+                                MarketReadService.TryParseContractMonthNumber(raw, out var monthNumber))
+                                raw = monthNumber.ToString(CultureInfo.InvariantCulture);
                             rowData.Add(column.Name, raw.Length == 0 ? null : column.Number
                                 ? decimal.TryParse(raw, NumberStyles.Number, CultureInfo.InvariantCulture, out var number) ? number : null
                                 : raw[..Math.Min(raw.Length, 100)]);

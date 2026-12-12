@@ -90,6 +90,9 @@ namespace DumbTrader
             services.AddSingleton<SupervisorLab>();
             services.AddSingleton<ISupervisorAnalyst, CodexSupervisorAnalyst>();
             services.AddSingleton<MarketSupervisor>();
+            services.AddSingleton<MonitoringTape>();
+            services.AddSingleton<MonitoringData>();
+            services.AddSingleton<ViewModels.AiMonitoringViewModel>();
 
             // 서비스 생성 ========================================
             // NOTE : 서비스는 생성 순서의 의존성이 있으므로, 아래 순서를 변경할 때는 의존성 관계를 반드시 확인해야 합니다.
@@ -269,7 +272,9 @@ namespace DumbTrader
                 {
                     _marketFeed = _serviceProvider.GetRequiredService<MarketFeedObserver>();
                     _serviceProvider.GetRequiredService<OFutureLiveBarStore>();
-                    _serviceProvider.GetRequiredService<MarketSupervisor>().Start();
+                    var supervisor = _serviceProvider.GetRequiredService<MarketSupervisor>();
+                    supervisor.Monitoring.Capture = _serviceProvider.GetRequiredService<MonitoringData>().Capture;
+                    supervisor.Start();
                     // Ensure we don't create a second MainWindow if one already exists
                     var existing = Current?.Windows.OfType<MainWindow>().FirstOrDefault();
                     if (existing != null)

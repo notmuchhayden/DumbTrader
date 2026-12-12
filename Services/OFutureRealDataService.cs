@@ -132,6 +132,10 @@ namespace DumbTrader.Services
 
         private void ReceiveTradeData(string trCode)
         {
+            var valid = TryReadLong(_tradeFeed, "trdq", out var quantity)
+                & TryReadLong(_tradeFeed, "totq", out var total)
+                & TryReadLong(_tradeFeed, "mdvolume", out var sells)
+                & TryReadLong(_tradeFeed, "msvolume", out var buys);
             var data = new OFutureRealData
             {
                 Symbol = Read(_tradeFeed, "symbol"),
@@ -146,11 +150,12 @@ namespace DumbTrader.Services
                 Open = ReadDouble(_tradeFeed, "open"),
                 High = ReadDouble(_tradeFeed, "high"),
                 Low = ReadDouble(_tradeFeed, "low"),
-                TradeQuantity = ReadLong(_tradeFeed, "trdq"),
-                TotalQuantity = ReadLong(_tradeFeed, "totq"),
+                TradeQuantity = quantity,
+                TotalQuantity = total,
                 TradeDirection = Read(_tradeFeed, "cgubun"),
-                SellTradeQuantity = ReadLong(_tradeFeed, "mdvolume"),
-                BuyTradeQuantity = ReadLong(_tradeFeed, "msvolume"),
+                SellTradeQuantity = sells,
+                BuyTradeQuantity = buys,
+                InvalidCounters = !valid,
                 ReceivedAtUtc = DateTime.UtcNow
             };
             if (data.Symbol.Length == 0 || !double.IsFinite(data.Price)) return;
@@ -175,8 +180,8 @@ namespace DumbTrader.Services
                 var suffix = (level + 1).ToString(CultureInfo.InvariantCulture);
                 book.AskPrices[level] = ReadDouble(_orderBookFeed, $"offerho{suffix}");
                 book.BidPrices[level] = ReadDouble(_orderBookFeed, $"bidho{suffix}");
-                book.AskSizes[level] = ReadLong(_orderBookFeed, $"offerrem{suffix}");
-                book.BidSizes[level] = ReadLong(_orderBookFeed, $"bidrem{suffix}");
+                book.InvalidDepth |= !TryReadLong(_orderBookFeed, $"offerrem{suffix}", out book.AskSizes[level]);
+                book.InvalidDepth |= !TryReadLong(_orderBookFeed, $"bidrem{suffix}", out book.BidSizes[level]);
                 book.AskCounts[level] = ReadLong(_orderBookFeed, $"offerno{suffix}");
                 book.BidCounts[level] = ReadLong(_orderBookFeed, $"bidno{suffix}");
             }
@@ -191,7 +196,9 @@ namespace DumbTrader.Services
         private static double ReadDoubleOrNaN(IXARealService feed, string field)
             => double.TryParse(Read(feed, field), NumberStyles.Any, CultureInfo.InvariantCulture, out var value) && double.IsFinite(value)
                 ? value : double.NaN;
+        private static bool TryReadLong(IXARealService feed, string field, out long value)
+            => long.TryParse(Read(feed, field), NumberStyles.Any, CultureInfo.InvariantCulture, out value);
         private static long ReadLong(IXARealService feed, string field)
-            => long.TryParse(Read(feed, field), NumberStyles.Any, CultureInfo.InvariantCulture, out var value) ? value : 0L;
+            => TryReadLong(feed, field, out var value) ? value : 0L;
     }
 }

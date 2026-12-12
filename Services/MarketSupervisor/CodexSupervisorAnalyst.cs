@@ -33,11 +33,17 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
               "properties":{"InstrumentId":{"type":"string"},"Direction":{"type":"string","enum":["buy","sell","short","hold","watch"]},
                 "StrategyId":{"type":["string","null"]},"Reason":{"type":"string"},
                 "EvidenceIds":{"type":"array","items":{"type":"string"}},
+                "Rationale":{"type":["object","null"],"additionalProperties":false,"properties":{
+                    "Hypothesis":{"type":"string","enum":["buy","sell","short","hold"]},
+                    "Support":{"type":"array","items":{"type":"string"}},
+                    "Oppose":{"type":"array","items":{"type":"string"}},
+                    "Invalidation":{"type":["string","null"],"enum":["below_vwap","above_vwap","cvd_up","cvd_down",null]}},
+                  "required":["Hypothesis","Support","Oppose","Invalidation"]},
                 "Recheck":{"type":["object","null"],"additionalProperties":false,"properties":{
                     "IntervalMinutes":{"type":"integer"},"MaxSpreadTicks":{"type":["number","null"]},
                     "MinVolume":{"type":["number","null"]},"ExpiresMinutes":{"type":"integer"}},
                   "required":["IntervalMinutes","MaxSpreadTicks","MinVolume","ExpiresMinutes"]}} ,
-              "required":["InstrumentId","Direction","StrategyId","Reason","EvidenceIds","Recheck"]}}
+              "required":["InstrumentId","Direction","StrategyId","Reason","EvidenceIds","Recheck","Rationale"]}}
           },
           "required":["Action","Query","EvidenceId","QueryId","Version","InstrumentId","StartDate","EndDate","Category","Selections","Ids","Offset","Experiment"]
         }
@@ -127,7 +133,10 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
             regimes.TryGetValue(row.Instrument.Id, out var regime);
             evidence[key] = new(key, $"시장 시세·국면 · {row.Instrument.Id} ({regime?.Regime ?? "Quote"})", null, null, began,
                 JsonSerializer.Serialize(new { Quote = row, Regime = regime }, JsonSerializerOptions.Web))
-            { InstrumentId = row.Instrument.Id, SupportsEntry = true };
+            {
+                InstrumentId = row.Instrument.Id, SupportsEntry = true,
+                Observations = MonitoringDecisionObservations.Quote(row, universe.ScannedAt == default ? began : universe.ScannedAt)
+            };
         }
 
         var recentExperiments = lab is null ? Array.Empty<string>() : store.LabStatus(account.Account.Key);
@@ -180,7 +189,11 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
             }
             var eid=$"market/research/{tag}/{id}"; var at=clock.GetUtcNow();
             evidence[eid]=new(eid,$"비교 시세 {id}",null,reading.BookAt,at,JsonSerializer.Serialize(ResearchReading.Compare([reading],at,interval)))
-            {InstrumentId=id,SupportsEntry=reading.Issue is null && reading.Spread.HasValue && reading.BookAt<=at && at-reading.BookAt<=TimeSpan.FromSeconds(5) && reading.Bars.LastOrDefault() is { } b && at-b.ClosedAt<=TimeSpan.FromMinutes(interval+2)};
+            {
+                InstrumentId=id,
+                SupportsEntry=reading.Issue is null && reading.Spread.HasValue && reading.BookAt<=at && at-reading.BookAt<=TimeSpan.FromSeconds(5) && reading.Bars.LastOrDefault() is { } b && at-b.ClosedAt<=TimeSpan.FromMinutes(interval+2),
+                Observations = MonitoringDecisionObservations.Comparison(reading, interval, at)
+            };
             return reading;
         }
         try
@@ -188,6 +201,21 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
             if (data is not null)
                 foreach (var i in wantedInstruments.Where(i => !movers.ContainsKey(i.Id)).Take(1))
                     await HydrateAsync(i.Id,5,"initial");
+            // Optional, bounded context for candidates that were already being observed.
+            // Keep the original source and query budgets intact.
+            var context = new List<SupervisorEvidence>();
+            if (universe.ReadMonitoring is { } read)
+            {
+                var at = clock.GetUtcNow();
+                foreach (var item in wantedInstruments)
+                {
+                    var rows = read(item, at);
+                    if (rows.Length == 0) continue;
+                    context.AddRange(rows);
+                    if (context.Select(e => e.InstrumentId).Distinct().Count() >= 2) break;
+                }
+                AddSources(context);
+            }
             for (var round = 0; round < 8; round++)
             {
                 if (!StillSameSession()) throw new InvalidOperationException("운용안 분석 중 Xing 로그인 세션이 변경되었습니다.");
@@ -234,6 +262,9 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                 4. 근거(Evidence) 검증 규칙:
                    - buy는 신규 매수 우선, sell은 보유 축소·청산 우선, short는 해외선물 신규 매도 우선, hold는 보유 관리, watch는 관망이다.
                    - buy/short 선택 시에는 반드시 SupportsEntry == true인 market/... 또는 tr/... 근거 ID를 EvidenceIds에 포함한다.
+                   - Monitoring의 monitor/...는 최초 입력 시점 부가 자료다. 기준·수신 시각과 수집 구간을 확인하고 실제로 인용했을 때만 EvidenceIds에 반영한다. 진입 또는 자동 재확인의 자격 근거가 아니며 오래된 호가를 현재값으로 간주하지 않는다.
+                   - Rationale은 근거 구분이 가능한 경우만 작성하고 그 외에는 null로 둔다. Hypothesis는 검토 중인 방향(watch가 아니면 Direction과 동일), Support와 Oppose는 그 가설을 지지·반대하는 EvidenceIds의 서로 겹치지 않는 부분집합이다. 나머지는 배경이다. short는 해외선물로 한정한다.
+                   - Invalidation은 가설 관찰용 무효화 조건이다. 앞서 확인한 자료로 설명 가능한 VWAP 하향·상향 이탈(below_vwap, above_vwap) 또는 해외선물 CVD 상승·하락(cvd_up, cvd_down)만 지정하고 없으면 null로 둔다. 자동 재분석 및 주문과 무관하다.
                    - 보유분에는 보유분 관리를 지원하는 전략(HoldingSides)만 선택하고, watch는 StrategyId를 null로 둔다.
                    - 주문 가격·수량은 직접 지정하지 않는다(실행 엔진이 계좌 예산과 리스크 한도로 계산).
                 5. 도구 호출 및 토큰 효율:
@@ -250,7 +281,9 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                     market, ReviewContext = universe.ReviewContext, ObservedAt = account.ObservedAt, LocalTimeKst = kstTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), AccountFunds = account.Funds,
                     Candidates = candidates, Universe = universe.Status, RecentExperiments = recentExperiments,
                     Strategies = strategies.Strategies.Values.Where(strategy => strategy.Markets.Contains(market)).ToArray(),
-                    Sources = evidence.Values.Where(item => item.Url is null || evidence.Count <= 70 ||
+                    Monitoring = context,
+                    Sources = evidence.Values.Where(item => !item.Id.StartsWith("monitor/", StringComparison.Ordinal))
+                        .Where(item => item.Url is null || evidence.Count - context.Count <= 70 ||
                         candidates.Any(row => item.Data.Contains($"[{universe.Instruments[row.Id].Symbol}]", StringComparison.Ordinal)) ||
                         item.Id.StartsWith("source/", StringComparison.Ordinal) && !item.Data.StartsWith("OpenDART", StringComparison.Ordinal))
                         .Take(90).ToArray(),
@@ -277,6 +310,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                 basicDecision = BasicAsync();
             }
             var input = round == 7 ? prompt + "\n마지막 호출이다. 확보한 정보로 finish만 반환한다." : prompt;
+            var dataCutoff = clock.GetUtcNow();
             var step = await codex.ExecuteAsync<ToolStep>(Guid.NewGuid(), input, settings, preferences.Effort, Schema, 64 * 1024,
                 value => value.Action == "finish"
                     ? ValidSelections(value.Selections, account, universe, wanted, evidence, strategies)
@@ -289,7 +323,13 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                     var selection = selections.GetValueOrDefault(id) ?? new SupervisorSelection(id, "watch", null, "AI 미선정", []);
                     var baseline = regimes.GetValueOrDefault(id)?.RecommendedStrategies.FirstOrDefault();
                     return new SupervisorPlan(account.Account.Key, selection, began, expires,
-                        selection.EvidenceIds.Select(key => evidence[key]).ToArray()) { RuleStrategyId = baseline };
+                        selection.EvidenceIds.Select(key => evidence[key]).ToArray())
+                    {
+                        RuleStrategyId = baseline,
+                        AnalysisSessionId = sessionId,
+                        DataCutoffUtc = dataCutoff,
+                        Omitted = !selections.ContainsKey(id)
+                    };
                 }).ToArray();
                 var actionable = plans.Where(p => p.Selection.Direction != "watch").ToArray();
                 var watchCount = plans.Length - actionable.Length;
@@ -330,7 +370,8 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                 switch (step.Action)
                 {
                     case "request_backtest" when lab is not null && step.Experiment is { } experiment && step.InstrumentId is { } subject && wanted.Contains(subject) &&
-                        step.EvidenceId is { } ek && evidence.TryGetValue(ek,out var proof) && proof.InstrumentId==subject && step.Query is {Length:>3 and <=500} hypothesis:
+                        step.EvidenceId is { } ek && !ek.StartsWith("monitor/", StringComparison.Ordinal) &&
+                        evidence.TryGetValue(ek,out var proof) && proof.InstrumentId==subject && step.Query is {Length:>3 and <=500} hypothesis:
                         var job=await lab.RegisterAsync(account.Account.Key,sessionId,universe.Instruments[subject],experiment.PeerId is { } peer?universe.Instruments.GetValueOrDefault(peer):null,
                             hypothesis,proof,experiment,step.StartDate,step.EndDate,token).ConfigureAwait(false);
                         trace.Add(new {step.Action,job});stepSummary=$"백테스트 등록 {job[..10]}";break;
@@ -429,7 +470,11 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                         var evidenceId = $"tr/{round.ToString(CultureInfo.InvariantCulture)}";
                         evidence[evidenceId] = new(evidenceId, $"{result.TrCode} · {instrument} · {result.Status}",
                             null, result.AsOfUtc, result.ReceivedAtUtc ?? clock.GetUtcNow(), data[..Math.Min(data.Length, 12000)])
-                        { InstrumentId = instrument, SupportsEntry = result.Status == "ok" && id is "stock.etf_nav" or "stock.order_book" or "future.contract_info" or "stock.investor_flow" };
+                        {
+                            InstrumentId = instrument,
+                            SupportsEntry = result.Status == "ok" && id is "stock.etf_nav" or "stock.order_book" or "future.contract_info" or "stock.investor_flow",
+                            Observations = MonitoringDecisionObservations.Query(result, universe.Instruments[instrument], step.Category)
+                        };
                         trace.Add(new
                         {
                             action = "run_tr",
@@ -489,10 +534,13 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                 p.EvidenceIds.Length > 8 || p.EvidenceIds.Any(id => id is null || !evidence.ContainsKey(id)) ||
                 p.Direction is not ("buy" or "sell" or "short" or "hold" or "watch"))
                 return false;
-            if(p.Recheck is { } condition && (p.Direction != "watch" || !condition.Valid || !p.EvidenceIds.Any(id => evidence[id].InstrumentId == p.InstrumentId))) return false;
+            if (p.Recheck is { } condition && (p.Direction != "watch" || !condition.Valid ||
+                !p.EvidenceIds.Any(id => !id.StartsWith("monitor/", StringComparison.Ordinal) &&
+                    evidence[id].InstrumentId == p.InstrumentId))) return false;
             var target = universe.Instruments[p.InstrumentId];
             if (target.Market != account.Account.Market || p.Direction == "short" && target.Market != "OFuture")
                 return false;
+            if (p.Rationale is { } rationale && !ValidRationale(p, rationale, target.Market)) return false;
             if (p.Direction is "buy" or "short" &&
                 !p.EvidenceIds.Any(id => evidence[id].InstrumentId == p.InstrumentId && evidence[id].SupportsEntry))
                 return false;
@@ -501,6 +549,19 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                 SupervisorCatalog.Supports(active, target.Market, p.Direction) &&
                 SupervisorCatalog.CanManage(active, account.Positions.GetValueOrDefault(target.Symbol));
         });
+    }
+
+    internal static bool ValidRationale(SupervisorSelection selection, SupervisorRationale rationale, string market)
+    {
+        if (rationale.Support is null || rationale.Oppose is null ||
+            rationale.Hypothesis is not ("buy" or "sell" or "short" or "hold") ||
+            selection.Direction != "watch" && rationale.Hypothesis != selection.Direction ||
+            rationale.Invalidation is not (null or "below_vwap" or "above_vwap" or "cvd_up" or "cvd_down") ||
+            market != "OFuture" && (rationale.Hypothesis == "short" || rationale.Invalidation is "cvd_up" or "cvd_down"))
+            return false;
+        var ids = rationale.Support.Concat(rationale.Oppose).ToArray();
+        return ids.Length > 0 && ids.Length == ids.Distinct(StringComparer.Ordinal).Count() &&
+            ids.All(id => id is not null && selection.EvidenceIds.Contains(id));
     }
 
     private static bool IsToolFailure(Exception ex) => ex is InvalidOperationException or HttpRequestException or

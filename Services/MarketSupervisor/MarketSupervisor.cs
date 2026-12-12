@@ -85,6 +85,7 @@ internal sealed partial class MarketSupervisor : IDisposable
         _research = research;
         _lab = lab;
         _clock = clock;
+        Monitoring = new(this, store, clock);
         _log = log;
         _market = market;
         _feedCoordinator = feedCoordinator;
@@ -97,6 +98,15 @@ internal sealed partial class MarketSupervisor : IDisposable
     internal IReadOnlyCollection<SupervisorStrategy> Strategies => _catalog.Strategies.Values.ToArray();
     internal SupervisorAccount[] Accounts => Volatile.Read(ref _settings).Accounts;
     internal bool AnalysisEnabled => Volatile.Read(ref _settings) is { Analysis: not null } options && IsCurrent(options);
+    internal MonitoringDecisionJournal Monitoring { get; }
+
+    internal bool IsMonitoringCurrent(MonitoringDecision decision)
+    {
+        var config = Volatile.Read(ref _settings);
+        return config.Analysis is { } analysis && analysis.StartedAt <= decision.StartedAtUtc && IsAnalysisCurrent(config)
+            && config.Accounts.Any(a => a.Market == decision.Market && MonitoringDecisionJournal.Key(a) == decision.AccountKey)
+            && Monitoring.IsActive(decision);
+    }
     internal bool Automatic => Volatile.Read(ref _settings) is { Auto: true } options && IsCurrent(options);
     internal (long Checked, long Corrected) BarChecks => _feedCoordinator?.BarChecks ?? default;
     internal string Message => Volatile.Read(ref _message);
@@ -269,11 +279,14 @@ internal sealed partial class MarketSupervisor : IDisposable
             }
             if (!ReferenceEquals(previous.Analysis, analysis))
             {
+                if (previous.Analysis != null) Monitoring.Interrupted(previous.Accounts);
+                Monitoring.Reset();
                 previous.Analysis?.Cancellation.Cancel();
                 previous.Analysis?.Cancellation.Dispose();
                 _conditions.Clear();
                 _reviewQueue.Clear();
                 _reviewTimes.Clear();
+                _requestedBars.Clear();
                 _feedCoordinator?.ClearResearch();
                 if (analysis is not null) RequestAnalysis();
             }
@@ -294,9 +307,12 @@ internal sealed partial class MarketSupervisor : IDisposable
             previous.Analysis?.Cancellation.Cancel();
             previous.Analysis?.Cancellation.Dispose();
             SetMessage("AI 운용 정지");
+            if (previous.Analysis != null) Monitoring.Interrupted(previous.Accounts);
+            Monitoring.Reset();
             _conditions.Clear();
             _reviewQueue.Clear();
             _reviewTimes.Clear();
+            _requestedBars.Clear();
         }
         _feedCoordinator?.ClearResearch();
         _feedCoordinator?.SyncActiveInstruments([]);
@@ -406,6 +422,7 @@ internal sealed partial class MarketSupervisor : IDisposable
                     _store.RecordOrder(stored with { State = nextState, BrokerNumber = ordNo });
                 if (update.Code == "SC1" && update.Price > 0 && update.Quantity > 0)
                 {
+                    Monitoring.Record(matchedAccount, inst.Id, "체결", update.Side == "2" ? "매수 체결" : "매도 체결");
                     RecordChartEvent("Stock", symbol, update.Price, update.Quantity,
                         update.Side == "2" ? "BUY" : "SELL",
                         OFutureChartEventKind.Entry, stored.StrategyId ?? "AI", $"실체결 #{update.ExecutionNumber}");
@@ -456,6 +473,7 @@ internal sealed partial class MarketSupervisor : IDisposable
                         using var run = CancellationTokenSource.CreateLinkedTokenSource(token, analysis.Token);
                         try
                         {
+                            foreach (var account in due) Monitoring.UpdateStage(account.Market, "시장 탐색 중");
                             var universe = await _broker.ReadUniverseAsync(run.Token).ConfigureAwait(false);
                             if (!IsAnalysisCurrent(config)) continue;
                             Volatile.Write(ref _universe, universe);
@@ -469,6 +487,11 @@ internal sealed partial class MarketSupervisor : IDisposable
                         }
                         catch (OperationCanceledException) when (!token.IsCancellationRequested && run.IsCancellationRequested) { }
                         catch (Exception) when (!IsAnalysisCurrent(config)) { }
+                        catch
+                        {
+                            foreach (var account in due) Monitoring.UpdateStage(account.Market, "시장 탐색 실패");
+                            throw;
+                        }
                     }
                 }
                 await Task.Delay(TimeSpan.FromSeconds(2), _clock, token).ConfigureAwait(false);
@@ -494,16 +517,32 @@ internal sealed partial class MarketSupervisor : IDisposable
             lock (_settingsGate)
             {
                 if (!IsAnalysisCurrent(config)) return;
+                Monitoring.UpdateStage(account.Market, "분석 중");
                 SetMessage($"{universe.Status} · {account.Market} 운용안 분석 중");
             }
             NotifyStateChanged();
 
-            var values = await _analyst.PlanAsync(state, universe with {CompareResearch=!config.Auto}, token).ConfigureAwait(false);
+            var input = universe with { CompareResearch = !config.Auto, ReadMonitoring = Monitoring.Context };
+            var values = await _analyst.PlanAsync(state, input, token).ConfigureAwait(false);
+            if (!IsAnalysisCurrent(config)) return;
+            var publications = Monitoring.Prepare(state, universe, values);
             lock (_settingsGate)
             {
                 if (!IsAnalysisCurrent(config)) return;
+                if (values.Any(p => p.AccountKey != account.Key || p.ExpiresAt <= _clock.GetUtcNow()
+                    || p.IssuedAt < config.Analysis!.StartedAt))
+                {
+                    Monitoring.UpdateStage(account.Market, "만료된 응답 제외");
+                    return;
+                }
                 var planned = values.ToDictionary(p => p.Selection.InstrumentId, StringComparer.Ordinal);
-                foreach (var prior in _store.Plans(account.Key).Where(p => HasRecheck(config, account, p)
+                var existing = _store.Plans(account.Key);
+                if (existing.Any(p => planned.TryGetValue(p.Selection.InstrumentId, out var next) && next.IssuedAt < p.IssuedAt))
+                {
+                    Monitoring.UpdateStage(account.Market, "이전 분석 응답 제외");
+                    return;
+                }
+                foreach (var prior in existing.Where(p => HasRecheck(config, account, p)
                     && universe.Instruments.ContainsKey(p.Selection.InstrumentId)))
                 {
                     if (!planned.TryGetValue(prior.Selection.InstrumentId, out var updated) ||
@@ -514,6 +553,8 @@ internal sealed partial class MarketSupervisor : IDisposable
                 foreach (var key in _conditions.Keys.Where(k => k.Account == account.Key && !planned.ContainsKey(k.Id)))
                     _conditions.TryRemove(key, out _);
                 foreach (var p in planned.Values) UpdateRecheck(config, account, p, universe);
+                Monitoring.ReplaceActive(account, planned.Values);
+                Monitoring.Publish(account.Market, publications);
                 var actionable = values.Count(v => v.Selection.Direction != "watch");
                 SetMessage($"{universe.Status} · {account.Market} 선정 {actionable}건 (전체 검토 {values.Length}건)");
             }
@@ -521,7 +562,12 @@ internal sealed partial class MarketSupervisor : IDisposable
         catch (Exception ex) when (!token.IsCancellationRequested)
         {
             lock (_settingsGate)
-                if (IsAnalysisCurrent(config)) Report($"{account.Market} 운용안 분석", ex);
+                if (IsAnalysisCurrent(config))
+                {
+                    Monitoring.UpdateStage(account.Market, "분석 실패");
+                    Monitoring.Record(account, "", "분석 실패", "직전 발표 유지");
+                    Report($"{account.Market} 운용안 분석", ex);
+                }
         }
         finally
         {
@@ -849,6 +895,8 @@ internal sealed partial class MarketSupervisor : IDisposable
 
             if (storedOrder.State == "accepted")
             {
+                Monitoring.Record(account.Account, instrument.Id, "주문 접수",
+                    order!.Side == SupervisorOrderSide.Buy ? "매수 접수" : "매도 접수");
                 if (opening)
                     _orderManager.RecordEntryProtection(key.Key, key.Id, order!.LimitPrice, order, _clock.GetUtcNow());
                 else

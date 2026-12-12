@@ -37,6 +37,12 @@ internal sealed partial class SupervisorStore
         using var command = Sql(db, """
             CREATE TABLE IF NOT EXISTS SupervisorPlans (
                 Account TEXT NOT NULL, Instrument TEXT NOT NULL, Body TEXT NOT NULL, PRIMARY KEY (Account, Instrument));
+            CREATE TABLE IF NOT EXISTS MonitoringDecisions (
+                Id TEXT PRIMARY KEY, Session TEXT NOT NULL, Account TEXT NOT NULL, Market TEXT NOT NULL,
+                Instrument TEXT NOT NULL, Started INTEGER NOT NULL, Published INTEGER NOT NULL,
+                Body TEXT NOT NULL, Snapshot BLOB, UNIQUE(Session, Account, Instrument));
+            CREATE INDEX IF NOT EXISTS IX_MonitoringHistory ON MonitoringDecisions(Market, Published DESC);
+            CREATE INDEX IF NOT EXISTS IX_MonitoringPrevious ON MonitoringDecisions(Account, Instrument, Published DESC);
             CREATE TABLE IF NOT EXISTS SupervisorCodexSettings (
                 Id INTEGER PRIMARY KEY CHECK (Id = 1), Body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS SupervisorRiskConfig (

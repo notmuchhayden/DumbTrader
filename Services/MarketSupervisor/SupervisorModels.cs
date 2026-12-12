@@ -53,6 +53,7 @@ internal sealed record SupervisorUniverse(IReadOnlyDictionary<string, Supervisor
 {
     internal DateTimeOffset ScannedAt { get; init; }
     internal bool CompareResearch { get; init; }
+    internal Func<SupervisorInstrument, DateTimeOffset, SupervisorEvidence[]>? ReadMonitoring { get; init; }
     internal string? ReviewContext { get; init; }
     internal int RawScannedCount { get; init; }
 }
@@ -79,7 +80,11 @@ internal sealed record SupervisorSelection(string InstrumentId, string Direction
     string Reason, string[] EvidenceIds)
 {
     public RecheckCondition? Recheck { get; init; }
+    public SupervisorRationale? Rationale { get; init; }
 }
+
+internal sealed record SupervisorRationale(string Hypothesis, string[] Support, string[] Oppose,
+    string? Invalidation);
 
 internal sealed record RecheckCondition(int IntervalMinutes, decimal? MaxSpreadTicks, decimal? MinVolume, int ExpiresMinutes)
 {
@@ -91,6 +96,10 @@ internal sealed record SupervisorPlan(string AccountKey, SupervisorSelection Sel
     DateTimeOffset ExpiresAt, SupervisorEvidence[] Evidence)
 {
     public string? RuleStrategyId { get; init; }
+    // Only the validated analyst response is eligible for publication, never a restored execution plan.
+    internal Guid? AnalysisSessionId { get; init; }
+    internal DateTimeOffset? DataCutoffUtc { get; init; }
+    internal bool Omitted { get; init; }
 }
 
 internal sealed record SupervisorAssignment(string AccountKey, string InstrumentId, string StrategyId,
@@ -101,6 +110,7 @@ internal sealed record SupervisorEvidence(string Id, string Title, string? Url, 
 {
     public string? InstrumentId { get; init; }
     public bool SupportsEntry { get; init; }
+    internal MonitoringObservation[] Observations { get; init; } = [];
 }
 
 internal sealed record SupervisorStatus(string InstrumentId, string InstrumentName, string AccountLabel, string Direction, string Reason,

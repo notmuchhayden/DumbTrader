@@ -1,0 +1,260 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1668" height="910" viewBox="-208 0 1668 910" role="img" aria-labelledby="title desc">
+<title id="title">AI 운용 모니터링 — 독립 탭 화면 설계</title>
+<desc id="desc">탐색에서 AI 운용과 같은 단계에 있는 AI 운용 모니터링을 선택한 상태다. 가상 시세에서 가격은 회복했지만 매도 체결이 우세해 AI가 관망을 유지한다.</desc>
+<g font-family="'Malgun Gothic', 'Noto Sans CJK KR', 'Apple SD Gothic Neo', sans-serif" style="font-variant-numeric:tabular-nums">
+<rect x="-208" y="0" width="208" height="910" fill="#ffffff"/>
+<rect x="-208" y="0" width="208" height="68" fill="#14283f"/>
+<text x="-182" y="42" fill="#d4dfef" font-size="18" font-weight="700" text-anchor="start">탐색</text>
+<line x1="-1" y1="0" x2="-1" y2="68" stroke="#3d536a" stroke-width="1"/>
+<line x1="-1" y1="68" x2="-1" y2="910" stroke="#dfe7ef" stroke-width="1"/>
+<rect x="-198" y="498" width="188" height="46" rx="7" fill="#e5efff"/>
+<rect x="-198" y="507" width="4" height="28" rx="2" fill="#215fab"/>
+<text x="-182" y="111" fill="#334b65" font-size="17" font-weight="400" text-anchor="start">계좌 관리</text>
+<text x="-182" y="163" fill="#334b65" font-size="17" font-weight="400" text-anchor="start">주식 모니터</text>
+<text x="-182" y="215" fill="#334b65" font-size="17" font-weight="400" text-anchor="start">주식 관심종목</text>
+<text x="-182" y="267" fill="#334b65" font-size="17" font-weight="400" text-anchor="start">주식 상세</text>
+<text x="-182" y="319" fill="#334b65" font-size="17" font-weight="400" text-anchor="start">해외선물 모니터</text>
+<text x="-182" y="371" fill="#334b65" font-size="17" font-weight="400" text-anchor="start">해외선물 관심계약</text>
+<text x="-182" y="423" fill="#334b65" font-size="17" font-weight="400" text-anchor="start">해외선물 상세</text>
+<text x="-182" y="475" fill="#334b65" font-size="17" font-weight="400" text-anchor="start">AI 운용</text>
+<text x="-182" y="527" fill="#215fab" font-size="17" font-weight="700" text-anchor="start">AI 운용 모니터링</text>
+<rect x="0" y="0" width="1460" height="910" rx="0" fill="#f1f4f8"/>
+<rect x="0" y="0" width="1460" height="68" rx="0" fill="#14283f"/>
+<text x="26" y="43" fill="#ffffff" font-size="25" font-weight="700" text-anchor="start">AI 운용 모니터링</text>
+<text x="314" y="42" fill="#c3d2e0" font-size="17" font-weight="400" text-anchor="middle">통합 현황</text>
+<text x="431" y="42" fill="#ffffff" font-size="17" font-weight="700" text-anchor="middle">국내주식</text>
+<rect x="388" y="63" width="86" height="5" rx="2" fill="#61e0cb"/>
+<text x="548" y="42" fill="#c3d2e0" font-size="17" font-weight="400" text-anchor="middle">해외선물</text>
+<line x1="633" y1="20" x2="633" y2="48" stroke="#476179" stroke-width="1"/>
+<text x="665" y="42" fill="#d4dfef" font-size="17" font-weight="400" text-anchor="start">KRX    /    가상전자</text>
+<text x="1244" y="42" fill="#d4dfef" font-size="15" font-weight="400" text-anchor="end">분석 전용     ·     예시 데이터     ·     KST</text>
+<rect x="1268" y="16" width="168" height="36" rx="7" fill="#26445a"/>
+<circle cx="1287" cy="34" r="4" fill="#59ead2"/>
+<text x="1300" y="40" fill="#ffffff" font-size="16" font-weight="700" text-anchor="start">시세  10:15:12</text>
+<rect x="24" y="86" width="344" height="103" rx="10" fill="#ffffff"/>
+<text x="42" y="117" fill="#4c6279" font-size="16" font-weight="400" text-anchor="start">KOSPI   ·   전일 대비</text>
+<text x="42" y="163" fill="#bd404a" font-size="30" font-weight="700" text-anchor="start">+0.42%</text>
+<polyline fill="none" stroke="#bd404a" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="212,161 222.5,155.7 232.9,146.5 243.4,150.3 253.8,145 264.3,141.2 274.8,151.1 285.2,147.3 295.7,136.6 306.2,141.2 316.6,133.6 327.1,132 337.5,137.4 348,129"/>
+<rect x="380" y="86" width="344" height="103" rx="10" fill="#ffffff"/>
+<text x="398" y="117" fill="#4c6279" font-size="16" font-weight="400" text-anchor="start">시장 상승 종목 비율</text>
+<text x="398" y="163" fill="#295fac" font-size="30" font-weight="700" text-anchor="start">38%</text>
+<polyline fill="none" stroke="#295fac" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="568,133 578.5,129 588.9,141 599.4,135 609.8,139 620.3,143 630.8,153 641.2,155 651.7,143 662.2,149 672.6,155 683.1,153 693.5,159 704,161"/>
+<rect x="736" y="86" width="344" height="103" rx="10" fill="#ffffff"/>
+<text x="754" y="117" fill="#4c6279" font-size="16" font-weight="400" text-anchor="start">반도체 업종 상승 비율</text>
+<text x="754" y="163" fill="#007a74" font-size="30" font-weight="700" text-anchor="start">68%</text>
+<polyline fill="none" stroke="#007a74" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="924,158.5 934.5,156.1 944.9,161 955.4,145 965.8,141.3 976.3,149.9 986.8,141.3 997.2,136.4 1007.7,142.5 1018.2,140.1 1028.6,133.9 1039.1,138.8 1049.5,130.2 1060,129"/>
+<rect x="1092" y="86" width="344" height="103" rx="10" fill="#ffffff"/>
+<text x="1110" y="117" fill="#4c6279" font-size="16" font-weight="400" text-anchor="start">가상전자   ·   전일 대비</text>
+<text x="1110" y="163" fill="#bd404a" font-size="30" font-weight="700" text-anchor="start">+1.60%</text>
+<polyline fill="none" stroke="#bd404a" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="1280,156.4 1290.5,161 1300.9,151.9 1311.4,156.4 1321.8,151.9 1332.3,147.3 1342.8,142.7 1353.2,151.9 1363.7,147.3 1374.2,138.1 1384.6,142.7 1395.1,133.6 1405.5,133.6 1416,129"/>
+<rect x="24" y="204" width="906" height="327" rx="10" fill="#ffffff"/>
+<rect x="44" y="223" width="26" height="26" rx="5" fill="#e0f4ef"/>
+<text x="57" y="242" fill="#007a74" font-size="15" font-weight="700" text-anchor="middle">A</text>
+<text x="81" y="243" fill="#162c43" font-size="19" font-weight="700" text-anchor="start">가상전자   ·   1분봉</text>
+<text x="291" y="243" fill="#bd404a" font-size="21" font-weight="700" text-anchor="start">50,800원</text>
+<line x1="459" y1="237" x2="489" y2="237" stroke="#007a74" stroke-width="2.5" stroke-dasharray="6 4"/>
+<text x="496" y="242" fill="#007a74" font-size="15" font-weight="700" text-anchor="start">VWAP   50,600</text>
+<text x="909" y="242" fill="#4c6279" font-size="15" font-weight="400" text-anchor="end">완성봉 기준   10:15:00</text>
+<line x1="101" y1="291" x2="908" y2="291" stroke="#dfe7ef" stroke-width="1"/>
+<text x="91" y="296" fill="#5b7085" font-size="14" font-weight="400" text-anchor="end">51,000</text>
+<line x1="101" y1="323.6" x2="908" y2="323.6" stroke="#dfe7ef" stroke-width="1"/>
+<text x="91" y="328.6" fill="#5b7085" font-size="14" font-weight="400" text-anchor="end">50,800</text>
+<line x1="101" y1="356.2" x2="908" y2="356.2" stroke="#dfe7ef" stroke-width="1"/>
+<text x="91" y="361.2" fill="#5b7085" font-size="14" font-weight="400" text-anchor="end">50,600</text>
+<line x1="101" y1="388.8" x2="908" y2="388.8" stroke="#dfe7ef" stroke-width="1"/>
+<text x="91" y="393.8" fill="#5b7085" font-size="14" font-weight="400" text-anchor="end">50,400</text>
+<line x1="101" y1="421.4" x2="908" y2="421.4" stroke="#dfe7ef" stroke-width="1"/>
+<text x="91" y="426.4" fill="#5b7085" font-size="14" font-weight="400" text-anchor="end">50,200</text>
+<line x1="101" y1="454" x2="908" y2="454" stroke="#dfe7ef" stroke-width="1"/>
+<text x="91" y="459" fill="#5b7085" font-size="14" font-weight="400" text-anchor="end">50,000</text>
+<line x1="108" y1="278" x2="108" y2="476" stroke="#dfe7ef" stroke-width="1" stroke-dasharray="3 5"/>
+<text x="108" y="506" fill="#4c6279" font-size="14" font-weight="400" text-anchor="middle">09:45</text>
+<line x1="237" y1="278" x2="237" y2="476" stroke="#dfe7ef" stroke-width="1" stroke-dasharray="3 5"/>
+<text x="237" y="506" fill="#4c6279" font-size="14" font-weight="400" text-anchor="middle">09:50</text>
+<line x1="366" y1="278" x2="366" y2="476" stroke="#dfe7ef" stroke-width="1" stroke-dasharray="3 5"/>
+<text x="366" y="506" fill="#4c6279" font-size="14" font-weight="400" text-anchor="middle">09:55</text>
+<line x1="495" y1="278" x2="495" y2="476" stroke="#dfe7ef" stroke-width="1" stroke-dasharray="3 5"/>
+<text x="495" y="506" fill="#4c6279" font-size="14" font-weight="400" text-anchor="middle">10:00</text>
+<line x1="624" y1="278" x2="624" y2="476" stroke="#dfe7ef" stroke-width="1" stroke-dasharray="3 5"/>
+<text x="624" y="506" fill="#4c6279" font-size="14" font-weight="400" text-anchor="middle">10:05</text>
+<line x1="753" y1="278" x2="753" y2="476" stroke="#dfe7ef" stroke-width="1" stroke-dasharray="3 5"/>
+<text x="753" y="506" fill="#4c6279" font-size="14" font-weight="400" text-anchor="middle">10:10</text>
+<line x1="882" y1="278" x2="882" y2="476" stroke="#dfe7ef" stroke-width="1" stroke-dasharray="3 5"/>
+<text x="882" y="506" fill="#4c6279" font-size="14" font-weight="400" text-anchor="middle">10:15</text>
+<line x1="108" y1="421.4" x2="108" y2="437.7" stroke="#bd404a" stroke-width="1.6"/>
+<rect x="102" y="421.4" width="12" height="16.3" rx="1" fill="#bd404a"/>
+<line x1="133.8" y1="388.8" x2="133.8" y2="437.7" stroke="#bd404a" stroke-width="1.6"/>
+<rect x="127.8" y="405.1" width="12" height="16.3" rx="1" fill="#bd404a"/>
+<line x1="159.6" y1="388.8" x2="159.6" y2="405.1" stroke="#5b7085" stroke-width="1.6"/>
+<rect x="153.6" y="405.1" width="12" height="2" rx="1" fill="#5b7085"/>
+<line x1="185.4" y1="405.1" x2="185.4" y2="437.7" stroke="#295fac" stroke-width="1.6"/>
+<rect x="179.4" y="405.1" width="12" height="32.6" rx="1" fill="#295fac"/>
+<line x1="211.2" y1="405.1" x2="211.2" y2="437.7" stroke="#bd404a" stroke-width="1.6"/>
+<rect x="205.2" y="421.4" width="12" height="16.3" rx="1" fill="#bd404a"/>
+<line x1="237" y1="388.8" x2="237" y2="437.7" stroke="#bd404a" stroke-width="1.6"/>
+<rect x="231" y="405.1" width="12" height="16.3" rx="1" fill="#bd404a"/>
+<line x1="262.8" y1="388.8" x2="262.8" y2="405.1" stroke="#bd404a" stroke-width="1.6"/>
+<rect x="256.8" y="388.8" width="12" height="16.3" rx="1" fill="#bd404a"/>
+<line x1="288.6" y1="372.5" x2="288.6" y2="405.1" stroke="#295fac" stroke-width="1.6"/>
+<rect x="282.6" y="388.8" width="12" height="16.3" rx="1" fill="#295fac"/>
+<line x1="314.4" y1="388.8" x2="314.4" y2="421.4" stroke="#295fac" stroke-width="1.6"/>
+<rect x="308.4" y="405.1" width="12" height="16.3" rx="1" fill="#295fac"/>
+<line x1="340.2" y1="405.1" x2="340.2" y2="437.7" stroke="#bd404a" stroke-width="1.6"/>
+<rect x="334.2" y="405.1" width="12" height="16.3" rx="1" fill="#bd404a"/>
+<line x1="366" y1="372.5" x2="366" y2="405.1" stroke="#bd404a" stroke-width="1.6"/>
+<rect x="360" y="388.8" width="12" height="16.3" rx="1" fill="#bd404a"/>
+<line x1="391.8" y1="372.5" x2="391.8" y2="388.8" stroke="#5b7085" stroke-width="1.6"/>
+<rect x="385.8" y="388.8" width="12" height="2" rx="1" fill="#5b7085"/>
+<line x1="417.6" y1="372.5" x2="417.6" y2="388.8" stroke="#bd404a" stroke-width="1.6"/>
+<rect x="411.6" y="372.5" width="12" height="16.3" rx="1" fill="#bd404a"/>
+<line x1="443.4" y1="356.2" x2="443.4" y2="405.1" stroke="#295fac" stroke-width="1.6"/>
+<rect x="437.4" y="372.5" width="12" height="16.3" rx="1" fill="#295fac"/>
+<line x1="469.2" y1="356.2" x2="469.2" y2="388.8" stroke="#bd404a" stroke-width="1.6"/>
+<rect x="463.2" y="372.5" width="12" height="16.3" rx="1" fill="#bd404a"/>
+<line x1="495" y1="372.5" x2="495" y2="388.8" stroke="#295fac" stroke-width="1.6"/>
+<rect x="489" y="372.5" width="12" height="16.3" rx="1" fill="#295fac"/>
+<line x1="520.8" y1="339.9" x2="520.8" y2="388.8" stroke="#bd404a" stroke-width="1.6"/>
+<rect x="514.8" y="356.2" width="12" height="32.6" rx="1" fill="#bd404a"/>
+<line x1="546.6" y1="339.9" x2="546.6" y2="388.8" stroke="#295fac" stroke-width="1.6"/>
+<rect x="540.6" y="356.2" width="12" height="16.3" rx="1" fill="#295fac"/>
+<line x1="572.4" y1="339.9" x2="572.4" y2="372.5" stroke="#bd404a" stroke-width="1.6"/>
+<rect x="566.4" y="339.9" width="12" height="32.6" rx="1" fill="#bd404a"/>
+<line x1="598.2" y1="323.6" x2="598.2" y2="356.2" stroke="#295fac" stroke-width="1.6"/>
+<rect x="592.2" y="339.9" width="12" height="16.3" rx="1" fill="#295fac"/>
+<line x1="624" y1="339.9" x2="624" y2="372.5" stroke="#295fac" stroke-width="1.6"/>
+<rect x="618" y="356.2" width="12" height="16.3" rx="1" fill="#295fac"/>
+<line x1="649.8" y1="356.2" x2="649.8" y2="388.8" stroke="#bd404a" stroke-width="1.6"/>
+<rect x="643.8" y="356.2" width="12" height="16.3" rx="1" fill="#bd404a"/>
+<line x1="675.6" y1="339.9" x2="675.6" y2="356.2" stroke="#5b7085" stroke-width="1.6"/>
+<rect x="669.6" y="356.2" width="12" height="2" rx="1" fill="#5b7085"/>
+<line x1="701.4" y1="339.9" x2="701.4" y2="372.5" stroke="#295fac" stroke-width="1.6"/>
+<rect x="695.4" y="356.2" width="12" height="16.3" rx="1" fill="#295fac"/>
+<line x1="727.2" y1="356.2" x2="727.2" y2="372.5" stroke="#bd404a" stroke-width="1.6"/>
+<rect x="721.2" y="356.2" width="12" height="16.3" rx="1" fill="#bd404a"/>
+<line x1="753" y1="323.6" x2="753" y2="372.5" stroke="#bd404a" stroke-width="1.6"/>
+<rect x="747" y="339.9" width="12" height="16.3" rx="1" fill="#bd404a"/>
+<line x1="778.8" y1="307.3" x2="778.8" y2="339.9" stroke="#bd404a" stroke-width="1.6"/>
+<rect x="772.8" y="323.6" width="12" height="16.3" rx="1" fill="#bd404a"/>
+<line x1="804.6" y1="323.6" x2="804.6" y2="339.9" stroke="#295fac" stroke-width="1.6"/>
+<rect x="798.6" y="323.6" width="12" height="16.3" rx="1" fill="#295fac"/>
+<line x1="830.4" y1="291" x2="830.4" y2="339.9" stroke="#bd404a" stroke-width="1.6"/>
+<rect x="824.4" y="307.3" width="12" height="32.6" rx="1" fill="#bd404a"/>
+<line x1="856.2" y1="291" x2="856.2" y2="339.9" stroke="#295fac" stroke-width="1.6"/>
+<rect x="850.2" y="307.3" width="12" height="16.3" rx="1" fill="#295fac"/>
+<line x1="882" y1="323.6" x2="882" y2="323.6" stroke="#5b7085" stroke-width="1.6"/>
+<rect x="876" y="323.6" width="12" height="2" rx="1" fill="#5b7085"/>
+<polyline fill="none" stroke="#007a74" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 4" points="108,379.8 133.8,381 159.6,382.3 185.4,384.2 211.2,386 237,386.7 262.8,386.7 288.6,387.2 314.4,388.3 340.2,388.8 366,388.8 391.8,388.8 417.6,388 443.4,388 469.2,386.4 495,386.4 520.8,383.1 546.6,382.4 572.4,377.7 598.2,375.8 624,375.6 649.8,374.1 675.6,372.5 701.4,372.5 727.2,370.9 753,368.1 778.8,364.7 804.6,362.7 830.4,359.3 856.2,357.8 882,356.2"/>
+<line x1="753" y1="280" x2="753" y2="475" stroke="#577eac" stroke-width="1.4" stroke-dasharray="4 4"/>
+<rect x="631" y="267" width="133" height="28" rx="6" fill="#e9f1fc"/>
+<text x="698" y="286" fill="#215fab" font-size="14" font-weight="700" text-anchor="middle">10:10  확인 대기</text>
+<line x1="885.4" y1="287" x2="885.4" y2="476" stroke="#a4783d" stroke-width="1.5" stroke-dasharray="4 4"/>
+<rect x="778" y="267" width="119" height="28" rx="6" fill="#fff0d7"/>
+<text x="838" y="286" fill="#92530c" font-size="14" font-weight="700" text-anchor="middle">10:15:08  관망</text>
+<rect x="24" y="547" width="445" height="240" rx="10" fill="#ffffff"/>
+<rect x="43" y="566" width="26" height="26" rx="5" fill="#fceadf"/>
+<text x="56" y="585" fill="#92530c" font-size="15" font-weight="700" text-anchor="middle">B</text>
+<text x="80" y="586" fill="#162c43" font-size="18" font-weight="700" text-anchor="start">순체결 비율</text>
+<text x="449" y="586" fill="#295fac" font-size="17" font-weight="700" text-anchor="end">1분   −12%</text>
+<line x1="90" y1="620" x2="446" y2="620" stroke="#dfe7ef" stroke-width="1"/>
+<text x="82" y="625" fill="#5b7085" font-size="13" font-weight="400" text-anchor="end">+40%</text>
+<line x1="90" y1="670" x2="446" y2="670" stroke="#dfe7ef" stroke-width="1"/>
+<text x="82" y="675" fill="#5b7085" font-size="13" font-weight="400" text-anchor="end">0</text>
+<line x1="90" y1="720" x2="446" y2="720" stroke="#dfe7ef" stroke-width="1"/>
+<text x="82" y="725" fill="#5b7085" font-size="13" font-weight="400" text-anchor="end">−40%</text>
+<rect x="92" y="660" width="7" height="10" rx="1" fill="#bd404a"/>
+<rect x="103.5" y="655" width="7" height="15" rx="1" fill="#bd404a"/>
+<rect x="115" y="651.3" width="7" height="18.8" rx="1" fill="#bd404a"/>
+<rect x="126.5" y="670" width="7" height="10" rx="1" fill="#295fac"/>
+<rect x="138" y="655" width="7" height="15" rx="1" fill="#bd404a"/>
+<rect x="149.5" y="641.3" width="7" height="28.8" rx="1" fill="#bd404a"/>
+<rect x="161" y="658.8" width="7" height="11.3" rx="1" fill="#bd404a"/>
+<rect x="172.5" y="670" width="7" height="12.5" rx="1" fill="#295fac"/>
+<rect x="184" y="661.3" width="7" height="8.8" rx="1" fill="#bd404a"/>
+<rect x="195.5" y="660" width="7" height="10" rx="1" fill="#bd404a"/>
+<rect x="207" y="637.5" width="7" height="32.5" rx="1" fill="#bd404a"/>
+<rect x="218.5" y="647.5" width="7" height="22.5" rx="1" fill="#bd404a"/>
+<rect x="230" y="656.3" width="7" height="13.8" rx="1" fill="#bd404a"/>
+<rect x="241.5" y="670" width="7" height="12.5" rx="1" fill="#295fac"/>
+<rect x="253" y="650" width="7" height="20" rx="1" fill="#bd404a"/>
+<rect x="264.5" y="658.8" width="7" height="11.3" rx="1" fill="#bd404a"/>
+<rect x="276" y="640" width="7" height="30" rx="1" fill="#bd404a"/>
+<rect x="287.5" y="657.5" width="7" height="12.5" rx="1" fill="#bd404a"/>
+<rect x="299" y="631.3" width="7" height="38.8" rx="1" fill="#bd404a"/>
+<rect x="310.5" y="647.5" width="7" height="22.5" rx="1" fill="#bd404a"/>
+<rect x="322" y="670" width="7" height="16.3" rx="1" fill="#295fac"/>
+<rect x="333.5" y="660" width="7" height="10" rx="1" fill="#bd404a"/>
+<rect x="345" y="652.5" width="7" height="17.5" rx="1" fill="#bd404a"/>
+<rect x="356.5" y="670" width="7" height="26.3" rx="1" fill="#295fac"/>
+<rect x="368" y="655" width="7" height="15" rx="1" fill="#bd404a"/>
+<rect x="379.5" y="648.8" width="7" height="21.3" rx="1" fill="#bd404a"/>
+<rect x="391" y="642.5" width="7" height="27.5" rx="1" fill="#bd404a"/>
+<rect x="402.5" y="670" width="7" height="15" rx="1" fill="#295fac"/>
+<rect x="414" y="660" width="7" height="10" rx="1" fill="#bd404a"/>
+<rect x="425.5" y="670" width="7" height="10" rx="1" fill="#295fac"/>
+<rect x="437" y="670" width="7" height="15" rx="1" fill="#295fac"/>
+<text x="90" y="755" fill="#4c6279" font-size="14" font-weight="400" text-anchor="start">09:45</text>
+<text x="268" y="755" fill="#4c6279" font-size="14" font-weight="400" text-anchor="middle">10:00</text>
+<text x="446" y="755" fill="#4c6279" font-size="14" font-weight="400" text-anchor="end">10:15</text>
+<rect x="483" y="547" width="447" height="240" rx="10" fill="#ffffff"/>
+<rect x="502" y="566" width="26" height="26" rx="5" fill="#e5efff"/>
+<text x="515" y="585" fill="#215fab" font-size="15" font-weight="700" text-anchor="middle">C</text>
+<text x="539" y="586" fill="#162c43" font-size="18" font-weight="700" text-anchor="start">종목 프로그램 순매수</text>
+<text x="910" y="586" fill="#295fac" font-size="16" font-weight="700" text-anchor="end">누적   −4억 원</text>
+<line x1="552" y1="620" x2="907" y2="620" stroke="#dfe7ef" stroke-width="1"/>
+<text x="542" y="625" fill="#5b7085" font-size="13" font-weight="400" text-anchor="end">+6억</text>
+<line x1="552" y1="670" x2="907" y2="670" stroke="#dfe7ef" stroke-width="1"/>
+<text x="542" y="675" fill="#5b7085" font-size="13" font-weight="400" text-anchor="end">0</text>
+<line x1="552" y1="720" x2="907" y2="720" stroke="#dfe7ef" stroke-width="1"/>
+<text x="542" y="725" fill="#5b7085" font-size="13" font-weight="400" text-anchor="end">−6억</text>
+<polyline fill="none" stroke="#215fab" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round" points="553,661.7 564.7,657.5 576.3,653.3 588,650 599.7,653.3 611.3,645 623,636.7 634.7,645 646.3,640.8 658,645 669.7,646.7 681.3,648.3 693,661.7 704.7,659.2 716.3,670 728,678.3 739.7,681.7 751.3,683.3 763,686.7 774.7,686.7 786.3,692.5 798,678.3 809.7,680 821.3,686.7 833,689.2 844.7,686.7 856.3,690 868,693.3 879.7,700.8 891.3,703.3 903,703.3"/>
+<circle cx="903" cy="703.3" r="4" fill="#215fab"/>
+<text x="552" y="755" fill="#4c6279" font-size="14" font-weight="400" text-anchor="start">09:45</text>
+<text x="730" y="755" fill="#4c6279" font-size="14" font-weight="400" text-anchor="middle">10:00</text>
+<text x="907" y="755" fill="#4c6279" font-size="14" font-weight="400" text-anchor="end">10:15</text>
+<rect x="946" y="204" width="490" height="583" rx="10" fill="#ffffff"/>
+<text x="970" y="242" fill="#162c43" font-size="20" font-weight="700" text-anchor="start">AI 판단</text>
+<text x="1411" y="242" fill="#4c6279" font-size="15" font-weight="400" text-anchor="end">발표   10:15:08</text>
+<rect x="970" y="265" width="442" height="98" rx="9" fill="#fff4e0"/>
+<text x="989" y="298" fill="#92530c" font-size="22" font-weight="700" text-anchor="start">관망</text>
+<text x="989" y="337" fill="#162c43" font-size="20" font-weight="700" text-anchor="start">가격은 회복했지만 매수세가 약합니다.</text>
+<text x="971" y="401" fill="#162c43" font-size="17" font-weight="700" text-anchor="start">판단에 사용한 근거</text>
+<text x="1411" y="401" fill="#4c6279" font-size="14" font-weight="400" text-anchor="end">자료 기준   10:15:00</text>
+<rect x="971" y="420" width="26" height="26" rx="5" fill="#e0f4ef"/>
+<text x="984" y="439" fill="#007a74" font-size="15" font-weight="700" text-anchor="middle">A</text>
+<text x="1008" y="439" fill="#007a74" font-size="15" font-weight="700" text-anchor="start">지지</text>
+<text x="1057" y="439" fill="#162c43" font-size="16" font-weight="400" text-anchor="start">종가가 VWAP보다 200원 높습니다.</text>
+<rect x="971" y="468" width="26" height="26" rx="5" fill="#fceadf"/>
+<text x="984" y="487" fill="#92530c" font-size="15" font-weight="700" text-anchor="middle">B</text>
+<text x="1008" y="487" fill="#92530c" font-size="15" font-weight="700" text-anchor="start">반대</text>
+<text x="1057" y="487" fill="#162c43" font-size="16" font-weight="400" text-anchor="start">최근 두 봉에서 매도 체결이 우세합니다.</text>
+<rect x="971" y="516" width="26" height="26" rx="5" fill="#e5efff"/>
+<text x="984" y="535" fill="#215fab" font-size="15" font-weight="700" text-anchor="middle">C</text>
+<text x="1008" y="535" fill="#215fab" font-size="15" font-weight="700" text-anchor="start">반대</text>
+<text x="1057" y="535" fill="#162c43" font-size="16" font-weight="400" text-anchor="start">프로그램 누적 순매수가 −4억 원입니다.</text>
+<line x1="970" y1="566" x2="1412" y2="566" stroke="#dfe7ef" stroke-width="1"/>
+<text x="971" y="603" fill="#162c43" font-size="17" font-weight="700" text-anchor="start">다음 확인 조건</text>
+<text x="971" y="635" fill="#162c43" font-size="16" font-weight="400" text-anchor="start">5분봉 거래량 5만 주 이상 · 스프레드 1틱 이하</text>
+<text x="971" y="671" fill="#295fac" font-size="17" font-weight="700" text-anchor="start">현재 스프레드   3틱</text>
+<text x="1410" y="671" fill="#4c6279" font-size="15" font-weight="400" text-anchor="end">조건 미충족</text>
+<line x1="970" y1="698" x2="1412" y2="698" stroke="#dfe7ef" stroke-width="1"/>
+<text x="971" y="733" fill="#162c43" font-size="17" font-weight="700" text-anchor="start">무효화 조건</text>
+<text x="971" y="764" fill="#162c43" font-size="16" font-weight="400" text-anchor="start">다음 5분봉 종가가 VWAP 아래로 내려갈 때</text>
+<rect x="24" y="803" width="1412" height="83" rx="10" fill="#ffffff"/>
+<text x="44" y="851" fill="#162c43" font-size="17" font-weight="700" text-anchor="start">판단 이력</text>
+<circle cx="182" cy="843" r="5" fill="#215fab"/>
+<text x="198" y="836" fill="#4c6279" font-size="14" font-weight="400" text-anchor="start">10:10:00</text>
+<text x="198" y="863" fill="#162c43" font-size="17" font-weight="700" text-anchor="start">돌파 확인 대기</text>
+<line x1="380" y1="843" x2="465" y2="843" stroke="#dfe7ef" stroke-width="2"/>
+<circle cx="489" cy="843" r="5" fill="#4c6279"/>
+<text x="505" y="836" fill="#4c6279" font-size="14" font-weight="400" text-anchor="start">10:15:00</text>
+<text x="505" y="863" fill="#162c43" font-size="17" font-weight="700" text-anchor="start">5분봉 마감</text>
+<line x1="687" y1="843" x2="772" y2="843" stroke="#dfe7ef" stroke-width="2"/>
+<circle cx="796" cy="843" r="5" fill="#92530c"/>
+<text x="812" y="836" fill="#4c6279" font-size="14" font-weight="400" text-anchor="start">10:15:08</text>
+<text x="812" y="863" fill="#162c43" font-size="17" font-weight="700" text-anchor="start">AI 관망 유지</text>
+<line x1="994" y1="843" x2="1079" y2="843" stroke="#dfe7ef" stroke-width="2"/>
+<circle cx="1103" cy="843" r="5" fill="#295fac"/>
+<text x="1119" y="836" fill="#4c6279" font-size="14" font-weight="400" text-anchor="start">10:15:12</text>
+<text x="1119" y="863" fill="#162c43" font-size="17" font-weight="700" text-anchor="start">호가 간격 3틱으로 확대</text>
+</g>
+</svg>

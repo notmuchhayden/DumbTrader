@@ -1,0 +1,277 @@
+<UserControl x:Class="DumbTrader.Views.AiMonitoringView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:DumbTrader.Views"
+    Foreground="{DynamicResource Brush.TextPrimary}" Background="{DynamicResource Brush.Background}"
+    Loaded="OnLoaded" Unloaded="OnUnloaded" FontSize="12" UseLayoutRounding="True">
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="Visible"/>
+        <Style x:Key="Card" TargetType="Border" BasedOn="{StaticResource PanelSurface}">
+            <Setter Property="Padding" Value="10,7"/>
+            <Setter Property="CornerRadius" Value="8"/>
+        </Style>
+        <Style x:Key="Line" TargetType="TextBlock">
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="Note" TargetType="TextBlock" BasedOn="{StaticResource Line}">
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextSecondary}"/>
+            <Setter Property="FontSize" Value="11"/>
+        </Style>
+        <Style x:Key="Heading" TargetType="TextBlock" BasedOn="{StaticResource Line}">
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style x:Key="Nav" TargetType="Button" BasedOn="{StaticResource ActionButton}">
+            <Setter Property="Padding" Value="11,3"/>
+            <Setter Property="Margin" Value="2,0"/>
+            <Setter Property="Command" Value="{Binding Navigate}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0,0,0,2"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="Foreground" Value="#D0DFED"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+                    <Setter Property="BorderBrush" Value="#65E4D6"/>
+                    <Setter Property="Foreground" Value="White"/>
+                    <Setter Property="Background" Value="#29455F"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <DataTemplate x:Key="MarketCard">
+            <Border Style="{StaticResource Card}" Margin="3,0">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <DockPanel>
+                        <TextBlock Text="{Binding Title}" Style="{StaticResource Heading}"/>
+                        <TextBlock Text="{Binding Elapsed}" HorizontalAlignment="Right" Style="{StaticResource Note}"/>
+                    </DockPanel>
+                    <DockPanel Grid.Row="1" Margin="0,3">
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding Account.Alias}" Style="{StaticResource Note}"/>
+                        <TextBlock Text="{Binding Target}" Style="{StaticResource Line}" FontWeight="SemiBold"/>
+                    </DockPanel>
+                    <Border Grid.Row="2" Padding="8,5" Background="{DynamicResource Brush.AccentSoft}" CornerRadius="5">
+                        <DockPanel>
+                            <TextBlock Text="{Binding Direction}" Style="{StaticResource Line}" FontWeight="Bold"
+                                       Foreground="{DynamicResource Brush.Accent}" Margin="0,0,10,0"/>
+                            <TextBlock Text="{Binding Summary}" Style="{StaticResource Line}"/>
+                        </DockPanel>
+                    </Border>
+                    <Grid Grid.Row="3" Margin="0,5">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="1.25*"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                        <DockPanel Margin="0,0,10,0">
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="{Binding PriceTitle}" Style="{StaticResource Note}"/>
+                                <TextBlock Text="{Binding Price}" Style="{StaticResource Heading}"/>
+                                <TextBlock Text="{Binding PriceTime}" Style="{StaticResource Note}"/>
+                            </StackPanel>
+                            <local:MonitoringChart Margin="8,0,0,0" Preview="True" IsHitTestVisible="False"
+                                                   MaxHeight="44" Plot="{Binding Plot}"/>
+                        </DockPanel>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding MetricTitle}" Style="{StaticResource Note}"/>
+                            <TextBlock Text="{Binding Metric}" Style="{StaticResource Heading}" Foreground="{DynamicResource Brush.Accent}"/>
+                        </StackPanel>
+                    </Grid>
+                    <TextBlock Grid.Row="4" Text="{Binding Status}" Style="{StaticResource Line}" Foreground="{DynamicResource Perf.Gold}"/>
+                    <TextBlock Grid.Row="5" Text="{Binding TapeStatus}" Style="{StaticResource Note}"/>
+                    <TextBlock Grid.Row="6" Text="{Binding ReadStatus}" Style="{StaticResource Note}"/>
+                    <Grid Grid.Row="7" Margin="0,4">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="68"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                        <TextBlock Text="근거" Style="{StaticResource Note}"/>
+                        <TextBlock Text="{Binding Basis}" Grid.Column="1" Style="{StaticResource Line}"/>
+                        <TextBlock Grid.Row="1" Text="반대 근거" Style="{StaticResource Note}"/>
+                        <TextBlock Grid.Row="1" Text="{Binding Counter}" Grid.Column="1" Style="{StaticResource Line}"/>
+                        <TextBlock Grid.Row="2" Text="다음 확인" Style="{StaticResource Note}"/>
+                        <TextBlock Grid.Row="2" Text="{Binding Rule}" Grid.Column="1" Style="{StaticResource Line}"/>
+                    </Grid>
+                    <Button Grid.Row="8" Content="{Binding DetailLabel}" Background="{DynamicResource Brush.AccentSoft}"
+                            Foreground="{DynamicResource Brush.Accent}" CommandParameter="{Binding Market}"
+                            Command="{Binding DataContext.Navigate, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
+                </Grid>
+            </Border>
+        </DataTemplate>
+    </UserControl.Resources>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/><RowDefinition Height="0.29*" MinHeight="44" MaxHeight="170"/>
+        </Grid.RowDefinitions>
+        <Border Background="#14283F" Padding="12,6">
+            <DockPanel>
+                <TextBlock Text="AI 운용 모니터링" Foreground="White" Style="{StaticResource Heading}" Margin="0,0,14,0"/>
+                <Button Style="{StaticResource Nav}" Content="통합 현황" Tag="{Binding IsOverview}"/>
+                <Button Style="{StaticResource Nav}" Content="국내주식" CommandParameter="Stock" Tag="{Binding StockOpen}"/>
+                <Button Style="{StaticResource Nav}" Content="해외선물" CommandParameter="OFuture" Tag="{Binding FutureOpen}"/>
+                <Button Content="실시간 복귀" Command="{Binding ReturnLive}" Visibility="{Binding IsReplay, Converter={StaticResource Visible}}"/>
+                <TextBlock Text="{Binding Header}" HorizontalAlignment="Right" Style="{StaticResource Line}" Foreground="#DBEAF6"/>
+            </DockPanel>
+        </Border>
+        <TextBlock Grid.Row="1" Text="{Binding Notice}" Foreground="{DynamicResource Brush.Red}">
+            <TextBlock.Style>
+                <Style TargetType="TextBlock">
+                    <Style.Triggers>
+                        <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                    </Style.Triggers>
+                </Style>
+            </TextBlock.Style>
+        </TextBlock>
+        <Grid Grid.Row="2" Margin="6,0,6,0" Visibility="{Binding IsOverview, Converter={StaticResource Visible}}">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+            <DockPanel Margin="6,4,6,6">
+                <TextBlock Text="두 시장의 최근 판단" Style="{StaticResource Heading}"/>
+                <TextBlock Text="{Binding Comparison}" Style="{StaticResource Note}" HorizontalAlignment="Right"/>
+            </DockPanel>
+            <UniformGrid Columns="2" Grid.Row="1">
+                <ContentControl Content="{Binding Stock}" ContentTemplate="{StaticResource MarketCard}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+                <ContentControl Content="{Binding Future}" ContentTemplate="{StaticResource MarketCard}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+            </UniformGrid>
+        </Grid>
+        <Grid Grid.Row="2" x:Name="DetailHost" DataContext="{Binding Detail}" Margin="8,0">
+            <Grid.Style>
+                <Style TargetType="Grid">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Grid.Style>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+            <Grid IsEnabled="{Binding Live}" Margin="0,4">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="2*"/><ColumnDefinition Width="1.1*"/><ColumnDefinition Width="80"/><ColumnDefinition Width="1.3*"/>
+                </Grid.ColumnDefinitions>
+                <ComboBox x:Name="Targets" ItemsSource="{Binding Instruments}" DisplayMemberPath="Label" IsEditable="True"
+                          TextSearch.TextPath="Label" SelectedItem="{Binding Selected}" ToolTip="{Binding Target}"
+                          AutomationProperties.Name="종목 또는 월물" VirtualizingPanel.IsVirtualizing="True"/>
+                <ComboBox Grid.Column="1" ItemsSource="{Binding Accounts}" DisplayMemberPath="Alias" SelectedItem="{Binding Account}"
+                          Margin="5,0" AutomationProperties.Name="계좌 별칭"/>
+                <ComboBox Grid.Column="2" ItemsSource="{Binding Intervals}" SelectedItem="{Binding Interval}" AutomationProperties.Name="봉 주기"/>
+                <ComboBox Grid.Column="3" ItemsSource="{Binding Comparisons}" DisplayMemberPath="Label" IsEditable="True" TextSearch.TextPath="Label"
+                          SelectedItem="{Binding Other}" Margin="5,0,0,0" Visibility="{Binding Comparing, Converter={StaticResource Visible}}"
+                          AutomationProperties.Name="비교 월물"/>
+                <ComboBox Grid.Column="3" ItemsSource="{Binding Sectors}" DisplayMemberPath="Name" SelectedItem="{Binding Sector}"
+                          Margin="5,0,0,0" Visibility="{Binding IsStock, Converter={StaticResource Visible}}" AutomationProperties.Name="업종"/>
+            </Grid>
+            <DockPanel Grid.Row="1" Margin="0,0,0,4">
+                <TextBlock Text="{Binding MarketSummary}" Style="{StaticResource Line}" Foreground="{DynamicResource Brush.Accent}" MaxWidth="320" Margin="0,0,10,0"/>
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding TradingStatus}" Style="{StaticResource Note}" MaxWidth="260" Foreground="{DynamicResource Perf.Gold}"/>
+                    <TextBlock Text="{Binding TapeStatus}" Style="{StaticResource Note}"/>
+            </DockPanel>
+            <Grid Grid.Row="2">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="2.1*"/><ColumnDefinition MinWidth="238"/></Grid.ColumnDefinitions>
+                <Border Style="{StaticResource Card}" Padding="7,5">
+                    <DockPanel>
+                        <UniformGrid DockPanel.Dock="Top" Columns="3" Margin="0,0,0,4">
+                            <ComboBox ItemsSource="{Binding MainOptions}" SelectedItem="{Binding Main}" AutomationProperties.Name="A 가격 패널"/>
+                            <ComboBox ItemsSource="{Binding LowerOptions}" SelectedItem="{Binding Lower}" Margin="4,0" AutomationProperties.Name="B 체결 패널"/>
+                            <ComboBox ItemsSource="{Binding AuxOptions}" SelectedItem="{Binding Aux}" AutomationProperties.Name="C 보조 패널"/>
+                        </UniformGrid>
+                        <TextBlock DockPanel.Dock="Bottom" Text="{Binding Comparison}" Style="{StaticResource Note}" Visibility="{Binding Comparing, Converter={StaticResource Visible}}"/>
+                        <local:MonitoringChart x:Name="Chart" Plot="{Binding Plot}" Highlight="{Binding Focus}" ClipToBounds="True"/>
+                    </DockPanel>
+                </Border>
+                <Border Grid.Column="1" Style="{StaticResource Card}" Margin="6,0,0,0" Padding="8,5">
+                    <DockPanel>
+                        <DockPanel DockPanel.Dock="Top">
+                            <TextBlock Text="{Binding Direction}" Style="{StaticResource Heading}" Foreground="{DynamicResource Brush.Accent}"/>
+                            <TextBlock Text="{Binding Status}" HorizontalAlignment="Right" Style="{StaticResource Note}"/>
+                        </DockPanel>
+                        <TextBlock DockPanel.Dock="Top" Text="{Binding Summary}" TextWrapping="Wrap" MaxHeight="54" Style="{StaticResource Line}" Margin="0,3"/>
+                        <TextBlock DockPanel.Dock="Top" Text="{Binding Timing}" Style="{StaticResource Note}"/>
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,4,0,0" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel>
+                                <TextBlock Text="{Binding Decision.Change}" TextWrapping="Wrap" Foreground="{DynamicResource Perf.Violet}"/>
+                                <TextBlock Text="{Binding Rule}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+                                <TextBlock Text="{Binding Condition}" TextWrapping="Wrap" Foreground="{DynamicResource Perf.Gold}"/>
+                                <TextBlock Text="{Binding After}" TextWrapping="Wrap" Margin="0,4"/>
+                                <TextBlock Text="{Binding Invalidation}" TextWrapping="Wrap"/>
+                                <ItemsControl ItemsSource="{Binding Evidence}" Margin="0,4">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Click="InspectEvidence" ToolTip="{Binding Detail}" Margin="0,1" Padding="5,3"
+                                                    HorizontalContentAlignment="Stretch" MinHeight="22">
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource ActionButton}">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding Focused}" Value="True">
+                                                                <Setter Property="Background" Value="{DynamicResource Brush.AccentSoft}"/>
+                                                                <Setter Property="BorderBrush" Value="{DynamicResource Brush.Accent}"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Button.Style>
+                                                <TextBlock Text="{Binding Caption}" TextWrapping="Wrap"/>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <TextBlock Text="{Binding Basis}" TextWrapping="Wrap" Visibility="{Binding MissingEvidence, Converter={StaticResource Visible}}"/>
+                                <TextBlock Text="{Binding Counter}" TextWrapping="Wrap" Style="{StaticResource Note}"/>
+                                <TextBlock Text="{Binding Decision.Holding}" Style="{StaticResource Note}"/>
+                                <TextBlock Text="{Binding Decision.StrategyId}" Style="{StaticResource Note}"/>
+                                <TextBlock Text="{Binding ReadStatus}" Foreground="{DynamicResource Perf.Gold}" TextWrapping="Wrap"/>
+                                <Expander Header="조회 출처 · 규격 · 품질">
+                                    <TextBlock Text="{Binding Details}" TextWrapping="Wrap" Margin="0,4"/>
+                                </Expander>
+                                <Expander Header="장전 · 동시호가" Visibility="{Binding CanReadAuction, Converter={StaticResource Visible}}">
+                                    <StackPanel>
+                                        <Button Content="예상 시세 별도 조회" Click="ReadAuction"/>
+                                        <TextBlock Text="{Binding Auction}" TextWrapping="Wrap" Margin="0,4"/>
+                                    </StackPanel>
+                                </Expander>
+                                <TextBlock Text="예측 검증 중" Style="{StaticResource Note}"/>
+                                <Expander Header="5분 · 30분 이력 검증" Visibility="{Binding Live, Converter={StaticResource Visible}}" Expanded="ValidateHistory">
+                                    <StackPanel>
+                                        <TextBlock Text="선택 계좌·종목의 저장 시세 기준" Style="{StaticResource Note}"/>
+                                        <TextBlock Text="{Binding Validation}" TextWrapping="Wrap" Margin="0,4"/>
+                                    </StackPanel>
+                                </Expander>
+                                <Button Content="AI 추론 로그 열기" Click="OpenLog" Margin="0,6,0,0"/>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </DockPanel>
+                </Border>
+            </Grid>
+        </Grid>
+        <DockPanel Grid.Row="3" Margin="12,5,12,3">
+            <TextBlock Text="최근 변화" FontWeight="SemiBold" Margin="0,0,14,0"/>
+            <TextBlock x:Name="Inspector" Text="한국 시각 · 최신순    |    AI 발표를 선택하면 당시 자료가 열립니다." Style="{StaticResource Note}"/>
+        </DockPanel>
+        <ListBox Grid.Row="4" x:Name="Timeline" ItemsSource="{Binding Events}" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                 HorizontalContentAlignment="Stretch" Margin="8,0,8,6" Padding="0" Background="{DynamicResource Brush.Card}"
+                 BorderBrush="{DynamicResource Brush.Border}" AutomationProperties.Name="최근 변화">
+            <ListBox.ItemContainerStyle>
+                <Style TargetType="ListBoxItem">
+                    <Setter Property="MinHeight" Value="22"/>
+                    <Setter Property="Padding" Value="1"/>
+                    <Setter Property="Margin" Value="0"/>
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                </Style>
+            </ListBox.ItemContainerStyle>
+            <ListBox.ItemTemplate>
+                <DataTemplate>
+                    <Button Click="OpenEvent" Padding="5,2" MinHeight="20" HorizontalContentAlignment="Stretch"
+                            Background="Transparent" BorderThickness="0" ToolTip="{Binding Text}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="98"/><ColumnDefinition Width="65"/><ColumnDefinition Width="1.1*"/>
+                                <ColumnDefinition Width="62"/><ColumnDefinition Width="2*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="{Binding Time}" Style="{StaticResource Note}"/>
+                            <TextBlock Grid.Column="1" Text="{Binding Label}" Style="{StaticResource Line}"/>
+                            <TextBlock Grid.Column="2" Text="{Binding Target}" Style="{StaticResource Line}"/>
+                            <TextBlock Grid.Column="3" Text="{Binding Kind}" Foreground="{DynamicResource Brush.Accent}"/>
+                            <TextBlock Grid.Column="4" Text="{Binding Text}" Style="{StaticResource Line}"/>
+                        </Grid>
+                    </Button>
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
+    </Grid>
+</UserControl>

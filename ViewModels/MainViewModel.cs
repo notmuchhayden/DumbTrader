@@ -64,6 +64,7 @@ namespace DumbTrader.ViewModels
                 5 => new OFutureWatchlistView { DataContext = _serviceProvider.GetRequiredService<OFutureWatchlistViewModel>() },
                 6 => new OFutureDetailView { DataContext = _serviceProvider.GetRequiredService<OFutureDetailViewModel>() },
                 7 => new MarketSupervisorView(_serviceProvider),
+                8 => new AiMonitoringView { DataContext = _serviceProvider.GetRequiredService<AiMonitoringViewModel>() },
                 _ => null
             };
             CurrentView = view;

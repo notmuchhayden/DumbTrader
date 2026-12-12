@@ -44,6 +44,10 @@ internal sealed class MarketFeedCoordinator : IDisposable
     private readonly ConcurrentDictionary<(string Market, string Symbol), LiveTick> _latestTicks = new();
     private readonly ConcurrentDictionary<(string InstrumentId, int Interval), SeededSeries> _series = new();
     private readonly ConcurrentDictionary<(string Market, string Symbol), Book> _books = new();
+    // Receipt time on its own is insufficient to pass an AI spread recheck.
+    private readonly ConcurrentDictionary<(string Market, string Symbol), Book> _reviewBooks = new();
+    private readonly ConcurrentDictionary<string, string> _futureExchanges = new();
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _futureTimes = new();
     private readonly ConcurrentDictionary<(string Market, string Symbol, int Interval), Bucket> _buckets = new();
     private readonly ConcurrentDictionary<(string Symbol, string Date, string Time), StockMinuteBar> _pendingStockBars = new();
     private DateTimeOffset _nextStockFlushUtc = DateTimeOffset.MinValue;
@@ -55,6 +59,9 @@ internal sealed class MarketFeedCoordinator : IDisposable
 
     internal (decimal Bid, decimal Ask, DateTimeOffset At)? LatestBook(string market, string symbol) =>
         _books.TryGetValue((market, symbol), out var book) ? (book.Bid, book.Ask, book.At) : null;
+
+    internal (decimal Bid, decimal Ask, DateTimeOffset At)? RecheckBook(string market, string symbol) =>
+        _reviewBooks.TryGetValue((market, symbol), out var book) ? (book.Bid, book.Ask, book.At) : null;
 
     public MarketFeedCoordinator(
         StockRealDataService? stockFeed = null,
@@ -69,7 +76,10 @@ internal sealed class MarketFeedCoordinator : IDisposable
         _clock = clock ?? TimeProvider.System;
 
         if (_stockFeed is not null)
+        {
             _stockFeed.RealDataUpdated += OnStockRealData;
+            _stockFeed.OrderBookUpdated += OnStockOrderBook;
+        }
         if (_futureFeed is not null)
         {
             _futureFeed.RealDataUpdated += OnFutureRealData;
@@ -106,6 +116,12 @@ internal sealed class MarketFeedCoordinator : IDisposable
             foreach (var item in toRemove)
             {
                 _books.TryRemove((item.Market, item.Symbol), out _);
+                _reviewBooks.TryRemove((item.Market, item.Symbol), out _);
+                if (item.Market == "OFuture")
+                {
+                    _futureExchanges.TryRemove(item.Symbol, out _);
+                    _futureTimes.TryRemove(item.Symbol, out _);
+                }
                 _latestTicks.TryRemove((item.Market, item.Symbol), out _);
                 foreach (var interval in new[] { 1, 5, 10 })
                 {
@@ -139,6 +155,7 @@ internal sealed class MarketFeedCoordinator : IDisposable
                     }
                     else if (item.Market == "OFuture" && _futureFeed is not null)
                     {
+                        _futureExchanges[item.Symbol] = item.Exchange;
                         _futureFeed.SubscribeTrade(item.Symbol, OwnerName);
                         _futureFeed.SubscribeOrderBook(item.Symbol, OwnerName);
                     }
@@ -184,7 +201,21 @@ internal sealed class MarketFeedCoordinator : IDisposable
             _latestTicks.AddOrUpdate(key, new LiveTick(quote.LastPrice, quote.ObservedAt),
                 (_, old) => old.ObservedAt >= quote.ObservedAt ? old : new(quote.LastPrice, quote.ObservedAt));
         if (quote.BookObservedAt is { } at)
+        {
             ObserveBook(key, quote.BestBid, quote.BestAsk, at);
+            ObserveReviewBook(key, quote.BestBid, quote.BestAsk, at);
+        }
+    }
+
+    private void ObserveReviewBook((string Market, string Symbol) key, decimal bid, decimal ask, DateTimeOffset? at)
+    {
+        if (at is null)
+        {
+            _reviewBooks.TryRemove(key, out _);
+            return;
+        }
+        var book = new Book(bid, ask, at.Value);
+        _reviewBooks.AddOrUpdate(key, book, (_, old) => old.At > at ? old : book);
     }
 
     private void ObserveBook((string Market, string Symbol) key, decimal bid, decimal ask, DateTimeOffset at)
@@ -243,12 +274,20 @@ internal sealed class MarketFeedCoordinator : IDisposable
         var ask = Math.Max(0m, (decimal)data.offerho);
         _latestTicks[("Stock", symbol)] = new LiveTick(price, now);
         ObserveBook(("Stock", symbol), bid, ask, now);
+        ObserveReviewBook(("Stock", symbol), bid, ask, MonitoringTape.StockTime(data.chetime, now));
 
         RecordStockMinuteTick(symbol, data, now);
         if (MarketTime.TryTime(TimeZoneInfo.ConvertTime(now, MarketTime.Seoul).ToString("yyyyMMdd"), data.chetime, out var local) &&
             MarketTime.TryUtc(local, MarketTime.Seoul, out var tradedAt))
             ObserveTrade("Stock", symbol, price, Math.Max(0, data.cvolume), tradedAt);
         LiveTickObserved?.Invoke("Stock", symbol, price, now);
+    }
+
+    private void OnStockOrderBook(object? sender, StockRealOrderBookData book)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(book.shcode)) return;
+        ObserveReviewBook(("Stock", book.shcode.Trim().ToUpperInvariant()), book.bidho10.FirstOrDefault(),
+            book.offerho10.FirstOrDefault(), MonitoringTape.StockTime(book.hotime, _clock.GetUtcNow()));
     }
 
     private void OnFutureRealData(object? sender, OFutureRealData data)
@@ -258,6 +297,13 @@ internal sealed class MarketFeedCoordinator : IDisposable
         var now = _clock.GetUtcNow();
         var price = (decimal)data.Price;
         _latestTicks[("OFuture", symbol)] = new LiveTick(price, now);
+        if (_futureExchanges.TryGetValue(symbol, out var exchange))
+        {
+            if (MonitoringTape.FutureTradeTime(data, exchange) is { } at && at <= now)
+                _futureTimes[symbol] = at;
+            else
+                _futureTimes.TryRemove(symbol, out _);
+        }
         if (MarketTime.TryTime(data.KoreaDate, data.KoreaTradeTime, out var local) &&
             MarketTime.TryUtc(local, MarketTime.Seoul, out var tradedAt))
             ObserveTrade("OFuture", symbol, price, Math.Max(0, data.TradeQuantity), tradedAt);
@@ -270,7 +316,11 @@ internal sealed class MarketFeedCoordinator : IDisposable
         var symbol = book.Symbol.Trim().ToUpperInvariant();
         var bid = book.BidPrices.Length > 0 && book.BidPrices[0] > 0 ? (decimal)book.BidPrices[0] : 0m;
         var ask = book.AskPrices.Length > 0 && book.AskPrices[0] > 0 ? (decimal)book.AskPrices[0] : 0m;
-        ObserveBook(("OFuture", symbol), bid, ask, _clock.GetUtcNow());
+        var now = _clock.GetUtcNow();
+        ObserveBook(("OFuture", symbol), bid, ask, now);
+        if (_futureExchanges.TryGetValue(symbol, out var exchange))
+            ObserveReviewBook(("OFuture", symbol), bid, ask,
+                MonitoringTape.FutureBookTime(book.Time, _futureTimes.TryGetValue(symbol, out var at) ? at : null, exchange, now));
     }
 
     internal void ObserveTrade(string market, string symbol, decimal price, long quantity, DateTimeOffset at)
@@ -365,7 +415,10 @@ internal sealed class MarketFeedCoordinator : IDisposable
         SyncActiveInstruments([]);
         _disposed = true;
         if (_stockFeed is not null)
+        {
             _stockFeed.RealDataUpdated -= OnStockRealData;
+            _stockFeed.OrderBookUpdated -= OnStockOrderBook;
+        }
         if (_futureFeed is not null)
         {
             _futureFeed.RealDataUpdated -= OnFutureRealData;

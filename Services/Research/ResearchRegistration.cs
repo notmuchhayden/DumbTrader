@@ -12,6 +12,7 @@ internal static class ResearchRegistration
         services.AddSingleton(sp => new ExecutionLedgerArchive(sp.GetRequiredService<ResearchStore>()));
         services.AddSingleton<SimulationService>();
         services.AddSingleton<BrokerQueryCatalog>();
+        services.AddSingleton<MonitoringResearch>();
         services.AddSingleton<BrokerQueryMcpService>();
         services.AddSingleton<PerformanceMarketRecorder>();
         services.AddSingleton<OFutureLiveBarStore>();

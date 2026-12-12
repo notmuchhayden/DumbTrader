@@ -288,6 +288,7 @@ namespace DumbTrader.Models
     /// <summary>해외선물 실시간 체결 데이터 (OVC).</summary>
     public sealed class OFutureRealData
     {
+        internal bool InvalidCounters { get; init; }
         public int? SimulationIntervalMinutes { get; init; }
         public string Symbol { get; set; } = string.Empty;
         public string OverseasDate { get; set; } = string.Empty;
@@ -312,6 +313,7 @@ namespace DumbTrader.Models
     /// <summary>해외선물 실시간 호가 데이터 (OVH).</summary>
     public sealed class OFutureOrderBook
     {
+        internal bool InvalidDepth { get; set; }
         public string Symbol { get; set; } = string.Empty;
         public string Time { get; set; } = string.Empty;
         public double[] AskPrices { get; } = new double[5];

@@ -5,6 +5,7 @@ namespace DumbTrader.Models
     {
         public string shcode { get; init; } = string.Empty;
         public string hotime { get; init; } = string.Empty;
+        internal bool InvalidDepth { get; init; }
         public int[] offerho10 { get; init; } = new int[10];
         public int[] bidho10 { get; init; } = new int[10];
         public long[] offerrem10 { get; init; } = new long[10];

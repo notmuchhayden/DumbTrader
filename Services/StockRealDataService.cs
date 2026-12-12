@@ -160,18 +160,20 @@ namespace DumbTrader.Services
             var bidho10 = new int[10];
             var offerrem10 = new long[10];
             var bidrem10 = new long[10];
+            var invalidDepth = false;
             for (var i = 0; i < 10; i++)
             {
                 offerho10[i] = ParseInt(feed.GetFieldData("OutBlock", $"offerho{i + 1}"));
                 bidho10[i] = ParseInt(feed.GetFieldData("OutBlock", $"bidho{i + 1}"));
-                offerrem10[i] = ParseLong(feed.GetFieldData("OutBlock", $"offerrem{i + 1}"));
-                bidrem10[i] = ParseLong(feed.GetFieldData("OutBlock", $"bidrem{i + 1}"));
+                invalidDepth |= !long.TryParse(feed.GetFieldData("OutBlock", $"offerrem{i + 1}"), out offerrem10[i]);
+                invalidDepth |= !long.TryParse(feed.GetFieldData("OutBlock", $"bidrem{i + 1}"), out bidrem10[i]);
             }
 
             var data = new StockRealOrderBookData
             {
                 shcode = shcode,
                 hotime = feed.GetFieldData("OutBlock", "hotime").Trim(),
+                InvalidDepth = invalidDepth,
                 offerho10 = offerho10,
                 bidho10 = bidho10,
                 offerrem10 = offerrem10,

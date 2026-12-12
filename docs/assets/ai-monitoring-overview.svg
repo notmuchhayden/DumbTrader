@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1668" height="910" viewBox="-208 0 1668 910" role="img" aria-labelledby="title desc">
+<title id="title">AI 운용 모니터링 — 통합 현황</title>
+<desc id="desc">가상 예시. 국내주식과 해외선물 시장 상태, AI의 최근 판단 근거와 다음 확인 조건을 나란히 비교한다. 하단에는 두 시장의 발표 이력을 한국 시각으로 표시한다.</desc>
+<g font-family="'Malgun Gothic', 'Noto Sans CJK KR', 'Apple SD Gothic Neo', sans-serif" style="font-variant-numeric:tabular-nums">
+<rect x="-208" y="0" width="208" height="910" fill="#ffffff"/>
+<rect x="-208" y="0" width="208" height="68" fill="#14283f"/>
+<text x="-182" y="42" fill="#d4dfef" font-size="18" font-weight="700" text-anchor="start">탐색</text>
+<line x1="-1" y1="0" x2="-1" y2="68" stroke="#3d536a" stroke-width="1"/>
+<line x1="-1" y1="68" x2="-1" y2="910" stroke="#dfe7ef" stroke-width="1"/>
+<rect x="-198" y="498" width="188" height="46" rx="7" fill="#e5efff"/>
+<rect x="-198" y="507" width="4" height="28" rx="2" fill="#215fab"/>
+<text x="-182" y="111" fill="#334b65" font-size="17" font-weight="400" text-anchor="start">계좌 관리</text>
+<text x="-182" y="163" fill="#334b65" font-size="17" font-weight="400" text-anchor="start">주식 모니터</text>
+<text x="-182" y="215" fill="#334b65" font-size="17" font-weight="400" text-anchor="start">주식 관심종목</text>
+<text x="-182" y="267" fill="#334b65" font-size="17" font-weight="400" text-anchor="start">주식 상세</text>
+<text x="-182" y="319" fill="#334b65" font-size="17" font-weight="400" text-anchor="start">해외선물 모니터</text>
+<text x="-182" y="371" fill="#334b65" font-size="17" font-weight="400" text-anchor="start">해외선물 관심계약</text>
+<text x="-182" y="423" fill="#334b65" font-size="17" font-weight="400" text-anchor="start">해외선물 상세</text>
+<text x="-182" y="475" fill="#334b65" font-size="17" font-weight="400" text-anchor="start">AI 운용</text>
+<text x="-182" y="527" fill="#215fab" font-size="17" font-weight="700" text-anchor="start">AI 운용 모니터링</text>
+<rect x="0" y="0" width="1460" height="910" rx="0" fill="#f1f4f8"/>
+<rect x="0" y="0" width="1460" height="68" rx="0" fill="#14283f"/>
+<text x="26" y="43" fill="#ffffff" font-size="25" font-weight="700" text-anchor="start">AI 운용 모니터링</text>
+<text x="314" y="42" fill="#ffffff" font-size="17" font-weight="700" text-anchor="middle">통합 현황</text>
+<rect x="271" y="63" width="86" height="5" rx="2" fill="#61e0cb"/>
+<text x="431" y="42" fill="#c3d2e0" font-size="17" font-weight="400" text-anchor="middle">국내주식</text>
+<text x="548" y="42" fill="#c3d2e0" font-size="17" font-weight="400" text-anchor="middle">해외선물</text>
+<line x1="633" y1="20" x2="633" y2="48" stroke="#476179" stroke-width="1"/>
+<text x="665" y="42" fill="#d4dfef" font-size="17" font-weight="400" text-anchor="start">시장별 요약    /    최근 발표</text>
+<text x="1244" y="42" fill="#d4dfef" font-size="15" font-weight="400" text-anchor="end">분석 전용     ·     예시 데이터     ·     KST</text>
+<rect x="1268" y="16" width="168" height="36" rx="7" fill="#26445a"/>
+<circle cx="1287" cy="34" r="4" fill="#59ead2"/>
+<text x="1300" y="40" fill="#ffffff" font-size="16" font-weight="700" text-anchor="start">시세  10:15:12</text>
+<text x="26" y="122" fill="#162c43" font-size="25" font-weight="700" text-anchor="start">두 시장의 최근 판단</text>
+<text x="1431" y="119" fill="#4c6279" font-size="16" font-weight="400" text-anchor="end">분석 전용   ·   시장별 최근 발표   ·   주문 미전송</text>
+<rect x="24" y="146" width="697" height="449" rx="12" fill="#ffffff"/>
+<text x="47" y="185" fill="#162c43" font-size="21" font-weight="700" text-anchor="start">국내주식</text>
+<text x="697" y="184" fill="#4c6279" font-size="15" font-weight="400" text-anchor="end">판단 발표   10:15:08</text>
+<text x="47" y="220" fill="#4c6279" font-size="18" font-weight="400" text-anchor="start">KRX   /   가상전자</text>
+<rect x="47" y="242" width="650" height="52" rx="8" fill="#fff4e0"/>
+<text x="63" y="276" fill="#92530c" font-size="19" font-weight="700" text-anchor="start">관망</text>
+<text x="134" y="276" fill="#162c43" font-size="18" font-weight="700" text-anchor="start">가격 회복 후 매수세 확인 중</text>
+<text x="48" y="331" fill="#4c6279" font-size="16" font-weight="400" text-anchor="start">시장 상승 종목 비율</text>
+<text x="48" y="369" fill="#295fac" font-size="23" font-weight="700" text-anchor="start">38%</text>
+<polyline fill="none" stroke="#295fac" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="196,343.4 207.2,339 218.3,352.1 229.5,345.6 240.6,349.9 251.8,354.3 262.9,365.3 274.1,367.4 285.2,354.3 296.4,360.9 307.5,367.4 318.7,365.3 329.8,371.8 341,374"/>
+<text x="383" y="331" fill="#4c6279" font-size="16" font-weight="400" text-anchor="start">업종 상승 종목 비율</text>
+<text x="383" y="369" fill="#007a74" font-size="23" font-weight="700" text-anchor="start">68%</text>
+<polyline fill="none" stroke="#007a74" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="531,371.3 542.2,368.6 553.3,374 564.5,356.5 575.6,352.5 586.8,361.9 597.9,352.5 609.1,347.1 620.2,353.8 631.4,351.1 642.5,344.4 653.7,349.8 664.8,340.3 676,339"/>
+<line x1="49" y1="401" x2="696" y2="401" stroke="#dfe7ef" stroke-width="1"/>
+<text x="49" y="441" fill="#4c6279" font-size="16" font-weight="700" text-anchor="start">근거</text>
+<text x="145" y="441" fill="#162c43" font-size="17" font-weight="400" text-anchor="start">종가가 VWAP보다 200원 높지만 매도 체결이 우세합니다.</text>
+<text x="49" y="489" fill="#4c6279" font-size="16" font-weight="700" text-anchor="start">다음 확인</text>
+<text x="145" y="489" fill="#162c43" font-size="17" font-weight="400" text-anchor="start">5분 거래량 5만 주 이상 · 호가 간격 1틱 이하</text>
+<rect x="47" y="524" width="650" height="47" rx="6" fill="#edf4fc"/>
+<text x="372" y="554" fill="#215fab" font-size="16" font-weight="700" text-anchor="middle">국내주식 상세 보기   →</text>
+<rect x="739" y="146" width="697" height="449" rx="12" fill="#ffffff"/>
+<text x="762" y="185" fill="#162c43" font-size="21" font-weight="700" text-anchor="start">해외선물</text>
+<text x="1412" y="184" fill="#4c6279" font-size="15" font-weight="400" text-anchor="end">판단 발표   10:15:09</text>
+<text x="762" y="220" fill="#4c6279" font-size="18" font-weight="400" text-anchor="start">CME   /   나스닥 100   /   2027.03</text>
+<rect x="762" y="242" width="650" height="52" rx="8" fill="#fff4e0"/>
+<text x="778" y="276" fill="#92530c" font-size="19" font-weight="700" text-anchor="start">관망</text>
+<text x="849" y="276" fill="#162c43" font-size="18" font-weight="700" text-anchor="start">가격과 체결이 엇갈려 숏 가설 검토 중</text>
+<text x="763" y="331" fill="#4c6279" font-size="16" font-weight="400" text-anchor="start">3월물 가격</text>
+<text x="763" y="369" fill="#bd404a" font-size="23" font-weight="700" text-anchor="start">20,040.00</text>
+<polyline fill="none" stroke="#bd404a" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="911,374 922.2,369.3 933.3,362.6 944.5,366.4 955.6,361.7 966.8,357.9 977.9,357.9 989.1,353.2 1000.2,355.1 1011.4,349.4 1022.5,346.6 1033.7,343.7 1044.8,339 1056,343.7"/>
+<text x="1098" y="331" fill="#4c6279" font-size="16" font-weight="400" text-anchor="start">누적 체결량 차이</text>
+<text x="1098" y="369" fill="#295fac" font-size="23" font-weight="700" text-anchor="start">−240계약</text>
+<polyline fill="none" stroke="#295fac" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="1246,354 1257.2,349.2 1268.3,344.8 1279.5,351.2 1290.6,348.4 1301.8,339 1312.9,342 1324.1,350 1335.2,352.4 1346.4,359.3 1357.5,362.4 1368.7,366.4 1379.8,368.2 1391,374"/>
+<line x1="764" y1="401" x2="1411" y2="401" stroke="#dfe7ef" stroke-width="1"/>
+<text x="764" y="441" fill="#4c6279" font-size="16" font-weight="700" text-anchor="start">근거</text>
+<text x="860" y="441" fill="#162c43" font-size="17" font-weight="400" text-anchor="start">가격은 올랐고 CVD는 15분간 400계약 감소했습니다.</text>
+<text x="764" y="489" fill="#4c6279" font-size="16" font-weight="700" text-anchor="start">다음 확인</text>
+<text x="860" y="489" fill="#162c43" font-size="17" font-weight="400" text-anchor="start">다음 5분봉의 세션 VWAP 하향 이탈 여부</text>
+<rect x="762" y="524" width="650" height="47" rx="6" fill="#edf4fc"/>
+<text x="1087" y="554" fill="#215fab" font-size="16" font-weight="700" text-anchor="middle">해외선물 상세 보기   →</text>
+<rect x="24" y="613" width="1412" height="271" rx="12" fill="#ffffff"/>
+<text x="48" y="653" fill="#162c43" font-size="21" font-weight="700" text-anchor="start">최근 변화</text>
+<text x="1408" y="651" fill="#4c6279" font-size="15" font-weight="400" text-anchor="end">한국 시각   ·   최신순</text>
+<line x1="50" y1="673" x2="1406" y2="673" stroke="#dfe7ef" stroke-width="1"/>
+<text x="52" y="703" fill="#4c6279" font-size="16" font-weight="400" text-anchor="start">10:15:12</text>
+<text x="214" y="703" fill="#162c43" font-size="16" font-weight="700" text-anchor="start">해외선물</text>
+<text x="402" y="703" fill="#162c43" font-size="16" font-weight="400" text-anchor="start">나스닥 100   2027.03</text>
+<text x="729" y="703" fill="#215fab" font-size="16" font-weight="700" text-anchor="start">시세 변화</text>
+<text x="886" y="703" fill="#162c43" font-size="17" font-weight="400" text-anchor="start">호가 간격이 1틱에서 2틱으로 확대</text>
+<line x1="50" y1="721" x2="1406" y2="721" stroke="#dfe7ef" stroke-width="1"/>
+<text x="52" y="751" fill="#4c6279" font-size="16" font-weight="400" text-anchor="start">10:15:12</text>
+<text x="214" y="751" fill="#162c43" font-size="16" font-weight="700" text-anchor="start">국내주식</text>
+<text x="402" y="751" fill="#162c43" font-size="16" font-weight="400" text-anchor="start">가상전자</text>
+<text x="729" y="751" fill="#215fab" font-size="16" font-weight="700" text-anchor="start">시세 변화</text>
+<text x="886" y="751" fill="#162c43" font-size="17" font-weight="400" text-anchor="start">호가 간격이 1틱에서 3틱으로 확대</text>
+<line x1="50" y1="769" x2="1406" y2="769" stroke="#dfe7ef" stroke-width="1"/>
+<text x="52" y="799" fill="#4c6279" font-size="16" font-weight="400" text-anchor="start">10:15:09</text>
+<text x="214" y="799" fill="#162c43" font-size="16" font-weight="700" text-anchor="start">해외선물</text>
+<text x="402" y="799" fill="#162c43" font-size="16" font-weight="400" text-anchor="start">나스닥 100   2027.03</text>
+<text x="729" y="799" fill="#92530c" font-size="16" font-weight="700" text-anchor="start">AI 발표</text>
+<text x="886" y="799" fill="#162c43" font-size="17" font-weight="400" text-anchor="start">관망 유지   ·   숏 가설 검토</text>
+<line x1="50" y1="817" x2="1406" y2="817" stroke="#dfe7ef" stroke-width="1"/>
+<text x="52" y="847" fill="#4c6279" font-size="16" font-weight="400" text-anchor="start">10:15:08</text>
+<text x="214" y="847" fill="#162c43" font-size="16" font-weight="700" text-anchor="start">국내주식</text>
+<text x="402" y="847" fill="#162c43" font-size="16" font-weight="400" text-anchor="start">가상전자</text>
+<text x="729" y="847" fill="#92530c" font-size="16" font-weight="700" text-anchor="start">AI 발표</text>
+<text x="886" y="847" fill="#162c43" font-size="17" font-weight="400" text-anchor="start">관망 유지   ·   매수 체결 회복 대기</text>
+</g>
+</svg>

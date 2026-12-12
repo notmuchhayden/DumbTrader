@@ -52,7 +52,10 @@ internal sealed partial class MarketSupervisor
     private readonly ConcurrentDictionary<(string Account, string Id), Review> _reviewQueue = new();
     private readonly ConcurrentDictionary<(string Account, string Id), Review> _conditions = new();
     private readonly ConcurrentDictionary<(string Account, string Id), DateTimeOffset> _reviewTimes = new();
-    private bool HasRecheck(Settings config, SupervisorAccount account, SupervisorPlan plan) => config.Analysis is not null && plan.Selection.Recheck is { Valid: true } && SupervisorStore.ReviewExpiry(plan) > _clock.GetUtcNow();
+    private readonly ConcurrentDictionary<(string Account, string Id), DateTimeOffset> _requestedBars = new();
+    private bool HasRecheck(Settings config, SupervisorAccount account, SupervisorPlan plan) =>
+        config.Analysis is { } run && plan.IssuedAt >= run.StartedAt && plan.AccountKey == account.Key &&
+        plan.Selection.Recheck is { Valid: true } && SupervisorStore.ReviewExpiry(plan) > _clock.GetUtcNow();
     private void UpdateRecheck(Settings config, SupervisorAccount account, SupervisorPlan plan, SupervisorUniverse universe)
     {
         var key = (account.Key, plan.Selection.InstrumentId);
@@ -69,12 +72,33 @@ internal sealed partial class MarketSupervisor
         {
             var p = row.Previous!;
             var c = p.Selection.Recheck!;
-            if (!ReferenceEquals(row.Settings.Analysis, config.Analysis) || row.Instrument.Market != market || row.Instrument.Symbol != symbol || c.IntervalMinutes != minutes || bar.ClosedAt <= p.IssuedAt || bar.ClosedAt <= config.Analysis!.StartedAt || bar.ClosedAt > now || now - bar.ClosedAt > TimeSpan.FromMinutes(1) || SupervisorStore.ReviewExpiry(p) <= now || bar.Volume < c.MinVolume)
+            if (!ReferenceEquals(row.Settings.Analysis, config.Analysis) || row.Instrument.Market != market || row.Instrument.Symbol != symbol || c.IntervalMinutes != minutes || bar.ClosedAt <= p.IssuedAt || bar.ClosedAt <= config.Analysis!.StartedAt || bar.ClosedAt > now || now - bar.ClosedAt > TimeSpan.FromMinutes(1) || SupervisorStore.ReviewExpiry(p) <= now)
                 continue;
+            var key = (row.Account.Key, row.Instrument.Id);
+            if (_requestedBars.GetValueOrDefault(key) >= bar.ClosedAt) continue;
+            if (bar.Volume < c.MinVolume)
+            {
+                Monitoring.Checked(row.Account, p, bar.ClosedAt, $"거래량 {bar.Volume:N0} · 미충족");
+                continue;
+            }
             var tick = market == "Stock" ? SupervisorOrderRules.StockTick(bar.Close, row.Instrument.IsEtf) : row.Instrument.MasterTick;
-            var book = _feedCoordinator?.LatestBook(market, symbol);
-            if (c.MaxSpreadTicks.HasValue && (book is not { } b || b.At > now || now - b.At > TimeSpan.FromSeconds(5) || b.Bid <= 0 || b.Ask < b.Bid || tick <= 0 || (b.Ask - b.Bid) / tick > c.MaxSpreadTicks))
+            var book = _feedCoordinator?.RecheckBook(market, symbol);
+            if (c.MaxSpreadTicks.HasValue && (book is not { } b || b.At > now || now - b.At > TimeSpan.FromSeconds(5) || b.Bid <= 0 || b.Ask < b.Bid || tick <= 0))
+            {
+                Monitoring.Checked(row.Account, p, bar.ClosedAt, "호가 지연·시각 미확인으로 보류");
                 continue;
+            }
+            if (c.MaxSpreadTicks is { } max && book is { } pair && (pair.Ask - pair.Bid) / tick > max)
+            {
+                Monitoring.Checked(row.Account, p, bar.ClosedAt, "스프레드 미충족");
+                continue;
+            }
+            // Keep the claim even after dequeue, so a corrected copy of the same bar
+            // cannot start another analysis while the first request is in flight.
+            if (!_requestedBars.TryAdd(key, bar.ClosedAt) &&
+                (!_requestedBars.TryGetValue(key, out var last) || last >= bar.ClosedAt ||
+                 !_requestedBars.TryUpdate(key, bar.ClosedAt, last))) continue;
+            Monitoring.Checked(row.Account, p, bar.ClosedAt, "조건 충족 · 재분석 요청");
             QueueReview(config, row.Account, row.Instrument, p, bar.ClosedAt, $"{minutes}분봉 종가 {bar.Close}, 거래량 {bar.Volume}, 매수/매도 {book?.Bid}/{book?.Ask}");
         }
     }
@@ -104,23 +128,50 @@ internal sealed partial class MarketSupervisor
         if (universe is null || !universe.Instruments.ContainsKey(work.Instrument.Id))
             return;
         using var run = CancellationTokenSource.CreateLinkedTokenSource(token, config.Analysis!.Token);
-        var state = await _broker.ReadAccountAsync(work.Account, run.Token).ConfigureAwait(false);
+        Monitoring.UpdateStage(work.Account.Market, "재분석 중");
+        Monitoring.Record(work.Account, work.Instrument.Id, "재분석", work.Conditional ? "조건 충족 후 검토 시작" : "가격 변동 검토 시작");
+        try
+        {
+            await AnalyzeReviewAsync(config, work, universe, previous, run.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (run.IsCancellationRequested) { }
+        catch (Exception ex) when (IsAnalysisCurrent(config))
+        {
+            Monitoring.UpdateStage(work.Account.Market, "재분석 실패");
+            Monitoring.Record(work.Account, work.Instrument.Id, "재분석 실패", "직전 발표 유지");
+            Report($"{work.Account.Market} 재분석", ex);
+        }
+    }
+
+    private async Task AnalyzeReviewAsync(Settings config, Review work, SupervisorUniverse universe,
+        SupervisorPlan? previous, CancellationToken token)
+    {
+        var state = await _broker.ReadAccountAsync(work.Account, token).ConfigureAwait(false);
         var target = work.Instrument;
         var limited = new SupervisorUniverse(new Dictionary<string, SupervisorInstrument> { { target.Id, target } }, universe.Candidates.Where(c => c.Instrument.Id == target.Id).ToArray(), universe.Status)
         {
             ScannedAt = universe.ScannedAt,
+            ReadMonitoring = Monitoring.Context,
             ReviewContext = $"{target.Id} 재확인 · {work.Cause} · 직전 판단 {previous?.Selection.Reason} · 근거 {string.Join(", ", previous?.Evidence.Select(e => e.Title) ?? [])}"};
         // Include a watched instrument even if no longer ranked in the latest scan.
-        var result = await _analyst.PlanAsync(state, limited, run.Token).ConfigureAwait(false);
+        var result = await _analyst.PlanAsync(state, limited, token).ConfigureAwait(false);
+        if (!IsAnalysisCurrent(config)) return;
         var plan = result.SingleOrDefault(p => p.Selection.InstrumentId == target.Id);
+        var publications = plan is null ? [] : Monitoring.Prepare(state, limited, [plan]);
         lock (_settingsGate)
         {
-            if (plan is null || !IsAnalysisCurrent(config) || work.Conditional && SupervisorStore.ReviewExpiry(work.Previous!) <= _clock.GetUtcNow())
+            if (!IsAnalysisCurrent(config)) return;
+            Monitoring.UpdateStage(work.Account.Market, "재분석 종료 · 새 판단 없음");
+            if (plan is null || plan.AccountKey != work.Account.Key || plan.ExpiresAt <= _clock.GetUtcNow()
+                || plan.IssuedAt < config.Analysis!.StartedAt || plan.IssuedAt < previous?.IssuedAt
+                || work.Conditional && SupervisorStore.ReviewExpiry(work.Previous!) <= _clock.GetUtcNow())
                 return;
             if (_store.SaveReviewedPlan(plan, previous, work.EventAt, work.Cause))
             {
-                _reviewTimes[next.Key] = work.EventAt;
+                _reviewTimes[(work.Account.Key, target.Id)] = work.EventAt;
                 UpdateRecheck(config, work.Account, plan, universe);
+                Monitoring.SetActive(work.Account, plan);
+                Monitoring.Publish(work.Account.Market, publications);
                 WakeExecution();
             }
         }
