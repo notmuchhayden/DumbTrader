@@ -33,6 +33,7 @@ internal sealed partial class MonitoringResearch(BrokerQueryCatalog catalog, Tim
     OFutureDataService? futureMaster = null)
 {
     private readonly MonitoringBudget _budget = new(clock);
+    internal long? SessionEpoch => catalog.SessionEpoch;
 
     private sealed class Refresh(SupervisorInstrument item, int minutes, long epoch, CancellationToken token,
         IProgress<MonitoringResearchSnapshot>? progress, BrokerQueryCatalog queries, MonitoringBudget budget, DateOnly today)
@@ -65,7 +66,9 @@ internal sealed partial class MonitoringResearch(BrokerQueryCatalog catalog, Tim
         internal async Task<BrokerQueryResult?> Read(string code, string? scope = null, string? category = null)
         {
             token.ThrowIfCancellationRequested();
-            if (!Current() || budget.Exhausted) return null;
+            // Cache hits and joining a pending read cost nothing. The catalog calls
+            // budget.Reserve at the point of each physical send, including continuations.
+            if (!Current()) return null;
             var target = scope ?? item.Id;
             var query = code switch
             {
@@ -79,14 +82,15 @@ internal sealed partial class MonitoringResearch(BrokerQueryCatalog catalog, Tim
                 BrokerQueryResult result;
                 if (query == null)
                     result = await queries.ReadMonitoringAsync(code, target, minutes == 1440 ? 5 : minutes,
-                        budget.Reserve, Current, token).ConfigureAwait(false);
+                        budget.Reserve, Current, token, cacheOnly: budget.Exhausted).ConfigureAwait(false);
                 else
                 {
                     string Date(int delta) => today.AddDays(delta).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                     var input = new BrokerQueryInput(item.Id, code is "t8410" or "t1702" ? Date(-30) : null,
                         code == "t8410" ? Date(0) : code == "t1702" ? Date(-1) : null,
                         code is "t8412" or "o3103" ? minutes.ToString(CultureInfo.InvariantCulture) : category);
-                    result = await queries.RunAsync(query, BrokerQueryCatalog.Version, input, budget.Reserve, token, Current)
+                    result = await queries.RunAsync(query, BrokerQueryCatalog.Version, input, budget.Reserve, token, Current,
+                        cacheOnly: budget.Exhausted)
                         .ConfigureAwait(false);
                 }
                 if (!Current()) return null;
@@ -123,11 +127,15 @@ internal sealed partial class MonitoringResearch(BrokerQueryCatalog catalog, Tim
         return refresh.Snapshot();
     }
 
-    private static async Task Prices(Refresh refresh, bool future, TimeZoneInfo? zone)
+    private static async Task ReadBars(Refresh refresh, bool future, TimeZoneInfo? zone)
     {
         var daily = refresh.Frame.IntervalMinutes == 1440;
         var history = await refresh.Read(future ? daily ? "o3108" : "o3103" : daily ? "t8410" : "t8412").ConfigureAwait(false);
         refresh.Frame = refresh.Frame with { Bars = Bars(history, zone, refresh.Frame.IntervalMinutes) };
+    }
+
+    private static async Task ReadBook(Refresh refresh, bool future)
+    {
         refresh.Report("호가 조회 중");
         var book = await refresh.Read(future ? "o3106" : "t1101").ConfigureAwait(false);
         var row = book?.Rows.FirstOrDefault();
@@ -179,6 +187,7 @@ internal sealed partial class MonitoringResearch(BrokerQueryCatalog catalog, Tim
         refresh.Notes.Add(valid ? $"현지 {Field("sessionStartDate")} {Field("sessionStartTime")} ~ {Field("sessionEndDate")} {Field("sessionEndTime")}" :
             "현지 거래 시각·세션 미확인");
         refresh.Report("월물 차트 조회 중");
-        await Prices(refresh, true, valid ? zone : null).ConfigureAwait(false);
+        await ReadBars(refresh, true, valid ? zone : null).ConfigureAwait(false);
+        await ReadBook(refresh, true).ConfigureAwait(false);
     }
 }

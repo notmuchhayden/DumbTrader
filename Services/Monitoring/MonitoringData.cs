@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace DumbTrader.Services;
 
+internal sealed record StoredChart(int Minutes, MonitoringBar[] Bars);
 internal sealed record MonitoringFrame(int Minutes, MonitoringSnapshot Tape, MonitoringResearchSnapshot? Research);
 
 // The analysis thread only sees immutable, already received data. Never start a TR or
@@ -14,7 +15,21 @@ internal sealed class MonitoringData(MonitoringTape tape, MonitoringResearch? re
     private readonly ConcurrentDictionary<string, MonitoringResearchSnapshot> _latest = new();
     private readonly ConcurrentDictionary<string, MonitoringResearchSnapshot> _previous = new();
 
+    // Display history is never returned to Capture or to the analyst.
+    private readonly ConcurrentDictionary<(string Id, int Minutes), (long? Epoch, MonitoringResearchSnapshot Snapshot)> _charts = new();
+
     internal MonitoringTape Tape => tape;
+
+    internal async Task<StoredChart?> StoredChartAsync(SupervisorInstrument item, int minutes, DateTimeOffset now,
+        CancellationToken token)
+    {
+        if (factory == null) return null;
+        var bars = await MonitoringHistory.ReadAsync(factory, item, minutes, now, token).ConfigureAwait(false);
+        if (bars.Length > 0) return new(minutes, bars);
+        if (minutes == 1440) return null;
+        var daily = await MonitoringHistory.ReadAsync(factory, item, 1440, now, token).ConfigureAwait(false);
+        return daily.Length == 0 ? null : new(1440, daily);
+    }
 
     internal Task<string> AuctionAsync(SupervisorInstrument item, CancellationToken token) =>
         research?.AuctionAsync(item, token) ?? Task.FromResult("Xing 미연결");
@@ -44,10 +59,14 @@ internal sealed class MonitoringData(MonitoringTape tape, MonitoringResearch? re
     internal async Task QueryAsync(SupervisorInstrument item, int minutes, CancellationToken token, string? sectorCode = null)
     {
         if (research is null) return;
+        var epoch = research.SessionEpoch;
+        var key = (item.Id, minutes);
+        var previous = _charts.TryGetValue(key, out var cached) && epoch == cached.Epoch ? cached.Snapshot : null;
         void Apply(MonitoringResearchSnapshot snapshot)
         {
-            if (token.IsCancellationRequested || snapshot.InstrumentId != item.Id || snapshot.IntervalMinutes != minutes)
+            if (token.IsCancellationRequested || research.SessionEpoch != epoch || snapshot.InstrumentId != item.Id || snapshot.IntervalMinutes != minutes)
                 return;
+            _charts[key] = (epoch, PreserveSeries(snapshot, previous));
             if (snapshot.SessionOpenedUtc is { } start && snapshot.SessionClosedUtc is { } end && end > start)
                 tape.SetSession(item, start, end);
             if (_latest.TryGetValue(item.Id, out var prior) && prior.IntervalMinutes == minutes &&
@@ -64,12 +83,57 @@ internal sealed class MonitoringData(MonitoringTape tape, MonitoringResearch? re
         Apply(result);
     }
 
+    // A new refresh reports progressively. A quote or a quota warning must not erase
+    // already received chart series. Keep each source's original receipt time.
+    internal static MonitoringResearchSnapshot PreserveSeries(MonitoringResearchSnapshot next,
+        MonitoringResearchSnapshot? prior)
+    {
+        if (prior?.ReceivedAtUtc is not { } received || prior.InstrumentId != next.InstrumentId ||
+            prior.IntervalMinutes != next.IntervalMinutes || next.ReceivedAtUtc is { } at &&
+            MarketTime.KoreaDay(at) != MarketTime.KoreaDay(received)) return next;
+
+        var retained = new HashSet<string>();
+        T[] Keep<T>(T[] current, T[] previous, string code)
+        {
+            if (current.Length != 0 || previous.Length == 0) return current;
+            retained.Add(code);
+            return previous;
+        }
+        var barsCode = (next.InstrumentId.StartsWith("Stock/", StringComparison.Ordinal), next.IntervalMinutes) switch
+        {
+            (true, 1440) => "t8410", (true, _) => "t8412", (false, 1440) => "o3108", _ => "o3103"
+        };
+        var merged = next with
+        {
+            Bars = Keep(next.Bars, prior.Bars, barsCode),
+            Index = Keep(next.Index, prior.Index, "t8409"),
+            Program = Keep(next.Program, prior.Program, "t1637"),
+            TradeFlow = Keep(next.TradeFlow, prior.TradeFlow, "t1302"),
+            TradeStrength = Keep(next.TradeStrength, prior.TradeStrength, "t1302")
+        };
+        if (retained.Count == 0) return next;
+        var sources = prior.Sources.Where(s => retained.Contains(s.TrCode) && s.ReceivedAtUtc != null)
+            .GroupBy(s => s.TrCode).Select(g => g.Last() with { Reason = "이전 조회" });
+        return merged with
+        {
+            Status = next.Status + " · 이전 조회값 유지",
+            ReceivedAtUtc = next.ReceivedAtUtc ?? received,
+            Sources = [.. next.Sources, .. sources]
+        };
+    }
+
     internal MonitoringFrame Read(SupervisorInstrument item, int minutes, DateTimeOffset? cutoff = null)
     {
+        if (cutoff == null)
+        {
+            var chart = _charts.TryGetValue((item.Id, minutes), out var cached) && cached.Epoch == research?.SessionEpoch
+                ? cached.Snapshot : null;
+            return new(minutes, tape.Read(item, minutes), chart);
+        }
         _latest.TryGetValue(item.Id, out var snapshot);
-        if (cutoff.HasValue && snapshot?.ReceivedAtUtc > cutoff)
+        if (snapshot?.ReceivedAtUtc > cutoff)
             _previous.TryGetValue(item.Id, out snapshot);
-        if (snapshot?.IntervalMinutes != minutes || cutoff.HasValue && !Known(snapshot, item.Id, cutoff.Value))
+        if (snapshot?.IntervalMinutes != minutes || !Known(snapshot, item.Id, cutoff.Value))
             snapshot = null;
         return new(minutes, tape.Read(item, minutes, cutoff), snapshot);
     }

@@ -23,7 +23,8 @@ internal sealed partial class BrokerQueryCatalog
     private readonly Dictionary<CacheKey, PendingRead> _pending = [];
 
     private Task<BrokerQueryResult> ReadCachedAsync(CacheKey key, int freshSeconds, Func<bool> reserve, Func<bool>? authorize,
-        CancellationToken token, Func<Func<bool>, Func<bool>, CancellationToken, Task<BrokerQueryResult>> fetch)
+        CancellationToken token, Func<Func<bool>, Func<bool>, CancellationToken, Task<BrokerQueryResult>> fetch,
+        bool cacheOnly)
     {
         var consumer = new Consumer(reserve, authorize, token);
         CheckAccess(key, consumer);
@@ -36,6 +37,8 @@ internal sealed partial class BrokerQueryCatalog
 
             if (!_pending.TryGetValue(key, out var pending))
             {
+                // Do not queue a broker job for a cache miss once this reader has no sends left.
+                if (cacheOnly) throw new XingQueryException("budget_exhausted", "보충 조회 한도 도달");
                 if (_pending.Count >= MaxPendingReads)
                     throw new XingQueryException("busy", "증권사 조회 대기열이 가득 찼습니다.");
                 pending = new();

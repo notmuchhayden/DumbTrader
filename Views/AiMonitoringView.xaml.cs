@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using DumbTrader.Services;
 using DumbTrader.ViewModels;
 
 namespace DumbTrader.Views;
@@ -11,10 +13,24 @@ public partial class AiMonitoringView : UserControl
     private AiMonitoringViewModel Model => (AiMonitoringViewModel)DataContext;
     private const string Hint = "한국 시각 · 최신순    |    AI 발표를 선택하면 당시 자료가 열립니다.";
 
+    private long _lastReasoningVersion = -1;
+    private Guid? _selectedReasoningSessionId;
+    private sealed record ReasoningSessionRow(Guid SessionId, string StartedText, string AccountText,
+        string ModelText, string Status, int CandidateCount, string DurationText, string SummaryText,
+        AiReasoningSessionLog Raw);
+    private sealed record ReasoningStepRow(string RoundText, string TimeText, string Action, long ElapsedMs,
+        string Summary, string? Detail);
+
     public AiMonitoringView()
     {
         InitializeComponent();
-        _timer.Tick += (_, _) => Model.Refresh();
+        _timer.Tick += (_, _) => RefreshSelectedTab();
+        MonitoringTabs.SelectionChanged += (_, e) =>
+        {
+            if (e.OriginalSource != MonitoringTabs) return;
+            _timer.Interval = MarketTab.IsSelected ? TimeSpan.FromMilliseconds(250) : TimeSpan.FromSeconds(2);
+            RefreshSelectedTab();
+        };
         Chart.PinClicked += d => Model.Freeze(d);
         DetailHost.DataContextChanged += (_, _) => Inspector.Text = Hint;
         Chart.Inspected += (row, text) =>
@@ -29,6 +45,7 @@ public partial class AiMonitoringView : UserControl
     {
         _timer.Start();
         await Model.ActivateAsync();
+        if (IsLoaded && !MarketTab.IsSelected) RefreshSelectedTab();
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
@@ -63,11 +80,143 @@ public partial class AiMonitoringView : UserControl
         if (Model.Detail is { } detail) await detail.EvaluateAsync();
     }
 
-    private void OpenLog(object sender, RoutedEventArgs e)
+    private void RefreshSelectedTab()
     {
-        if (Window.GetWindow(this)?.DataContext is not MainViewModel main) return;
-        var session = Model.Detail?.Decision?.AnalysisSessionId;
-        main.SidebarViewModel.SelectedIndex = 7;
-        if (main.CurrentView is MarketSupervisorView operation) operation.ShowReasoningLog(session);
+        if (DataContext is not AiMonitoringViewModel model) return;
+        // Keep the market timeline current while another monitoring tab is open.
+        model.Refresh();
+        if (StatusTab.IsSelected)
+            (AnalysisState.Text, PipelineSummaryText.Text, Status.Text) = model.OperationStatus();
+        else if (ResearchTab.IsSelected)
+            ResearchResult.Text = model.ResearchStatus();
+        else if (ShadowTab.IsSelected)
+            ShadowResult.Text = model.ShadowStatus();
+        else if (ReasoningLogTab.IsSelected)
+            RefreshReasoningLogs();
+    }
+
+    private void OpenLog(object sender, RoutedEventArgs e) => ShowReasoningLog(Model.Detail?.Decision?.AnalysisSessionId);
+
+    internal void ShowReasoningLog(string? analysisSessionId)
+    {
+        // A previous market filter must not hide the session linked to the selected announcement.
+        ReasoningMarketFilter.SelectedIndex = 0;
+        ReasoningAutoSelectCheck.IsChecked = false;
+        _selectedReasoningSessionId = Guid.TryParse(analysisSessionId, out var id) ? id : Guid.Empty;
+        ReasoningLogTab.IsSelected = true;
+        RefreshReasoningLogs(force: true);
+    }
+
+    private void RefreshReasoningLogs(bool force = false)
+    {
+        var (version, sessions) = Model.ReasoningLogs();
+        if (!force && version == _lastReasoningVersion) return;
+        _lastReasoningVersion = version;
+
+        var filter = (ReasoningMarketFilter.SelectedItem as ComboBoxItem)?.Tag as string ?? "ALL";
+        var filtered = filter == "ALL"
+            ? sessions
+            : sessions.Where(s => string.Equals(s.Market, filter, StringComparison.Ordinal)).ToArray();
+
+        var rows = filtered.Select(s =>
+        {
+            var localStart = TimeZoneInfo.ConvertTime(s.StartedAtUtc, MarketTime.Seoul);
+            var marketLabel = s.Market == "Stock" ? "주식" : "해외선물";
+            var model = string.IsNullOrWhiteSpace(s.Model) ? "기본" : s.Model;
+            var effort = string.IsNullOrWhiteSpace(s.Effort) ? "default" : s.Effort;
+            var duration = s.CompletedAtUtc is { } end
+                ? (end - s.StartedAtUtc).TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)
+                : "…";
+            var summary = s.FinalSummary ?? (s.Steps.Count > 0 ? s.Steps[^1].Summary : "분석 준비 중");
+            return new ReasoningSessionRow(
+                s.SessionId,
+                localStart.ToString("HH:mm:ss", CultureInfo.InvariantCulture),
+                $"{marketLabel} · {s.AccountLabel}",
+                $"{model} / {effort}",
+                s.Status,
+                s.CandidateCount,
+                duration,
+                summary,
+                s);
+        }).ToArray();
+
+        var requested = ReasoningAutoSelectCheck.IsChecked == true ? null : _selectedReasoningSessionId;
+        var target = requested is { } id ? rows.FirstOrDefault(row => row.SessionId == id) : rows.FirstOrDefault();
+        ReasoningSessionGrid.ItemsSource = rows;
+        ReasoningSessionGrid.SelectedItem = target;
+        if (target is null)
+        {
+            ReasoningStepsGrid.ItemsSource = Array.Empty<ReasoningStepRow>();
+            ReasoningDetailText.Text = string.Empty;
+            ReasoningWarningsText.Text = requested.HasValue
+                ? "해당 발표의 AI 추론 로그가 남아 있지 않습니다."
+                : "아직 기록된 AI 추론 로그가 없습니다.";
+        }
+        else
+        {
+            ReasoningSessionGrid.ScrollIntoView(target);
+        }
+    }
+
+    private void RenderSelectedReasoningSession(AiReasoningSessionLog session)
+    {
+        _selectedReasoningSessionId = session.SessionId;
+        ReasoningWarningsText.Text = session.Warnings.Count > 0
+            ? $"경고: {string.Join(" | ", session.Warnings)}"
+            : "경고 없음";
+
+        var stepRows = session.Steps.Select(step =>
+        {
+            var localTime = TimeZoneInfo.ConvertTime(step.TimestampUtc, MarketTime.Seoul);
+            return new ReasoningStepRow(
+                step.Round > 0 ? step.Round.ToString(CultureInfo.InvariantCulture) : "—",
+                localTime.ToString("HH:mm:ss", CultureInfo.InvariantCulture),
+                step.Action,
+                step.ElapsedMs,
+                step.Summary,
+                step.Detail);
+        }).ToArray();
+        ReasoningStepsGrid.ItemsSource = stepRows;
+        if (stepRows.Length > 0)
+        {
+            var last = stepRows[^1];
+            ReasoningStepsGrid.SelectedItem = last;
+            ReasoningDetailText.Text = last.Detail ?? last.Summary;
+        }
+        else
+        {
+            ReasoningDetailText.Text = session.FinalSummary ?? "라운드 진행 중입니다.";
+        }
+    }
+
+    private void ReasoningMarketFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ReasoningLogTab?.IsSelected != true) return;
+        _selectedReasoningSessionId = null;
+        RefreshReasoningLogs(force: true);
+    }
+
+    private void ReasoningAutoSelectCheck_Checked(object sender, RoutedEventArgs e)
+    {
+        if (ReasoningLogTab?.IsSelected == true) RefreshReasoningLogs(force: true);
+    }
+
+    private void ClearReasoningLogs_Click(object sender, RoutedEventArgs e)
+    {
+        Model.ClearReasoningLogs();
+        _selectedReasoningSessionId = null;
+        RefreshReasoningLogs(force: true);
+    }
+
+    private void ReasoningSessionGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ReasoningSessionGrid.SelectedItem is ReasoningSessionRow row)
+            RenderSelectedReasoningSession(row.Raw);
+    }
+
+    private void ReasoningStepsGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ReasoningStepsGrid.SelectedItem is ReasoningStepRow row)
+            ReasoningDetailText.Text = row.Detail ?? row.Summary;
     }
 }

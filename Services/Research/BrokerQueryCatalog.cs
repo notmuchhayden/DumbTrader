@@ -172,7 +172,7 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
 
     internal Task<BrokerQueryResult> RunAsync(string id, string version, BrokerQueryInput input,
         Func<bool> reservePage, CancellationToken token, Func<bool>? canSend = null,
-        Func<BrokerQueryResult, long, CancellationToken, Task<bool>>? beforeNextPage = null)
+        Func<BrokerQueryResult, long, CancellationToken, Task<bool>>? beforeNextPage = null, bool cacheOnly = false)
     {
         if (version != Version) throw new XingQueryException("catalog_changed", "조회 정의 버전이 변경되었습니다.");
         if (executor.SessionEpoch is not { } epoch) throw new XingQueryException("broker_offline", "Xing에 로그인한 뒤 조회하세요.");
@@ -182,12 +182,12 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
         var contractMonth = definition.Market == "OFuture" ? input.InstrumentId.Split('@').ElementAtOrDefault(1) : null;
         var normalized = input with { InstrumentId = $"{definition.Market}/{exchange}/{symbol}" +
             (contractMonth is null ? "" : "@" + contractMonth) };
-        if (definition.ContinuationBlock is not null && beforeNextPage is not null)
+        if (!cacheOnly && definition.ContinuationBlock is not null && beforeNextPage is not null)
             return FetchAsync(definition, version, input, symbol, exchange, fields, reservePage,
                 () => executor.SessionEpoch == epoch && (canSend?.Invoke() ?? true), token,
                 (result, deadline) => beforeNextPage(result, epoch, deadline));
         return ReadCachedAsync(new(epoch, id, version, normalized), definition.FreshSeconds, reservePage, canSend, token,
-            (reserve, authorize, lifetime) => FetchAsync(definition, version, normalized, symbol, exchange, fields, reserve, authorize, lifetime));
+            (reserve, authorize, lifetime) => FetchAsync(definition, version, normalized, symbol, exchange, fields, reserve, authorize, lifetime), cacheOnly);
     }
 
     private async Task<BrokerQueryResult> FetchAsync(BrokerQueryDefinition definition, string version, BrokerQueryInput input,

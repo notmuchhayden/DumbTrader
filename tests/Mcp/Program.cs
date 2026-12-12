@@ -129,6 +129,7 @@ try
         MonitoringTapeChecks.Run();
         MonitoringDecisionChecks.Run();
         MonitoringResearchChecks.Run();
+        MonitoringHistoryChecks.Run();
         MonitoringValidationChecks.Run();
         await MonitoringViewChecks.RunAsync(folder);
         Console.WriteLine("AI monitoring checks passed.");

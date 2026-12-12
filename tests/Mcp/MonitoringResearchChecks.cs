@@ -159,7 +159,52 @@ internal static class MonitoringResearchChecks
             Require(result.Bars.Length == 1 && result.SessionOpenedUtc != null && result.BookAsOfUtc == null &&
                 result.BestAsk == 100.25m && result.Sources.All(s => !s.SupportsEntry) && !broker.TryTake(),
                 "verified month, no inferred quote date or order eligibility");
+
+            await CheckStockRefreshAsync(dispatcher, broker, catalog, token);
         }
         finally { dispatcher.BeginInvokeShutdown(DispatcherPriority.Background); }
+    }
+
+    private static async Task CheckStockRefreshAsync(Dispatcher dispatcher, XingQueryChecks.FakeBroker broker,
+        BrokerQueryCatalog catalog, CancellationToken token)
+    {
+        // Friday 23:59:59 KST. Cross midnight without releasing the rolling budget.
+        var clock = new FixtureClock(DateTimeOffset.Parse("2026-11-20T14:59:59Z"));
+        var research = new MonitoringResearch(catalog, clock);
+        var stock = new SupervisorInstrument(Stock, "Stock", "005930", "가상전자", "KOSPI", null);
+        // Leave five sends without making the scheduler wait through 25 unrelated requests.
+        var budget = (MonitoringBudget)typeof(MonitoringResearch)
+            .GetField("_budget", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(research)!;
+        for (var i = 0; i < 25; i++) Require(budget.Reserve(), "prefill monitoring budget");
+
+        async Task Reply(string code, Dictionary<string, string> row, string? symbol = null)
+        {
+            var sent = await broker.NextAsync(token);
+            Require(sent.Code == code, $"expected {code} before optional queries, got {sent.Code}");
+            await dispatcher.InvokeAsync(() =>
+            {
+                if (symbol != null) sent.Query.Output[code + "OutBlock"] = [new() { ["shcode"] = symbol }];
+                sent.Query.Respond(code == "t8424" ? "t8424OutBlock" : code + "OutBlock1", row);
+            }).Task;
+        }
+
+        var read = research.ReadAsync(stock, 1, token);
+        await Reply("t8412", new() { ["date"] = "20261120", ["time"] = "101500", ["open"] = "1",
+            ["high"] = "3", ["low"] = "1", ["close"] = "2", ["jdiff_vol"] = "80" }, stock.Symbol);
+        await Reply("t8424", new() { ["hname"] = "코스피", ["upcode"] = "001" });
+        await Reply("t8409", new() { ["date"] = "20261120", ["time"] = "101500", ["close"] = "2500" }, "001");
+        await Reply("t1302", new() { ["chetime"] = "101500", ["msvolumetm"] = "30", ["mdvolumetm"] = "50", ["close"] = "2" });
+        await Reply("t1637", new() { ["shcode"] = stock.Symbol, ["date"] = "20261120", ["time"] = "101600", ["svalue"] = "-7" });
+        var friday = await read.WaitAsync(token);
+        Require(budget.Exhausted && friday.Bars.Length == 1 && friday.Index is [{ Value: 2500 }] &&
+            friday.Program is [{ Value: -7 }] && !broker.TryTake(), "charts before diagnostics with five sends left");
+
+        clock.Now = clock.Now.AddSeconds(2);
+        var saturday = await research.ReadAsync(stock, 1, token).WaitAsync(token);
+        Require(saturday.Index.SequenceEqual(friday.Index) && saturday.Program.SequenceEqual(friday.Program) &&
+            saturday.Bars.SequenceEqual(friday.Bars) && budget.Exhausted && !broker.TryTake(),
+            "quota exhaustion still permits dated chart cache hits without further sends");
+        Require(saturday.Sources.All(s => s.TrCode is not ("t1302" or "t1664")) && saturday.TradeFlow.Length == 0,
+            "undated intraday feeds must not be attached to Friday on Saturday");
     }
 }

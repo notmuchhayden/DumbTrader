@@ -17,6 +17,7 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
 {
     private readonly MarketSupervisor _supervisor;
     private readonly MonitoringData _data;
+    private readonly SupervisorStore _store;
     private readonly TimeProvider _clock;
     private CancellationTokenSource? _active;
     private long _version = -1;
@@ -26,10 +27,11 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
     private SupervisorInstrument[] _catalog = [];
     private bool _refreshing;
 
-    public AiMonitoringViewModel(MarketSupervisor supervisor, MonitoringData data, TimeProvider clock)
+    public AiMonitoringViewModel(MarketSupervisor supervisor, MonitoringData data, TimeProvider clock, SupervisorStore store)
     {
         _supervisor = supervisor;
         _data = data;
+        _store = store;
         _clock = clock;
         Stock = new("Stock", supervisor.Monitoring, data, Refresh);
         Future = new("OFuture", supervisor.Monitoring, data, Refresh);
@@ -50,6 +52,60 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
     public MonitoringEvent[] Events { get => _events; private set => SetProperty(ref _events, value); }
     public ICommand Navigate { get; }
     public ICommand ReturnLive { get; }
+
+    public sealed record CatalogRow(string Id, string Label, string Regime, int IntervalMinutes, string File,
+        string Markets, string Directions, string EntryRule, string ExitRule, string BestFor, string AvoidWhen);
+
+    public CatalogRow[] Strategies => _supervisor.Strategies.Select(row => new CatalogRow(
+        row.Id,
+        row.Label,
+        row.Regime,
+        row.IntervalMinutes,
+        row.File,
+        string.Join(", ", row.Markets.Select(market => market == "Stock" ? "국내주식" : "해외선물")),
+        string.Join(", ", row.Directions),
+        row.EntryRule ?? "—",
+        row.ExitRule ?? "—",
+        row.BestFor ?? "—",
+        row.AvoidWhen ?? "—"
+    )).ToArray();
+
+    private string Mode => !_supervisor.AnalysisEnabled ? "분석 중지" : _supervisor.Automatic ? "자동 매매 중" : "분석 전용";
+
+    internal (string Mode, string Pipeline, string Message) OperationStatus()
+    {
+        var summary = _supervisor.GetPipelineSummary();
+        var nextText = summary.NextAnalysisUtc is { } next
+            ? $"다음 정기 분석 {TimeZoneInfo.ConvertTime(next, MarketTime.Seoul):HH:mm:ss}"
+            : "정기 분석 대기";
+        var killText = summary.KillSwitchActive ? "  |  ⚠ 일일 손실 한도 도달(신규 진입 차단)" : "";
+        var pipeline =
+            $"스캔 {summary.ScannedCandidates}건 → 유동성 통과 {summary.TradableCandidates}건 → " +
+            $"AI 선정 {summary.PlannedInstruments}건 → 전략 배정 {summary.AssignedStrategies}건  |  " +
+            $"보유 {summary.OpenPositions}건 · 미체결 {summary.PendingOrders}건  |  {nextText}{killText}";
+
+        return (Mode, pipeline, _supervisor.Message);
+    }
+
+    internal string ResearchStatus()
+    {
+        var now = _clock.GetUtcNow();
+        var items = _supervisor.Accounts.SelectMany(account =>
+            _store.ResearchStatus(account.Key, now).Concat(_store.LabStatus(account.Key))).ToArray();
+        return items.Length == 0 ? "재확인 조건 및 조사 결과 대기" : string.Join("\n", items);
+    }
+
+    internal string ShadowStatus()
+    {
+        var results = _supervisor.Accounts.SelectMany(account =>
+            _store.ShadowSummary(account.Key).Concat(_store.OpportunityStatus(account.Key))).ToArray();
+        var bars = _supervisor.BarChecks;
+        return (results.Length == 0 ? "선택한 계좌의 비교 신호를 기다리는 중입니다." : string.Join("\n\n", results)) +
+            $"\n\n이번 실행의 서버 봉 대조 {bars.Checked}건 · OHLCV 수정 {bars.Corrected}건";
+    }
+
+    internal (long Version, AiReasoningSessionLog[] Sessions) ReasoningLogs() => _supervisor.GetReasoningLogsSnapshot();
+    internal void ClearReasoningLogs() => _supervisor.ClearReasoningLogs();
 
     internal async Task ActivateAsync()
     {
@@ -139,9 +195,8 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
                 }
             }
             if (IsOverview) Comparison = AlignedReturns(Stock.Plot?.Frame, Future.Plot?.Frame, now);
-            var mode = !_supervisor.AnalysisEnabled ? "분석 중지" : _supervisor.Automatic ? "자동 매매 중" : "분석 전용";
             Header = IsReplay ? $"이력 고정   ·   {Detail!.Published} KST" :
-                $"{mode}    ·    {TimeZoneInfo.ConvertTime(now, MarketTime.Seoul):HH:mm:ss} KST";
+                $"{Mode}    ·    {TimeZoneInfo.ConvertTime(now, MarketTime.Seoul):HH:mm:ss} KST";
             var events = (Detail?.Timeline ?? Stock.Timeline.Concat(Future.Timeline))
                 .OrderByDescending(e => e.At).Take(240).ToArray();
             if (!Events.SequenceEqual(events)) Events = events;

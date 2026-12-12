@@ -109,7 +109,7 @@ internal sealed partial class BrokerQueryCatalog
     }
 
     internal Task<BrokerQueryResult> ReadMonitoringAsync(string code, string target, int interval,
-        Func<bool> reservePage, Func<bool> current, CancellationToken token)
+        Func<bool> reservePage, Func<bool> current, CancellationToken token, bool cacheOnly = false)
     {
         if (executor.SessionEpoch is not { } epoch) throw Disconnected();
         var request = MonitorRequest.Create(code, target, interval, MarketTime.KoreaDay(clock.GetUtcNow()));
@@ -119,7 +119,7 @@ internal sealed partial class BrokerQueryCatalog
             request.Inputs.FirstOrDefault(p => p.Field == "edate").Value,
             code is "t8409" or "t1302" ? interval.ToString(CultureInfo.InvariantCulture) : null);
         return ReadCachedAsync(new(epoch, id, hash, input), request.FreshSeconds, reservePage, current, token,
-            (reserve, authorize, lifetime) => FetchMonitoringAsync(request, hash, reserve, authorize, lifetime));
+            (reserve, authorize, lifetime) => FetchMonitoringAsync(request, hash, reserve, authorize, lifetime), cacheOnly);
     }
 
     private async Task<BrokerQueryResult> FetchMonitoringAsync(MonitorRequest request, string version,

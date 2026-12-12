@@ -107,9 +107,7 @@ public sealed class CodexStrategyGenerator(StrategyCandidateRepository repositor
                 var diagnostic = (await stderr.ConfigureAwait(false)) + (await stdout.ConfigureAwait(false));
                 if (exitCode != 0)
                     throw new InvalidOperationException(ClassifyFailure(diagnostic, exitCode.Value));
-                if (!File.Exists(output) || new FileInfo(output).Length == 0 || new FileInfo(output).Length > maxResponseBytes)
-                    throw new InvalidOperationException("Codex 응답이 비어 있거나 크기 제한을 초과했습니다.");
-                var rawResponse = await File.ReadAllTextAsync(output, deadline.Token).ConfigureAwait(false);
+                var rawResponse = await ReadResponseAsync(output, maxResponseBytes, deadline.Token).ConfigureAwait(false);
                 responseObserved?.Invoke(rawResponse);
                 var result = JsonSerializer.Deserialize<T>(rawResponse);
                 if (result is null || !isValid(result))
@@ -120,18 +118,13 @@ public sealed class CodexStrategyGenerator(StrategyCandidateRepository repositor
             finally
             {
                 deadline.Cancel();
-                try
-                {
-                    if (!process.HasExited) process.Kill(entireProcessTree: true);
-                }
-                catch (InvalidOperationException) when (process.HasExited) { }
-                await Task.WhenAll((Task)stdout, stderr).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                await StopProcessAsync(process, stdout, stderr).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
             outcome = "시간 초과";
-            throw new TimeoutException("Codex 응답 시간이 초과되었습니다.");
+            throw new TimeoutException($"Codex 응답 시간이 초과되었습니다. (제한 {options.TimeoutSeconds}초)");
         }
         catch (OperationCanceledException) { outcome = "취소됨"; throw; }
         catch (JsonException)
@@ -142,12 +135,81 @@ public sealed class CodexStrategyGenerator(StrategyCandidateRepository repositor
         catch (InvalidOperationException ex) { outcome = ex.Message; throw; }
         finally
         {
+            clock.Stop();
+            var cleanupError = await DeleteResponseAsync(output).ConfigureAwait(false);
             repository.WriteArtifact(id, "codex-run.json", JsonSerializer.Serialize(new
             {
                 Outcome = outcome, ExitCode = exitCode, DurationMs = clock.ElapsedMilliseconds,
-                Model = options.Model, ReasoningEffort = effort, options.TimeoutSeconds
+                Model = options.Model, ReasoningEffort = effort, options.TimeoutSeconds,
+                ResponseCleanupError = cleanupError
             }));
-            File.Delete(output);
+        }
+    }
+
+    private static async Task StopProcessAsync(Process process, Task stdout, Task stderr)
+    {
+        // Kill only requests termination. The CLI can still hold response.json after it returns.
+        using var grace = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync(grace.Token).ConfigureAwait(false);
+            }
+        }
+        catch (InvalidOperationException) when (process.HasExited) { }
+        catch (Exception ex) when (ex is OperationCanceledException or System.ComponentModel.Win32Exception or AggregateException)
+        {
+            Trace.TraceWarning("Codex CLI 종료 확인 실패: {0}", ex.GetType().Name);
+        }
+        await Task.WhenAll(stdout, stderr).WaitAsync(grace.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+    }
+
+    internal static async Task<string> ReadResponseAsync(string path, long maxBytes, CancellationToken token)
+    {
+        try
+        {
+            using var file = await RetryFileLockAsync(() => File.OpenRead(path), token).ConfigureAwait(false);
+            if (file.Length == 0 || file.Length > maxBytes)
+                throw new InvalidOperationException("Codex 응답이 비어 있거나 크기 제한을 초과했습니다.");
+            using var reader = new StreamReader(file, Encoding.UTF8);
+            return await reader.ReadToEndAsync(token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new InvalidOperationException("Codex 응답 파일을 읽을 수 없습니다.", ex);
+        }
+    }
+
+    private static async Task<int?> DeleteResponseAsync(string path)
+    {
+        try
+        {
+            await RetryFileLockAsync(() =>
+            {
+                File.Delete(path);
+                return true;
+            }, CancellationToken.None).ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A cleanup failure must not replace a valid result, cancellation or the original error.
+            return ex.HResult;
+        }
+    }
+
+    private static async Task<T> RetryFileLockAsync<T>(Func<T> operation, CancellationToken token)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            try { return operation(); }
+            catch (IOException ex) when (attempt < 5 && (ex.HResult & 0xffff) is 32 or 33)
+            {
+                await Task.Delay(20 << attempt, token).ConfigureAwait(false);
+            }
         }
     }
 

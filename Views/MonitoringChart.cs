@@ -46,7 +46,10 @@ public sealed class MonitoringChart : FrameworkElement
         var width = ActualWidth - 6;
         if (Preview)
         {
-            DrawValues(dc, new(0, 2, width, ActualHeight - 4), plot, new("", "", plot.Price), true);
+            if (plot.Price.Length == 0) return;
+            var margin = TimeSpan.FromMinutes(plot.DisplayMinutes * .5);
+            var preview = plot with { Start = plot.Price[0].At - margin, End = plot.Price[^1].At + margin };
+            DrawValues(dc, new(0, 2, width, ActualHeight - 4), preview, new("", "", plot.Price), true);
             return;
         }
         if (ActualHeight < 150) return;
@@ -64,9 +67,11 @@ public sealed class MonitoringChart : FrameworkElement
             var letter = "ABC"[i].ToString();
             var selected = Highlight as EvidenceRow;
             var focus = selected?.Source.Panel == letter ? selected.Source : null;
-            var linked = plot.Evidence.Where(e => e.Source.Panel == letter && Matches(e.Source, panel.Name)).ToArray();
+            var stored = plot.UsesStored && panel.Name is ("가격 · VWAP" or "거래량" or "전봉 대비 등락률");
+            var linked = plot.Evidence.Where(e => !stored && e.Source.Panel == letter && Matches(e.Source, panel.Name)).ToArray();
             var mark = linked.Length > 0 ? string.Join(" ", linked.Select(e => letter + e.Number)) : letter + " · 참고";
-            if (focus != null && Matches(focus, panel.Name))
+            if (!stored && focus != null && Matches(focus, panel.Name) &&
+                (focus.ToUtc ?? focus.ReceivedAtUtc) >= plot.Start && (focus.FromUtc ?? focus.ToUtc ?? focus.ReceivedAtUtc) <= plot.End)
             {
                 var from = X(plot, rect, focus.FromUtc ?? focus.ToUtc ?? focus.ReceivedAtUtc);
                 var to = X(plot, rect, focus.ToUtc ?? focus.ReceivedAtUtc);
@@ -75,10 +80,10 @@ public sealed class MonitoringChart : FrameworkElement
             }
             if (i > 0) dc.DrawLine(new Pen(Color("Border"), 1), new(0, top), new(ActualWidth, top));
             var price = panel.Name == "가격 · VWAP";
-            var sample = at is { } t ? panel.Points.LastOrDefault(p => p.At <= t) : panel.Points.LastOrDefault();
+            var sample = panel.Points.LastOrDefault(p => p.At >= plot.Start && p.At <= (at ?? plot.End));
             var detail = sample == null ? "" : Value(sample.Value) + (sample.Second.HasValue ? " / " + Value(sample.Second) : "");
             if (price && sample?.Candle is { } c)
-                detail += $"    VWAP {Value(c.Vwap)}    거래량 {c.Volume:N0} {(c.Complete ? "" : "· 진행 중")}";
+                detail += (c.Vwap.HasValue ? $"    VWAP {Value(c.Vwap)}" : "") + $"    거래량 {c.Volume:N0} {(c.Complete ? "" : "· 진행 중")}";
             if (_cursor.HasValue && _lane == i && sample != null)
             {
                 _observed = sample.At;
@@ -116,8 +121,12 @@ public sealed class MonitoringChart : FrameworkElement
                     DrawValues(dc, rect, plot, panel, false);
                     break;
             }
-            Label(dc, $"{mark}    {panel.Name} ({panel.Unit})     {detail}", 3, top + 2, ActualWidth - 6,
-                linked.Length > 0 ? "Accent" : "TextPrimary", 11.5);
+            var name = price && panel.Points.All(p => p.Candle?.Vwap == null) ? "가격" : panel.Name;
+            var showNotice = price || panel.FallbackFor != null && plot.Panels[0].Name != "가격 · VWAP";
+            var notice = showNotice && plot.Notice.Length > 0 ? plot.Notice + "    " : "";
+            var reason = panel.FallbackFor == null ? "" : $"  ·  {panel.FallbackFor} 자료 없음";
+            Label(dc, $"{mark}    {notice}{name} ({panel.Unit}){reason}     {detail}", 3, top + 2, ActualWidth - 6,
+                notice.Length > 0 || panel.FallbackFor != null ? "Perf.Gold" : linked.Length > 0 ? "Accent" : "TextPrimary", 11.5);
             if (i == 0) DrawPins(dc, rect, plot);
         }
         if (at.HasValue)
@@ -128,8 +137,11 @@ public sealed class MonitoringChart : FrameworkElement
         }
         else if (plot.Pins.Length > 0 || plot.Panels.Any(p => p.Points.Length > 0) || plot.Frame.Tape.Book != null)
         {
-            Label(dc, Time(plot.Start), 3, 4*h + 1, 110);
-            Label(dc, Time(plot.End) + " KST", width - 55, 4*h + 1, 130);
+            string AxisDate(DateTimeOffset time) => plot.DisplayMinutes == 1440
+                ? TimeZoneInfo.ConvertTime(time, MarketTime.Seoul).ToString("yyyy-MM-dd") : Time(time);
+            var margin = TimeSpan.FromMinutes(plot.DisplayMinutes * .5);
+            Label(dc, AxisDate(plot.Start + margin), 3, 4*h + 1, 110);
+            Label(dc, AxisDate(plot.End - margin) + " KST", width - 55, 4*h + 1, 130);
         }
     }
 
@@ -149,7 +161,8 @@ public sealed class MonitoringChart : FrameworkElement
         var data = series.Points.Where(s => s.At >= p.Start && s.At <= p.End).ToArray();
         if (data.Length == 0)
         {
-            if (!preview) Empty(dc, r, series.Name == "이동 상관" && p.Frame.Minutes != 5 ? "5분봉에서 비교" : "관측 자료 대기");
+            if (!preview) Empty(dc, r, series.Name == "이동 상관" && p.Frame.Minutes != 5 ? "5분봉에서 비교" :
+                series.Points.Length > 0 ? "표시 기간에 해당 자료 없음" : "이 지표의 관측 자료 없음");
             return;
         }
         var price = series.Name == "가격 · VWAP";
@@ -157,9 +170,10 @@ public sealed class MonitoringChart : FrameworkElement
         var max = data.Max(s => Math.Max(s.Candle?.High ?? s.Value, s.Candle?.Vwap ?? s.Second ?? s.Value));
         if (series.Bars) { min = Math.Min(min, 0); max = Math.Max(max, 0); }
         var span = max - min;
-        var height = r.Height * (price ? .69 : 1);
+        var showVolume = price && p.Panels[1].Name != "거래량";
+        var height = r.Height * (showVolume ? .69 : 1);
         double Y(decimal v) => r.Top + height * (span == 0 ? .5 : .94 - .88 * (double)((v - min) / span));
-        var bar = Math.Clamp(r.Width * TimeSpan.FromMinutes(p.Frame.Minutes).TotalSeconds / (p.End - p.Start).TotalSeconds * .7, 1, 13);
+        var bar = Math.Clamp(r.Width * TimeSpan.FromMinutes(p.DisplayMinutes).TotalSeconds / (p.End - p.Start).TotalSeconds * .7, 1, 13);
         var volume = Math.Max(1, data.Max(s => s.Candle?.Volume ?? 0L));
         if (!preview)
         {
@@ -169,7 +183,7 @@ public sealed class MonitoringChart : FrameworkElement
                 Label(dc, Value(v), r.Right + 5, Y(v)-7, 71);
             }
             if (series.Bars) dc.DrawLine(new Pen(Color("TextSecondary"), .8), new(r.Left, Y(0)), new(r.Right, Y(0)));
-            if (price && data.Any(s => s.Candle != null))
+            if (showVolume && data.Any(s => s.Candle != null))
                 Label(dc, $"{volume:N0}{(p.Future ? "계약" : "주")}", r.Right + 5, r.Bottom - 15, 72);
         }
         Point? prev = null, second = null;
@@ -178,7 +192,7 @@ public sealed class MonitoringChart : FrameworkElement
         {
             var x = X(p, r, s.At);
             var y = Y(s.Value);
-            if (s.At - last > TimeSpan.FromMinutes(p.Frame.Minutes * 2))
+            if (s.At - last > TimeSpan.FromMinutes(p.DisplayMinutes * 2))
                 prev = second = null;
             last = s.At;
             void Line(ref Point? old, double value, string brush)
@@ -195,15 +209,18 @@ public sealed class MonitoringChart : FrameworkElement
                 dc.DrawLine(pen, new(x, Y(c.High)), new(x, Y(c.Low)));
                 dc.DrawRectangle(c.Complete ? brush : null, pen,
                     new(x - bar/2, Math.Min(y, Y(c.Open)), bar, Math.Max(1, Math.Abs(y - Y(c.Open)))));
-                var vh = r.Height * .24 * c.Volume / volume;
-                dc.DrawRectangle(brush, null, new(x - bar/2, r.Bottom - vh, bar, vh));
+                if (showVolume)
+                {
+                    var vh = r.Height * .24 * c.Volume / volume;
+                    dc.DrawRectangle(brush, null, new(x - bar/2, r.Bottom - vh, bar, vh));
+                }
                 if (c.Vwap is { } v) Line(ref second, Y(v), "Perf.Gold");
                 else second = null;
             }
             else if (price)
                 dc.DrawEllipse(Color("Perf.Violet"), null, new(x, y), 3, 3);
             else if (series.Bars)
-                dc.DrawRectangle(Color(s.Value >= 0 ? "Up" : "Down"), null,
+                dc.DrawRectangle(Color(series.Name == "거래량" ? "Accent" : s.Value >= 0 ? "Up" : "Down"), null,
                     new(x - bar/2, Math.Min(y, Y(0)), bar, Math.Max(1, Math.Abs(y-Y(0)))));
             else
             {
@@ -289,7 +306,8 @@ public sealed class MonitoringChart : FrameworkElement
         if (hit.Pin != null) PinClicked?.Invoke(hit.Pin);
         else
         {
-            var selected = plot.Evidence.FirstOrDefault(row => row.Source.Panel == "ABC"[_lane].ToString() &&
+            var selected = plot.UsesStored && plot.Panels[_lane].Name == "가격 · VWAP" ? null :
+                plot.Evidence.FirstOrDefault(row => row.Source.Panel == "ABC"[_lane].ToString() &&
                 Matches(row.Source, plot.Panels[_lane].Name) && _observed.HasValue &&
                 row.Source.Observations.Any(o => (o.AsOfUtc ?? o.ReceivedAtUtc) == _observed));
             Inspected?.Invoke(selected, _inspection);

@@ -27,7 +27,12 @@ static async Task RunTestProgramAsync(string[] args)
         var mode = args[Array.IndexOf(args, "--model") + 1];
         var output = args[Array.IndexOf(args, "--output-last-message") + 1];
         var prompt = await Console.In.ReadToEndAsync();
-        if (mode == "timeout") await Task.Delay(TimeSpan.FromSeconds(30));
+        if (mode == "timeout")
+        {
+            using var writer = File.Open(output, FileMode.Create, FileAccess.Write, FileShare.None);
+            await Task.Delay(TimeSpan.FromSeconds(30));
+            return;
+        }
         if (mode == "auth")
         {
             Console.Error.WriteLine("401 auth rejected");
@@ -45,7 +50,12 @@ static async Task RunTestProgramAsync(string[] args)
     try
     {
         Directory.SetCurrentDirectory(root);
-        if (args is ["--chart-only"])
+        if (args is ["--codex-only"])
+        {
+            await VerifyCodexAsync(new StrategyCandidateRepository(root));
+            Console.WriteLine("Codex CLI and response file sharing checks passed.");
+        }
+        else if (args is ["--chart-only"])
         {
             VerifyChartEventHistory();
             VerifyChartRefreshPolicy();
@@ -397,20 +407,7 @@ static async Task RunAsync(string root)
     var missing = (await coordinator.RunAsync(instrument with { Symbol = "MISSING" }, 1, start))!;
     Check(missing.Status == CandidateStatus.Rejected && missing.FailureReason!.Contains("현재 0개"),
         "empty data cannot generate a futures preview");
-    var missingCli = new CodexStrategyGenerator(repository);
-    await ThrowsAsync<System.ComponentModel.Win32Exception>(() =>
-        missingCli.GenerateAsync(Guid.NewGuid(), "test", options, CancellationToken.None), "missing CLI");
-    var cliOptions = options with { CliPath = Path.Combine(AppContext.BaseDirectory, "StrategyEvolution.Tests.exe"),
-        Model = "ok", TimeoutSeconds = 10 };
-    var cliId = Guid.NewGuid();
-    var result = await missingCli.GenerateAsync(cliId, "test", cliOptions, CancellationToken.None);
-    Check(result.Code == "1" && repository.ReadArtifact(cliId, "codex-run.json").Contains("ExitCode"), "CLI contract and log");
-    await ThrowsAsync<InvalidOperationException>(() => missingCli.GenerateAsync(Guid.NewGuid(), "test",
-        cliOptions with { Model = "invalid" }, CancellationToken.None), "CLI invalid output");
-    await ThrowsAsync<InvalidOperationException>(() => missingCli.GenerateAsync(Guid.NewGuid(), "test",
-        cliOptions with { Model = "auth" }, CancellationToken.None), "CLI authentication failure");
-    await ThrowsAsync<TimeoutException>(() => missingCli.GenerateAsync(Guid.NewGuid(), "test",
-        cliOptions with { Model = "timeout", TimeoutSeconds = 2 }, CancellationToken.None), "CLI deadline");
+    await VerifyCodexAsync(repository);
 
     generator.Hold = new(TaskCreationOptions.RunContinuationsAsynchronously);
     using (var token = new CancellationTokenSource())
@@ -506,6 +503,76 @@ static async Task RunAsync(string root)
     var regular = new DateTime(2025, 4, 10, 3, 0, 0, DateTimeKind.Utc);
     Check(risk.FeedTimedOut(instrument, sessionOptions, regular, regular.AddMinutes(-2))
         && !risk.FeedTimedOut(instrument, sessionOptions, regular.AddHours(7), regular), "session-aware feed timeout");
+}
+
+static async Task VerifyCodexAsync(StrategyCandidateRepository repository)
+{
+    var cli = new CodexStrategyGenerator(repository);
+    var jobs = Path.Combine(repository.Root, "jobs");
+    string Response(Guid id) => Path.Combine(jobs, id.ToString("N"), "response.json");
+    var options = new StrategyEvolutionOptions
+    {
+        CliPath = Path.Combine(AppContext.BaseDirectory, "StrategyEvolution.Tests.exe"),
+        WorkRoot = jobs, Model = "ok", TimeoutSeconds = 10
+    };
+    await ThrowsAsync<System.ComponentModel.Win32Exception>(() => cli.GenerateAsync(Guid.NewGuid(), "test",
+        options with { CliPath = Path.Combine(repository.Root, "missing.exe") }, CancellationToken.None), "missing CLI");
+    var cliId = Guid.NewGuid();
+    var result = await cli.GenerateAsync(cliId, "test", options, CancellationToken.None);
+    Check(result.Code == "1" && repository.ReadArtifact(cliId, "codex-run.json").Contains("ExitCode"), "CLI contract and log");
+    Check(!File.Exists(Response(cliId)), "successful CLI response is removed");
+    var lockedPath = Response(cliId);
+    await File.WriteAllTextAsync(lockedPath, "test");
+    Task<string> retry;
+    using (File.Open(lockedPath, FileMode.Open, FileAccess.Write, FileShare.None))
+    {
+        using var stopRead = new CancellationTokenSource();
+        var cancelledRead = CodexStrategyGenerator.ReadResponseAsync(lockedPath, 4, stopRead.Token);
+        stopRead.Cancel();
+        await ThrowsAsync<OperationCanceledException>(() => cancelledRead, "cancel a locked response read");
+        retry = CodexStrategyGenerator.ReadResponseAsync(lockedPath, 4, CancellationToken.None);
+        Check(!retry.IsCompleted, "reading waits for the file lock");
+    }
+    Check(await retry == "test", "temporary sharing violation is retried");
+    await ThrowsAsync<InvalidOperationException>(() => CodexStrategyGenerator.ReadResponseAsync(lockedPath, 3,
+        CancellationToken.None), "response size limit still applies");
+    await ThrowsAsync<InvalidOperationException>(() => cli.GenerateAsync(Guid.NewGuid(), "test",
+        options with { Model = "invalid" }, CancellationToken.None), "CLI invalid output");
+    await ThrowsAsync<InvalidOperationException>(() => cli.GenerateAsync(Guid.NewGuid(), "test",
+        options with { Model = "auth" }, CancellationToken.None), "CLI authentication failure");
+
+    var timeoutId = Guid.NewGuid();
+    await ThrowsAsync<TimeoutException>(() => cli.GenerateAsync(timeoutId, "test",
+        options with { Model = "timeout", TimeoutSeconds = 2 }, CancellationToken.None), "CLI deadline");
+    Check(!File.Exists(Response(timeoutId)), "timeout releases and removes the open response");
+    using var cancel = new CancellationTokenSource();
+    var cancelId = Guid.NewGuid();
+    var pending = cli.GenerateAsync(cancelId, "test", options with { Model = "timeout" }, cancel.Token);
+    while (!pending.IsCompleted && !File.Exists(Response(cancelId))) await Task.Delay(10);
+    cancel.Cancel();
+    await ThrowsAsync<OperationCanceledException>(() => pending, "CLI cancelled while writing");
+    Check(!File.Exists(Response(cancelId)), "cancellation releases and removes the open response");
+
+    foreach (var model in new[] { "ok", "invalid" })
+    {
+        var id = Guid.NewGuid();
+        FileStream? reader = null;
+        try
+        {
+            // Hold the file across cleanup, permitting reads but denying deletion.
+            var response = await cli.ExecuteAsync<GeneratedStrategy>(id, "test", options with { Model = model },
+                null, "{}", 65536, _ => true, CancellationToken.None,
+                responseObserved: _ => reader = File.Open(Response(id), FileMode.Open, FileAccess.Read, FileShare.Read));
+            Check(model == "ok" && response.Code == "1", "locked response preserves the CLI result");
+        }
+        catch (InvalidOperationException ex) when (model == "invalid" && ex.Message.Contains("JSON")) { }
+        finally { reader?.Dispose(); }
+        Check(reader != null, "response was locked before cleanup");
+        using var log = JsonDocument.Parse(repository.ReadArtifact(id, "codex-run.json"));
+        Check(log.RootElement.GetProperty("ResponseCleanupError").ValueKind == JsonValueKind.Number &&
+            log.RootElement.GetProperty("Outcome").GetString() == (model == "ok" ? "성공" : "잘못된 JSON 응답"),
+            "the cleanup error is recorded separately from the original outcome");
+    }
 }
 
 static async Task VerifyFuturePreviewAsync(string root)

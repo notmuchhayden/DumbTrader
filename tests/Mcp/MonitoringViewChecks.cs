@@ -37,14 +37,18 @@ internal static class MonitoringViewChecks
 
     private static void Run(string folder)
     {
-        var app = new DumbTrader.App();
-        app.InitializeComponent();
+        // Load just the UI resources. Pumping the dispatcher must never start brokerage services.
+        var app = new Application
+        {
+            Resources = new ResourceDictionary { Source = new Uri("/DumbTrader;component/Views/MainTheme.xaml", UriKind.Relative) }
+        };
         var theme = new ApplicationTheme(app, Path.Combine(folder, "theme"));
         theme.Select(Appearance.Light);
         var clock = new Clock();
         var store = new SupervisorStore(Path.Combine(folder, "monitoring-view.db"));
         var catalog = new SupervisorCatalog(Path.Combine(AppContext.BaseDirectory, "strategy", "supervisor"));
-        using var supervisor = new MarketSupervisor(null!, null!, store, catalog, clock, new LoggingService());
+        var logs = new SupervisorReasoningLogBuffer(Path.Combine(folder, "reasoning"));
+        using var supervisor = new MarketSupervisor(null!, null!, store, catalog, clock, new LoggingService(), reasoningLogs: logs);
         using var provider = new ServiceCollection().AddSingleton(supervisor).AddSingleton(store)
             .AddSingleton<TimeProvider>(clock).AddSingleton<MonitoringTape>().AddSingleton<MonitoringData>()
             .AddSingleton<AiMonitoringViewModel>().BuildServiceProvider();
@@ -56,6 +60,23 @@ internal static class MonitoringViewChecks
         model.ActivateAsync().GetAwaiter().GetResult();
         Require(model.IsOverview && model.Stock.Summary == "아직 발표된 판단 없음", "direct empty state");
         Render(view, "empty");
+        Require(view.MarketTab.IsSelected && view.MonitoringTabs.Items.Cast<TabItem>().Select(t => t.Header?.ToString())
+            .SequenceEqual(["시장별 판단", "운용 현황", "시장 조사", "모의 비교", "AI 추론 로그", "전략 카탈로그"]),
+            "monitoring owns the operational results and analysis tabs");
+        view.StatusTab.IsSelected = true;
+        Render(view, "status");
+        Require(view.PipelineSummaryText.Text.Contains("AI 선정") && view.Status.Text == supervisor.Message &&
+            ((DockPanel)view.StatusTab.Content).Children.OfType<SupervisorStatusPanel>().Single().AllInstruments,
+            "pipeline, supervisor messages and all instruments");
+        view.ResearchTab.IsSelected = true;
+        Require(view.ResearchResult.Text.Contains("조사 결과 대기"), "research loads on selection");
+        view.ShadowTab.IsSelected = true;
+        Require(view.ShadowResult.Text.Contains("서버 봉 대조"), "shadow comparison loads on selection");
+        view.CatalogTab.IsSelected = true;
+        Render(view, "catalog");
+        Require(view.CatalogGrid.Items.Count > 0 && view.CatalogGrid.SelectedIndex == 0 &&
+            view.CatalogEntryRuleText.Text == model.Strategies[0].EntryRule, "read-only strategy details");
+        view.MarketTab.IsSelected = true;
         var cutoff = clock.Now.AddSeconds(-8);
         var stock = new SupervisorInstrument("Stock/KOSPI/123456", "Stock", "123456", "가상전자", "KOSPI", null);
         var future = new SupervisorInstrument("OFuture/CME/TESTH27@2027-03", "OFuture", "TESTH27", "모의 선물", "CME", "2027-03")
@@ -89,6 +110,8 @@ internal static class MonitoringViewChecks
         Require(model.Notice.Length == 0 && model.Stock.Direction == "관망" && model.Future.Direction == "숏 진입 검토" &&
             model.Events.Length == 3, "independent publication");
         Require(model.Future.PriceTitle == "판단 자료 가격", "saved price distinguished from a live price");
+        Require(model.Stock.Plot is { Price.Length: 32, Frame.Tape.Candles.Length: 0, Notice: "발표 당시 시세" },
+            "published candles visible before the first tick and separate from the live tape");
         var tape = provider.GetRequiredService<MonitoringTape>();
         var start = clock.Now;
         for (var i = 0; i <= 6; i++)
@@ -129,6 +152,28 @@ internal static class MonitoringViewChecks
             "as-of replay and evidence");
         Require(view.Chart.ActualHeight >= 150 && ReferenceEquals(view.Chart.Plot, replay.Plot), "chart visible at reduced workspace size");
         foreach (var name in replay.LowerOptions) { replay.Lower = name; Render(view, ""); }
+        var sessionId = Guid.Parse(pinned.AnalysisSessionId);
+        logs.BeginSession(new(sessionId, "OFuture", "계좌 AAA", null, null, cutoff, null, "진행 중", 2, [], [], null));
+        logs.AppendStep(sessionId, new(1, cutoff, "시세 조회", "가격 확인", "해외선물 분석 상세", 70));
+        logs.BeginSession(new(Guid.NewGuid(), "Stock", "계좌 BBB", null, null, clock.Now, null, "진행 중", 1, [], [], null));
+        view.ReasoningLogTab.IsSelected = true;
+        view.ReasoningMarketFilter.SelectedIndex = 1;
+        Require(view.ReasoningSessionGrid.Items.Count == 1, "stock session filter");
+        view.MarketTab.IsSelected = true;
+        view.OpenLogButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Render(view, "reasoning");
+        Require(main.CurrentView == view && view.ReasoningLogTab.IsSelected && view.ReasoningAutoSelectCheck.IsChecked == false &&
+            view.ReasoningSessionGrid.SelectedIndex == 1 && view.ReasoningStepsGrid.Items.Count == 1 &&
+            view.ReasoningDetailText.Text == "해외선물 분석 상세", "open the pinned session in place despite previous stock filter");
+        view.ShowReasoningLog(Guid.NewGuid().ToString("N"));
+        Require(view.ReasoningSessionGrid.SelectedItem == null && view.ReasoningWarningsText.Text.Contains("해당 발표") &&
+            view.ReasoningDetailText.Text == "", "a missing reasoning log must not reference another decision");
+        view.ReasoningAutoSelectCheck.IsChecked = true;
+        Require(view.ReasoningSessionGrid.SelectedIndex == 0, "return to latest reasoning session");
+        view.MarketTab.IsSelected = true;
+        Render(view, "");
+        Require(model.IsReplay && model.Detail == replay && ReferenceEquals(view.Chart.Plot, replay.Plot),
+            "switching monitoring tabs preserves the announcement");
         model.ReturnLive.Execute(null);
         Require(!model.IsReplay && model.Detail == model.Future && model.Detail.Interval == "5분" &&
             model.Detail.Lower == "가격대별 거래량" && model.Detail.Decision!.AccountKey == "BBB", "live preferences");
@@ -136,27 +181,96 @@ internal static class MonitoringViewChecks
         model.Freeze(model.Stock.Decision!);
         // Detached off-screen visuals do not receive Window theme invalidations.
         Render(new AiMonitoringView { DataContext = model }, "stock");
+        model.Show("Stock");
+        ChartHistory(model.Stock, new AiMonitoringView { DataContext = model }, snapshot.Tape.Book!,
+            supervisor.Monitoring, provider.GetRequiredService<MonitoringData>());
         model.Deactivate();
         Require(tape.Read(stock).Status == "미구독" && tape.Read(future).Status == "미구독", "monitor subscriptions released");
         model.ActivateAsync().GetAwaiter().GetResult();
         model.Deactivate();
         Require(tape.Read(stock).Status == "미구독" && tape.Read(future).Status == "미구독", "repeated subscribe/unsubscribe");
+        store.SaveCodexSettings(SupervisorCodexSettings.FromInput("test-model", null));
         nav.SelectedIndex = 7;
         var operation = (MarketSupervisorView)main.CurrentView!;
-        operation.ShowReasoningLog(pinned.AnalysisSessionId);
-        Require(operation.ReasoningSessionGrid.SelectedItem == null && operation.ReasoningWarningsText.Text.Contains("해당 발표"),
-            "a missing reasoning log must not reference another decision");
-        Require(((TabControl)operation.ReasoningLogTab.Parent).Items.Cast<TabItem>().Select(t => t.Header?.ToString())
-            .SequenceEqual(["운용 현황", "시장 조사", "모의 비교", "전략 카탈로그", "설정", "AI 추론 로그"]), "unchanged operation tabs");
+        Render(operation, "settings");
+        Require(operation.StockAccount != null && operation.FutureAccount != null && operation.CodexModel.Text == "test-model" &&
+            operation.MaxConcurrentInput.Text.Length > 0 && operation.Analysis != null && !operation.Auto.IsEnabled,
+            "accounts, model, risk settings and operating controls");
+        Require(new[] { "PipelineSummaryText", "Status", "ResearchResult", "ShadowResult", "ReasoningLogTab", "CatalogGrid" }
+            .All(name => operation.FindName(name) == null), "operation settings exclude monitoring outputs");
         nav.SelectedIndex = 8;
         Require(main.CurrentView is AiMonitoringView && !supervisor.Automatic && !supervisor.AnalysisEnabled,
             "read-only navigation");
         Console.WriteLine("Monitoring: independent WPF navigation, two themes, replay and live return passed.");
     }
 
+    private static void ChartHistory(MonitoringMarket stock, AiMonitoringView view, MonitoringDepth book,
+        MonitoringDecisionJournal journal, MonitoringData dataSource)
+    {
+        stock.Main = "시장 지수";
+        stock.Lower = "순체결 비율";
+        stock.Aux = "프로그램";
+        var friday = new DateTimeOffset(2026, 12, 11, 6, 30, 0, TimeSpan.Zero);
+        var saturday = friday.AddDays(1).AddHours(-3);
+        var pin = stock.Decision! with { PublishedAtUtc = saturday };
+        var times = Enumerable.Range(0, 32).Select(i => friday.AddMinutes(i - 31)).ToArray();
+        var data = new MonitoringResearchSnapshot(pin.InstrumentId, 1)
+        {
+            ReceivedAtUtc = friday,
+            Index = times.Select((at, i) => new MonitoringPoint(at, 1000 + i % 8 + i, friday)).ToArray(),
+            TradeFlow = times.Select((at, i) => new MonitoringPoint(at, (i % 7 - 3) * 8, friday)).ToArray(),
+            Program = times.Select((at, i) => new MonitoringPoint(at, i % 3 * 3 - i, friday)).ToArray(),
+            Bars = times.Select((at, i) => new MonitoringBar(at, 100, 140, 90, 100 + i, 10 + i)).ToArray(),
+            Sources = [new("t8412", pin.InstrumentId, "ok", friday, false)]
+        };
+        var update = new MonitoringResearchSnapshot(pin.InstrumentId, 1)
+            { Status = "보충 조회 한도 도달", ReceivedAtUtc = friday.AddMinutes(5) };
+        var kept = MonitoringData.PreserveSeries(update, data);
+        Require(kept.Status.Contains("이전 조회") && kept.Sources.Single().ReceivedAtUtc == friday &&
+            MonitoringData.PreserveSeries(update with { IntervalMinutes = 5 }, data).Index.Length == 0 &&
+            MonitoringData.PreserveSeries(update with { ReceivedAtUtc = saturday }, data).Bars.Length == 0,
+            "partial refresh retains original timestamps and respects interval and day boundaries");
+        var frame = new MonitoringFrame(1, new() { Books = [book with { ReceivedAtUtc = saturday }] }, kept);
+        var chart = MonitoringPlot.Create(stock, frame, [pin], null);
+        Require(chart.End < saturday && chart.Panels.All(s => s.Points.Length == 32 &&
+            s.Points.All(p => p.At >= chart.Start && p.At <= chart.End)) &&
+            chart.Panels[1].Name == "순체결 비율 · 조회" && chart.Price[^1].Received == friday,
+            "weekend announcement and book do not push Friday data off the chart");
+        Render(view, "");
+        view.Chart.Plot = chart;
+        Render(view, "weekend");
+        var daily = new StoredChart(1440, data.Bars.Select((b, i) => b with
+            { AtUtc = friday.AddDays(i - 31), Close = 100 + i + i % 3 * 3 }).ToArray());
+        var empty = new MonitoringFrame(1, new(), update);
+        var quote = new MonitoringObservation("", "t1463", "", "price", "원", 100, null, saturday);
+        var single = pin with { DecisionId = Guid.NewGuid().ToString("N"),
+            Evidence = [pin.Evidence[0] with { Observations = [quote] }] };
+        var target = new MonitoringMarket("Stock", journal, dataSource, () => { });
+        target.Load([single], []);
+        target.Main = stock.Main;
+        var saved = MonitoringPlot.Create(target, empty, [single], null, daily);
+        Require(saved is { UsesStored: true, DisplayMinutes: 1440 } && saved.Notice.Contains("저장 일봉") &&
+            saved.Panels.Select(s => s.Name).SequenceEqual(["가격 · VWAP", "거래량", "전봉 대비 등락률"]) &&
+            saved.Panels.All(s => s.FallbackFor != null && s.Points.Length >= 31) &&
+            saved.Panels[1].Points[0].Value == 10 && saved.Panels[2].Points[0].Value == 4 &&
+            saved.Frame == empty && saved.Price[0].Received == null &&
+            !MonitoringPlot.Create(stock, frame, [pin], null, daily).UsesStored,
+            "explicit daily fallback only while intraday history is unavailable");
+        var replay = new MonitoringMarket("Stock", journal, dataSource, () => { });
+        replay.Freeze(single, empty, target);
+        Require(MonitoringPlot.Create(replay, empty, [single], null, daily) is
+            { UsesStored: false, Price: [{ Value: 100, Candle: null }] }, "no local bars mixed into as-of replay");
+        view.Chart.Plot = saved;
+        Render(view, "stored");
+    }
+
     private static void Render(UserControl view, string name)
     {
         var size = new Size(885, 494);
+        view.Measure(size);
+        view.Arrange(new Rect(size));
+        // Let WPF finish deferred DataGrid column sizing before capturing the detached visual.
+        view.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
         view.Measure(size);
         view.Arrange(new Rect(size));
         view.UpdateLayout();

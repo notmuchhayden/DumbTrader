@@ -47,6 +47,7 @@ internal sealed class MonitoringMarket : ViewModelBase
     private string _auction = "";
     private CancellationTokenSource? _auctionRequest;
     private MonitoringFrame? _publishedFrame;
+    private StoredChart? _stored;
     private bool _evaluating;
 
     internal MonitoringMarket(string market, MonitoringDecisionJournal journal, MonitoringData data, Action refresh)
@@ -129,6 +130,7 @@ internal sealed class MonitoringMarket : ViewModelBase
             if (!Frozen && Intervals.Contains(value) && SetProperty(ref _interval, value))
             {
                 Stop();
+                _stored = null;
                 PanelChanged();
             }
         }
@@ -225,23 +227,25 @@ internal sealed class MonitoringMarket : ViewModelBase
     public string TapeStatus => string.Join("  ·  ", new[] { _frame.Tape.Session, _frame.Tape.Status, _frame.Tape.BookStatus }
         .Where(s => !string.IsNullOrEmpty(s)));
     public string TradingStatus => IsStock ? _frame.Research?.TradingStatus ?? "거래 상태 미확인" : "";
-    public string ReadStatus => string.Join("  ·  ", new[] { _queryStatus, _frame.Research?.Status }.Where(s => !string.IsNullOrEmpty(s)));
+    public string ReadStatus => string.Join("  ·  ", new[] { Plot?.Notice, _queryStatus, _frame.Research?.Status }.Where(s => !string.IsNullOrEmpty(s)));
     public string MarketSummary => _frame.Research?.MarketSummary ?? (IsFuture ? "계약 정보 대기" : "KRX 지수·업종 조회 대기");
     public string Details => string.Join("\n", new[] { _frame.Research?.InstrumentSummary, _frame.Research?.Details,
         _frame.Research is { } r ? string.Join("\n", r.Sources.Select(s =>
             $"{s.TrCode}  {s.Scope}  {s.Quality} {(s.Partial ? "부분집계" : "")}  {Time(s.ReceivedAtUtc)}  {s.Reason}")) : null }
         .Where(x => !string.IsNullOrEmpty(x)));
     private MonitoringCandle? PublishedTrade => _publishedFrame?.Tape.Latest;
+    private MonitoringBar? PublishedBar => _publishedFrame?.Research?.Bars.LastOrDefault();
     private MonitoringObservation? PublishedPrice => Decision?.Evidence
         .Where(e => e.InstrumentId == Decision.InstrumentId).SelectMany(e => e.Observations)
         .Where(o => o.Field is "price" or "close").MaxBy(o => o.AsOfUtc ?? o.ReceivedAtUtc);
-    public string PriceTitle => _frame.Tape.Latest != null ? "최근 체결" :
+    private MonitoringSample? StoredPrice => Plot is { UsesStored: true } ? Plot.Price.LastOrDefault() : null;
+    public string PriceTitle => StoredPrice?.Source ?? (_frame.Tape.Latest != null ? "최근 체결" :
         _frame.Research?.Bars.Length > 0 ? "조회 종가" :
-        PublishedTrade != null || PublishedPrice != null ? "판단 자료 가격" : "최근 가격";
-    public string Price => Value(_frame.Tape.Latest?.Close ?? _frame.Research?.Bars.LastOrDefault()?.Close ??
-        PublishedTrade?.Close ?? PublishedPrice?.Value);
-    public string PriceTime => Time(_frame.Tape.Latest?.AtUtc ?? _frame.Research?.Bars.LastOrDefault()?.AtUtc ??
-        PublishedTrade?.AtUtc ?? PublishedPrice?.AsOfUtc ?? PublishedPrice?.ReceivedAtUtc);
+        PublishedTrade != null || PublishedBar != null || PublishedPrice != null ? "판단 자료 가격" : "최근 가격");
+    public string Price => Value(StoredPrice?.Value ?? _frame.Tape.Latest?.Close ?? _frame.Research?.Bars.LastOrDefault()?.Close ??
+        PublishedTrade?.Close ?? PublishedBar?.Close ?? PublishedPrice?.Value);
+    public string PriceTime => Time(StoredPrice?.At ?? _frame.Tape.Latest?.AtUtc ?? _frame.Research?.Bars.LastOrDefault()?.AtUtc ??
+        PublishedTrade?.AtUtc ?? PublishedBar?.AtUtc ?? PublishedPrice?.AsOfUtc ?? PublishedPrice?.ReceivedAtUtc);
     public string MetricTitle => IsFuture ? "CVD · 계약" : "시장 / 업종 상승 비율";
     public string Metric => IsFuture ? Value(_frame.Tape.Latest?.Cvd)
         : $"{Value(_frame.Research?.MarketBreadthPercent, "%")} / {Value(_frame.Research?.SectorBreadthPercent, "%")}";
@@ -299,6 +303,7 @@ internal sealed class MonitoringMarket : ViewModelBase
         if (changed)
         {
             Stop();
+            _stored = null;
             _sector = null;
             Sectors = [];
         }
@@ -394,6 +399,19 @@ internal sealed class MonitoringMarket : ViewModelBase
         _queryPeer = null;
     }
 
+    private async Task LoadStoredAsync(SupervisorInstrument item, int minutes, DateTimeOffset now, CancellationToken token)
+    {
+        try
+        {
+            var history = await Task.Run(() => _data.StoredChartAsync(item, minutes, now, token), token);
+            if (token.IsCancellationRequested || Item?.Id != item.Id || Minutes != minutes) return;
+            _stored = history;
+            _dirty = true;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("Monitoring history: {0}", ex.GetType().Name); }
+    }
+
     private async Task QueryAsync(SupervisorInstrument item, int minutes, CancellationToken token)
     {
         _queryStatus = "조회 중";
@@ -433,6 +451,7 @@ internal sealed class MonitoringMarket : ViewModelBase
             Stop();
             _query = CancellationTokenSource.CreateLinkedTokenSource(token);
             _nextQuery = now.AddMinutes(5);
+            _ = LoadStoredAsync(Item, Minutes, now, _query.Token);
             _ = QueryAsync(Item, Minutes, _query.Token);
         }
         var next = Item == null ? new MonitoringFrame(Minutes, new(), null) : _data.Read(Item, Minutes);
@@ -484,7 +503,7 @@ internal sealed class MonitoringMarket : ViewModelBase
     private void Draw(SupervisorInstrument? peer = null)
     {
         var pins = _history.Where(x => x.InstrumentId == Item?.Id && x.AccountKey == Account?.Key).ToArray();
-        Plot = MonitoringPlot.Create(this, _frame, pins, peer == null ? null : _data.Tape.Read(peer, Minutes));
+        Plot = MonitoringPlot.Create(this, _frame, pins, peer == null ? null : _data.Tape.Read(peer, Minutes), _stored, _publishedFrame);
         _dirty = false;
         foreach (var name in new[] { nameof(Price), nameof(PriceTitle), nameof(PriceTime), nameof(Metric), nameof(TapeStatus), nameof(ReadStatus), nameof(TradingStatus),
             nameof(MarketSummary), nameof(Details), nameof(After), nameof(Invalidation) }) OnPropertyChanged(name);

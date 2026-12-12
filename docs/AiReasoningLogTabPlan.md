@@ -1,23 +1,24 @@
-# AI 운용 `AI 추론 로그` 탭 추가 설계
+# AI 운용 모니터링의 `AI 추론 로그` 탭 설계
 
 ## 1. 배경 및 문제 정의
 
-현재 `AI 운용` 화면([MarketSupervisorView.xaml](file:///D:/Works/CSharp/DumbTrader/Views/MarketSupervisorView.xaml))에는 `운용 현황`, `전략 카탈로그`, `설정` 3개의 탭만 존재합니다.  
-반면 [CodexSupervisorAnalyst.cs](file:///D:/Works/CSharp/DumbTrader/Services/MarketSupervisor/CodexSupervisorAnalyst.cs) 내부에서는 매 분석 사이클(`PlanAsync`)마다 최대 8라운드(`round = 0..7`) 동안 `codex-cli`를 호출하며 다음과 같은 단계적 추론·도구 사용이 일어납니다.
+현재 로그는 **AI 운용 모니터링 → AI 추론 로그**에서 확인합니다. 시장별 판단의 발표 상세에서도 해당 분석의 로그를 바로 열 수 있습니다.
+
+[CodexSupervisorAnalyst.cs](../Services/MarketSupervisor/CodexSupervisorAnalyst.cs) 내부에서는 매 분석 사이클(`PlanAsync`)마다 최대 8라운드(`round = 0..7`) 동안 `codex-cli`를 호출하며 다음과 같은 단계적 추론·도구 사용이 일어납니다.
 
 - 초기 후보 추출(`movers`, `OpenDART`, `GDELT`, `MarketRegimeAnalyzer`)
 - 라운드별 `codex-cli` 호출 결과 (`Action`: `search_news`, `open_source`, `search_tr`, `describe_tr`, `run_tr`, `finish`)
 - 중간 경고(`OpenDART 키 미설정`, 조회 실패, 타임아웃 등)
 - 최종 `Selections`(종목별 `Direction`, `StrategyId`, `Reason`, `EvidenceIds`)
 
-현재는 이 과정이 화면에 남지 않아, 사용자는 **"AI가 이번 사이클에서 왜 이 종목을 골랐는지 / 어떤 TR이나 뉴스를 조회했는지 / 왜 중간에 실패했는지"**를 실시간으로 추적하기 어렵습니다.
+로그를 도입하기 전에는 어떤 TR이나 뉴스를 조회했는지, 왜 종목을 선택했는지, 어느 단계에서 실패했는지 화면에서 추적하기 어려웠습니다.
 
 ---
 
 ## 2. 설계 목표
 
 1. **AI 추론 과정의 실시간 가시화**
-   - `AI 운용` 화면에 **`AI 추론 로그`** 탭을 추가해, 매 분석 사이클(국내주식 / 해외선물)의 시작·라운드 진행·도구 호출·경고·최종 결론을 시간순으로 확인할 수 있게 합니다.
+   - `AI 운용 모니터링`의 **AI 추론 로그** 탭에서 매 분석 사이클(국내주식 / 해외선물)의 시작·라운드 진행·도구 호출·경고·최종 결론을 시간순으로 확인할 수 있게 합니다.
 2. **구조화된 로그 기록 (Codex CLI 스키마 기반)**
    - `CodexStrategyGenerator.ExecuteAsync`는 `--output-schema`로 구조화된 JSON(`ToolStep`)을 반환하므로, LLM 비공개 사고 원문 대신 **매 라운드의 에이전트 의사결정 스텝, 조회 파라미터, 반환 요약, 소요 시간, 최종 판단 사유**를 읽기 쉽게 구조화해 기록합니다.
 3. **메모리·성능 안정성**
@@ -87,11 +88,11 @@ internal sealed record AiReasoningSessionLog(
 
 ---
 
-## 5. UI 설계 (`MarketSupervisorView`)
+## 5. UI 설계
 
-### 5.1 탭 추가 (`Views/MarketSupervisorView.xaml`)
+### 5.1 탭 배치
 
-기존 `<TabControl>`에 4번째 탭으로 `<TabItem Header="AI 추론 로그">`를 추가합니다.
+[AI 운용 모니터링](../Views/AiMonitoringView.xaml)의 `모의 비교`와 `전략 카탈로그` 사이에 `AI 추론 로그` 탭을 배치합니다.
 
 - **상단 툴바**:
   - 계좌/시장 필터 (`전체`, `국내주식`, `해외선물`)
@@ -104,10 +105,10 @@ internal sealed record AiReasoningSessionLog(
   - 라운드별 스텝 목록 (`Round`, `Action`, `소요(ms)`, `요약`, `상세 내역`)
   - `finish` 라운드 선택 또는 하단 영역에서 **종목별 최종 판단 (`종목명 · 방향 · 전략 · 판단 사유 · 인용 근거 ID`)**을 깔끔한 읽기 전용 텍스트/리스트로 표시
 
-### 5.2 갱신 방식 (`Views/MarketSupervisorView.xaml.cs`)
+### 5.2 갱신 방식
 
-- 기존 2초 주기 `DispatcherTimer`의 `Refresh()`에서 `AI 추론 로그` 탭이 활성 상태이거나 로그 버전(시퀀스 번호)이 바뀐 경우에만 목록을 갱신해 불필요한 UI 리렌더링을 방지합니다.
-- 사용자가 특정 과거 세션을 클릭해 보고 있을 때는 `SelectedSessionId`를 유지해 자동 갱신으로 선택이 풀리지 않게 합니다.
+- [모니터링 화면](../Views/AiMonitoringView.xaml.cs)은 로그 탭을 열 때 목록을 확인합니다. 탭을 보는 동안에는 2초마다 로그 버전을 확인하고 변경된 경우에만 목록을 갱신합니다.
+- 발표 상세에서 로그를 열면 시장 필터를 전체로 바꾸고 최신 세션 자동 선택을 해제합니다. 연결된 세션이 남아 있지 않으면 선택을 비우고 안내를 표시합니다.
 
 ---
 
@@ -117,4 +118,4 @@ internal sealed record AiReasoningSessionLog(
 2. **검증 항목**:
    - `MarketRead.Tests.exe`에 `CodexSupervisorAnalyst` 모의 라운드(`search_tr` → `run_tr` → `finish`) 실행 시 `AiReasoningSessionLog`에 라운드별 스텝과 최종 사유가 누락 없이 기록되는지 단위 검증 추가
    - `MarketRead.Tests.exe` 및 `MarketRead.Tests.exe --xing-queries` 전체 통과 확인
-   - 실제 앱 실행 후 `AI 운용` → `AI 추론 로그` 탭에서 진행 중/완료 세션 및 라운드 상세가 정상 표시되는지 확인
+   - 실제 앱 실행 후 `AI 운용 모니터링` → `AI 추론 로그` 탭에서 진행 중/완료 세션 및 라운드 상세가 정상 표시되는지 확인

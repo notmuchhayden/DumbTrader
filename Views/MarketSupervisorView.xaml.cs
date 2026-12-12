@@ -15,17 +15,7 @@ public partial class MarketSupervisorView : UserControl
     private readonly AccountService? _accountService;
     private readonly IReadOnlyDictionary<string, string[]> _codexModels;
     private readonly DispatcherTimer _timer;
-    private string? _error;
-    private long _lastReasoningVersion = -1;
-    private Guid? _selectedReasoningSessionId;
     private sealed record EffortChoice(string Label, string Value);
-    private sealed record CatalogRow(string Id, string Label, string Regime, int IntervalMinutes, string File,
-        string Markets, string Directions, string EntryRule, string ExitRule, string BestFor, string AvoidWhen);
-    private sealed record ReasoningSessionRow(Guid SessionId, string StartedText, string AccountText,
-        string ModelText, string Status, int CandidateCount, string DurationText, string SummaryText,
-        AiReasoningSessionLog Raw);
-    private sealed record ReasoningStepRow(string RoundText, string TimeText, string Action, long ElapsedMs,
-        string Summary, string? Detail);
 
     internal MarketSupervisorView(IServiceProvider provider)
     {
@@ -52,41 +42,11 @@ public partial class MarketSupervisorView : UserControl
 
         CodexModel.AddHandler(TextBoxBase.TextChangedEvent, new TextChangedEventHandler((_, _) =>
             Dispatcher.InvokeAsync(() => SetEfforts(CodexEffort.SelectedValue as string))), handledEventsToo: true);
-        CatalogGrid.ItemsSource = _supervisor.Strategies.Select(row => new CatalogRow(
-            row.Id,
-            row.Label,
-            row.Regime,
-            row.IntervalMinutes,
-            row.File,
-            string.Join(", ", row.Markets.Select(market => market == "Stock" ? "국내주식" : "해외선물")),
-            string.Join(", ", row.Directions),
-            row.EntryRule ?? "—",
-            row.ExitRule ?? "—",
-            row.BestFor ?? "—",
-            row.AvoidWhen ?? "—"
-        )).ToArray();
-        if (CatalogGrid.Items.Count > 0) CatalogGrid.SelectedIndex = 0;
+        RefreshControls();
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        _timer.Tick += (_, _) => Refresh();
+        _timer.Tick += (_, _) => RefreshControls();
         Loaded += async (_, _) => { _timer.Start(); await ReadAccountsAsync(); };
         Unloaded += (_, _) => _timer.Stop();
-    }
-
-    private void CatalogGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (CatalogGrid.SelectedItem is not CatalogRow selected)
-        {
-            CatalogEntryRuleText.Text = "전략을 선택하면 상세 규칙을 확인할 수 있습니다.";
-            CatalogExitRuleText.Text = string.Empty;
-            CatalogBestForText.Text = string.Empty;
-            CatalogAvoidWhenText.Text = string.Empty;
-            return;
-        }
-
-        CatalogEntryRuleText.Text = selected.EntryRule;
-        CatalogExitRuleText.Text = selected.ExitRule;
-        CatalogBestForText.Text = selected.BestFor;
-        CatalogAvoidWhenText.Text = selected.AvoidWhen;
     }
 
     private void LoadRiskInputs(SupervisorRiskSettings risk)
@@ -154,7 +114,7 @@ public partial class MarketSupervisorView : UserControl
             _supervisor.UpdateRiskSettings(updated);
             LoadRiskInputs(_supervisor.RiskSettings);
             RiskSettingsStatus.Text = "리스크 및 포지션 사이징 설정을 저장했습니다. 즉시 반영됩니다.";
-            Refresh();
+            RefreshControls();
         }
         catch (Exception ex)
         {
@@ -170,10 +130,10 @@ public partial class MarketSupervisorView : UserControl
             var saved = _store.LoadSelectedAccounts();
             SetAccounts(StockAccount, choices, "Stock", saved);
             SetAccounts(FutureAccount, choices, "OFuture", saved);
-            _error = null;
+            SettingsFeedback.Text = string.Empty;
         }
-        catch (Exception ex) { _error = $"계좌 목록 · {ex.Message}"; }
-        Refresh();
+        catch (Exception ex) { SettingsFeedback.Text = $"계좌 목록 · {ex.Message}"; }
+        RefreshControls();
     }
 
     private void SetAccounts(ComboBox combo, SupervisorAccount[] choices, string market, SupervisorSavedAccountSelection[] saved)
@@ -216,13 +176,15 @@ public partial class MarketSupervisorView : UserControl
     private void Reanalyze_Click(object sender, RoutedEventArgs e)
     {
         _supervisor.TriggerImmediateAnalysis();
-        Refresh();
+        SettingsFeedback.Text = "재분석을 요청했습니다.";
+        RefreshControls();
     }
 
     private void ResetKillSwitch_Click(object sender, RoutedEventArgs e)
     {
         _supervisor.ResetKillSwitch();
-        Refresh();
+        SettingsFeedback.Text = string.Empty;
+        RefreshControls();
     }
 
     private void Analysis_Click(object sender, RoutedEventArgs e)
@@ -230,15 +192,15 @@ public partial class MarketSupervisorView : UserControl
         if (_supervisor.AnalysisEnabled)
         {
             _supervisor.StopAnalysis();
-            _error = null;
-            Refresh();
+            SettingsFeedback.Text = string.Empty;
+            RefreshControls();
             return;
         }
         var selected = Selected();
         if (selected.Length == 0)
         {
-            _error = "AI 운용에 사용할 계좌를 선택하세요.";
-            Refresh();
+            SettingsFeedback.Text = "AI 운용에 사용할 계좌를 선택하세요.";
+            RefreshControls();
             return;
         }
         Apply(selected, auto: false, analyze: true);
@@ -281,181 +243,20 @@ public partial class MarketSupervisorView : UserControl
         try
         {
             _supervisor.Configure(accounts, auto, analyze);
-            _error = null;
+            SettingsFeedback.Text = analyze ? string.Empty : "계좌 설정을 적용했습니다.";
         }
-        catch (InvalidOperationException ex) { _error = ex.Message; }
-        Refresh();
+        catch (InvalidOperationException ex) { SettingsFeedback.Text = ex.Message; }
+        RefreshControls();
     }
 
-    private void Refresh()
+    private void RefreshControls()
     {
         var running = _supervisor.AnalysisEnabled;
-        var auto = _supervisor.Automatic;
-        var summary = _supervisor.GetPipelineSummary();
-
         Analysis.Tag = running ? "Running" : null;
-        AnalysisState.Text = running
-            ? (auto ? "● AI 운용 중 · 자동 매매 활성" : "● AI 운용 중 · 분석 전용 (수동 확인 대기)")
-            : "○ AI 운용 정지";
-
-        var nextText = summary.NextAnalysisUtc is { } next
-            ? $"다음 정기 분석 {TimeZoneInfo.ConvertTime(next, MarketTime.Seoul):HH:mm:ss}"
-            : "정기 분석 대기";
-        var killText = summary.KillSwitchActive ? "  |  ⚠ 일일 손실 한도 도달(신규 진입 차단)" : "";
-        PipelineSummaryText.Text =
-            $"스캔 {summary.ScannedCandidates}건 → 유동성 통과 {summary.TradableCandidates}건 → " +
-            $"AI 선정 {summary.PlannedInstruments}건 → 전략 배정 {summary.AssignedStrategies}건  |  " +
-            $"보유 {summary.OpenPositions}건 · 미체결 {summary.PendingOrders}건  |  {nextText}{killText}";
-
-        Status.Text = _error ?? _supervisor.Message;
-        Auto.Content = auto ? "자동 매매 중지" : "자동 매매 시작";
+        Auto.Content = _supervisor.Automatic ? "자동 매매 중지" : "자동 매매 시작";
         Auto.IsEnabled = running;
         ReanalyzeButton.IsEnabled = running;
-        ResetKillSwitchButton.Visibility = summary.KillSwitchActive ? Visibility.Visible : Visibility.Collapsed;
-        if (ResearchTab.IsSelected)
-        {
-            var items=_supervisor.Accounts.SelectMany(a=>_store.ResearchStatus(a.Key,DateTimeOffset.UtcNow).Concat(_store.LabStatus(a.Key))).ToArray();
-            ResearchResult.Text=items.Length==0?"재확인 조건 및 조사 결과 대기":string.Join("\n",items);
-        }
-        if (ShadowTab.IsSelected)
-        {
-            var results = _supervisor.Accounts.SelectMany(a => _store.ShadowSummary(a.Key).Concat(_store.OpportunityStatus(a.Key))).ToArray();
-            var bars = _supervisor.BarChecks;
-            ShadowResult.Text = (results.Length == 0 ? "선택한 계좌의 비교 신호를 기다리는 중입니다." : string.Join("\n\n", results)) +
-                $"\n\n이번 실행의 서버 봉 대조 {bars.Checked}건 · OHLCV 수정 {bars.Corrected}건";
-        }
-        RefreshReasoningLogs();
-    }
-
-    internal void ShowReasoningLog(string? analysisSessionId)
-    {
-        ReasoningLogTab.IsSelected = true;
-        if (Guid.TryParse(analysisSessionId, out var id))
-        {
-            ReasoningAutoSelectCheck.IsChecked = false;
-            _selectedReasoningSessionId = id;
-        }
-        RefreshReasoningLogs(force: true);
-        if (Guid.TryParse(analysisSessionId, out var requested) && _selectedReasoningSessionId != requested)
-        {
-            ReasoningSessionGrid.SelectedItem = null;
-            RenderSelectedReasoningSession(null);
-            ReasoningWarningsText.Text = "해당 발표의 AI 추론 로그가 남아 있지 않습니다.";
-        }
-    }
-
-    private void RefreshReasoningLogs(bool force = false)
-    {
-        var (version, sessions) = _supervisor.GetReasoningLogsSnapshot();
-        if (!force && version == _lastReasoningVersion) return;
-        _lastReasoningVersion = version;
-
-        var filter = (ReasoningMarketFilter.SelectedItem as ComboBoxItem)?.Tag as string ?? "ALL";
-        var filtered = filter == "ALL"
-            ? sessions
-            : sessions.Where(s => string.Equals(s.Market, filter, StringComparison.Ordinal)).ToArray();
-
-        var rows = filtered.Select(s =>
-        {
-            var localStart = TimeZoneInfo.ConvertTime(s.StartedAtUtc, MarketTime.Seoul);
-            var marketLabel = s.Market == "Stock" ? "주식" : "해외선물";
-            var model = string.IsNullOrWhiteSpace(s.Model) ? "기본" : s.Model;
-            var effort = string.IsNullOrWhiteSpace(s.Effort) ? "default" : s.Effort;
-            var duration = s.CompletedAtUtc is { } end
-                ? (end - s.StartedAtUtc).TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)
-                : "…";
-            var summary = s.FinalSummary ?? (s.Steps.Count > 0 ? s.Steps[^1].Summary : "분석 준비 중");
-            return new ReasoningSessionRow(
-                s.SessionId,
-                localStart.ToString("HH:mm:ss", CultureInfo.InvariantCulture),
-                $"{marketLabel} · {s.AccountLabel}",
-                $"{model} / {effort}",
-                s.Status,
-                s.CandidateCount,
-                duration,
-                summary,
-                s);
-        }).ToArray();
-
-        ReasoningSessionGrid.ItemsSource = rows;
-        if (rows.Length == 0)
-        {
-            _selectedReasoningSessionId = null;
-            ReasoningWarningsText.Text = "아직 기록된 AI 추론 로그가 없습니다.";
-            ReasoningStepsGrid.ItemsSource = Array.Empty<ReasoningStepRow>();
-            ReasoningDetailText.Text = string.Empty;
-            return;
-        }
-
-        var autoSelect = ReasoningAutoSelectCheck.IsChecked == true;
-        var target = (!autoSelect && _selectedReasoningSessionId is { } id
-            ? rows.FirstOrDefault(r => r.SessionId == id)
-            : null) ?? rows[0];
-        ReasoningSessionGrid.SelectedItem = target;
-        RenderSelectedReasoningSession(target.Raw);
-    }
-
-    private void RenderSelectedReasoningSession(AiReasoningSessionLog? session)
-    {
-        if (session is null)
-        {
-            ReasoningWarningsText.Text = string.Empty;
-            ReasoningStepsGrid.ItemsSource = Array.Empty<ReasoningStepRow>();
-            ReasoningDetailText.Text = string.Empty;
-            return;
-        }
-
-        _selectedReasoningSessionId = session.SessionId;
-        ReasoningWarningsText.Text = session.Warnings.Count > 0
-            ? $"경고: {string.Join(" | ", session.Warnings)}"
-            : "경고 없음";
-
-        var stepRows = session.Steps.Select(step =>
-        {
-            var localTime = TimeZoneInfo.ConvertTime(step.TimestampUtc, MarketTime.Seoul);
-            return new ReasoningStepRow(
-                step.Round > 0 ? step.Round.ToString(CultureInfo.InvariantCulture) : "—",
-                localTime.ToString("HH:mm:ss", CultureInfo.InvariantCulture),
-                step.Action,
-                step.ElapsedMs,
-                step.Summary,
-                step.Detail);
-        }).ToArray();
-        ReasoningStepsGrid.ItemsSource = stepRows;
-        if (stepRows.Length > 0)
-        {
-            var last = stepRows[^1];
-            ReasoningStepsGrid.SelectedItem = last;
-            ReasoningDetailText.Text = last.Detail ?? last.Summary;
-        }
-        else
-        {
-            ReasoningDetailText.Text = session.FinalSummary ?? "라운드 진행 중입니다.";
-        }
-    }
-
-    private void ReasoningMarketFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (!IsLoaded) return;
-        RefreshReasoningLogs(force: true);
-    }
-
-    private void ClearReasoningLogs_Click(object sender, RoutedEventArgs e)
-    {
-        _supervisor.ClearReasoningLogs();
-        _selectedReasoningSessionId = null;
-        RefreshReasoningLogs(force: true);
-    }
-
-    private void ReasoningSessionGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (ReasoningSessionGrid.SelectedItem is ReasoningSessionRow row)
-            RenderSelectedReasoningSession(row.Raw);
-    }
-
-    private void ReasoningStepsGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (ReasoningStepsGrid.SelectedItem is ReasoningStepRow row)
-            ReasoningDetailText.Text = row.Detail ?? row.Summary;
+        ResetKillSwitchButton.Visibility = _supervisor.GetPipelineSummary().KillSwitchActive
+            ? Visibility.Visible : Visibility.Collapsed;
     }
 }
