@@ -8,6 +8,68 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 $PublishDir = Join-Path $RepoRoot "artifacts\publish\win-x86"
 $InstallerOutDir = Join-Path $RepoRoot "artifacts\installer"
 
+function New-DumbTraderInstaller {
+    param([string]$Compiler, [string]$AppVersion, [string]$OutputDir)
+
+    $scriptFile = Join-Path $PSScriptRoot "DumbTrader.iss"
+    $name = "DumbTraderSetup-$AppVersion-win-x86.exe"
+    $final = Join-Path $OutputDir $name
+    $artifacts = Split-Path -Parent $OutputDir
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        # Keep ISCC's resource edits separate from any previously published installer.
+        $stage = Join-Path $artifacts ("inno-" + [guid]::NewGuid().ToString("N"))
+        $work = New-Item -ItemType Directory -Path $stage
+        try {
+            $resourceError = $false
+            $previousPreference = $ErrorActionPreference
+            try {
+                # Windows PowerShell 5.1 treats redirected native stderr as error records.
+                $ErrorActionPreference = "Continue"
+                & $Compiler "/DAppVersion=$AppVersion" "/O$stage" $scriptFile 2>&1 | ForEach-Object {
+                    if ("$_" -match 'EndUpdateResource') { $resourceError = $true }
+                    Write-Host "$_"
+                }
+                $code = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $previousPreference
+            }
+
+            if ($code -ne 0) {
+                if ($code -eq 2 -and $resourceError -and $attempt -lt 3) {
+                    Write-Warning "Inno Setup could not update resources. Retrying in a new folder (next attempt $($attempt + 1)/3)."
+                    Start-Sleep -Seconds $attempt
+                    continue
+                }
+                throw "Inno Setup build failed with exit code $code (attempt $attempt)."
+            }
+
+            $setup = Get-Item -LiteralPath (Join-Path $stage $name)
+            if ($setup.Length -eq 0) { throw "Empty installer: $($setup.FullName)" }
+
+            # Same-volume replacement preserves the previous setup if publishing is blocked.
+            for ($retry = 0; ; $retry++) {
+                try {
+                    if ([IO.File]::Exists($final)) {
+                        [IO.File]::Replace($setup.FullName, $final, [System.Management.Automation.Language.NullString]::Value)
+                    } else {
+                        [IO.File]::Move($setup.FullName, $final)
+                    }
+                    Write-Host "Installer created: $final" -ForegroundColor Green
+                    return
+                } catch [IO.IOException], [UnauthorizedAccessException] {
+                    if ($retry -ge 10) { throw }
+                    Start-Sleep -Milliseconds 250
+                }
+            }
+        } finally {
+            if ($work.Parent.FullName -eq $artifacts -and $work.Name -match '^inno-[0-9a-f]{32}$') {
+                try { Remove-Item -LiteralPath $work.FullName -Recurse -Force }
+                catch { Write-Warning "Could not clean up staging folder '$stage': $_" }
+            }
+        }
+    }
+}
+
 if ([string]::IsNullOrWhiteSpace($Version)) {
     $propsPath = Join-Path $RepoRoot "Directory.Build.props"
     if (Test-Path $propsPath) {
@@ -99,9 +161,7 @@ try {
     $iscc = $isccCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
     if ($iscc) {
         Write-Host "3/3 Compiling Inno Setup installer ($iscc)..." -ForegroundColor Cyan
-        & $iscc "/DAppVersion=$Version" (Join-Path $PSScriptRoot "DumbTrader.iss")
-        if ($LASTEXITCODE -ne 0) { throw "Inno Setup build failed with exit code $LASTEXITCODE" }
-        Write-Host "Installer created in: $InstallerOutDir" -ForegroundColor Green
+        New-DumbTraderInstaller -Compiler $iscc -AppVersion $Version -OutputDir $InstallerOutDir
     }
     else {
         Write-Host "3/3 Inno Setup 6(ISCC.exe)가 설치되어 있지 않아 인스톨러 컴파일은 건너뛰었습니다." -ForegroundColor Yellow
