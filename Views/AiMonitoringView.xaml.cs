@@ -44,6 +44,7 @@ public partial class AiMonitoringView : UserControl
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         _timer.Start();
+        Model.Refresh(MarketTab.IsSelected);
         await Model.ActivateAsync();
         if (IsLoaded && !MarketTab.IsSelected) RefreshSelectedTab();
     }
@@ -84,7 +85,9 @@ public partial class AiMonitoringView : UserControl
     {
         if (DataContext is not AiMonitoringViewModel model) return;
         // Keep the market timeline current while another monitoring tab is open.
-        model.Refresh();
+        var previous = model.Detail?.Item?.Id;
+        model.Refresh(MarketTab.IsSelected);
+        if (previous != model.Detail?.Item?.Id) Inspector.Text = Hint;
         if (StatusTab.IsSelected)
             (AnalysisState.Text, PipelineSummaryText.Text, Status.Text) = model.OperationStatus();
         else if (ResearchTab.IsSelected)

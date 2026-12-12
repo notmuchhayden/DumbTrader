@@ -539,6 +539,30 @@ internal static class XingQueryChecks
             new() { ["AcntNo"] = "87654321-02", ["CrcyObjCode"] = "USD", ["OvrsFutsDps"] = "250.00" })).Task;
         var result = await second.WaitAsync(token);
         Check(result.Success && result.Rows is [{ Deposit: "250.00", CurrencyCode: "USD" }], "only the selected account's rows are published");
+
+        foreach (var wrongAccount in new[] { true, false })
+        {
+            var pending = balances.QueryAsync(new("1", accounts.Accounts[0], "1234", "20261211"), token);
+            var firstPage = await sender.NextAsync(token);
+            await dispatcher.InvokeAsync(() =>
+            {
+                firstPage.Query.IsNext = true;
+                firstPage.Query.ContinueKey = "cursor";
+                firstPage.Query.Respond("CIDBQ03000OutBlock2",
+                    new() { ["AcntNo"] = accounts.Accounts[0], ["CrcyObjCode"] = "USD", ["OvrsFutsDps"] = "125.00" });
+            }).Task;
+            var next = await sender.NextAsync(token);
+            Check(next.Next && next.Input["TrdDt"] == "20261211", "explicit trade date survives continuation");
+            await dispatcher.InvokeAsync(() =>
+            {
+                next.Query.IsNext = !wrongAccount;
+                next.Query.ContinueKey = "cursor ";
+                next.Query.Respond("CIDBQ03000OutBlock2",
+                    new() { ["AcntNo"] = accounts.Accounts[wrongAccount ? 1 : 0], ["CrcyObjCode"] = "JPY", ["OvrsFutsDps"] = "500" });
+            }).Task;
+            Check(await pending.WaitAsync(token) is { Success: false, Rows.Count: 0 } && !sender.TryTake(),
+                wrongAccount ? "reject foreign account on later page" : "reject repeated cursor without publishing partial balances");
+        }
     }
 
     private static async Task SummaryBalancesAsync(Dispatcher dispatcher, XingQueryExecutor executor, IXASessionService session,
@@ -576,10 +600,33 @@ internal static class XingQueryChecks
         var request = await sender.NextAsync(token);
         Check(request.Code == "CIDBQ03000" && request.Input["AcntNo"] == overseas.AccountNumber && request.Input["AcntPwd"] == testPassword,
             "overseas account uses the login password without another login");
-        await dispatcher.InvokeAsync(() => request.Query.RespondRows("CIDBQ03000OutBlock2",
-            new() { ["AcntNo"] = overseas.AccountNumber, ["CrcyObjCode"] = "USD", ["OvrsFutsDps"] = "125.00" },
-            new() { ["AcntNo"] = overseas.AccountNumber, ["CrcyObjCode"] = "HKD", ["OvrsFutsDps"] = "250.00" })).Task;
-        Check((await overseasResult).Sections.Select(row => row.Currency).SequenceEqual(["USD", "HKD"]), "all account currencies are kept");
+        await dispatcher.InvokeAsync(() =>
+        {
+            request.Query.IsNext = true;
+            request.Query.RespondRows("CIDBQ03000OutBlock2");
+        }).Task;
+        var second = await sender.NextAsync(token);
+        Check(second.Next && second.Query == request.Query && second.Input["AcntNo"] == overseas.AccountNumber &&
+            second.Input["AcntPwd"] == testPassword && second.Input["TrdDt"] == "",
+            "continue an empty first page with the same account and default trade date");
+        await dispatcher.InvokeAsync(() =>
+        {
+            second.Query.IsNext = true;
+            second.Query.Respond("CIDBQ03000OutBlock2",
+                new() { ["AcntNo"] = overseas.AccountNumber, ["CrcyObjCode"] = "USD", ["OvrsFutsDps"] = "125.00" });
+        }).Task;
+        var last = await sender.NextAsync(token);
+        Check(last.Next && last.Query == request.Query, "continue with an empty headtype B key");
+        await dispatcher.InvokeAsync(() =>
+        {
+            last.Query.IsNext = false;
+            last.Query.Respond("CIDBQ03000OutBlock2",
+                new() { ["AcntNo"] = overseas.AccountNumber, ["CrcyObjCode"] = "HKD", ["OvrsFutsDps"] = "250.00" });
+        }).Task;
+        Check((await overseasResult).Sections is [
+            { Currency: "USD", Items: [{ Label: "예수금", Value: "125.00" }] },
+            { Currency: "HKD", Items: [{ Label: "예수금", Value: "250.00" }] }] && !sender.TryTake(),
+            "all account currencies are kept across pages in response order");
 
         var start = new DateTime(2026, 11, 1);
         var end = new DateTime(2026, 11, 30);
@@ -909,6 +956,7 @@ internal static class XingQueryChecks
         private readonly Dictionary<string, Delegate> _handlers = [];
         internal FakeBroker Broker { get; set; } = null!;
         internal bool IsNext { get; set; }
+        internal string ContinueKey { get; set; } = "";
         internal string? Decompressed { get; private set; }
         internal Dictionary<string, Dictionary<string, string>[]> Output { get; } = [];
         internal Delegate? Callback(string type) => _handlers.GetValueOrDefault(type);
@@ -950,7 +998,7 @@ internal static class XingQueryChecks
                 case "RemoveReceiveDataEventHandler": _handlers.Remove("Data"); return null;
                 case "RemoveReceiveMessageEventHandler": _handlers.Remove("Message"); return null;
                 case "get_IsNext": return IsNext;
-                case "get_ContinueKey": return "";
+                case "get_ContinueKey": return ContinueKey;
                 case "Decompress": Decompressed = (string)args![0]!; return 1;
                 case "GetBlockCount": return Output.GetValueOrDefault((string)args![0]!)?.Length ?? 0;
                 case "GetFieldData":

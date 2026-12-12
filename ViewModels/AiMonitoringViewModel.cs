@@ -26,6 +26,11 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
     private string _header = "", _notice = "", _comparison = "";
     private SupervisorInstrument[] _catalog = [];
     private bool _refreshing;
+    private readonly MonitoringMarket _stockPreview, _futurePreview;
+    private bool _autoRoll, _marketTabSelected = true;
+    private DateTimeOffset? _nextRoll;
+    private IReadOnlyList<SupervisorCandidate>? _lastCandidates;
+    private string _overviewHeading = "두 시장의 최근 판단";
 
     public AiMonitoringViewModel(MarketSupervisor supervisor, MonitoringData data, TimeProvider clock, SupervisorStore store)
     {
@@ -35,13 +40,31 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
         _clock = clock;
         Stock = new("Stock", supervisor.Monitoring, data, Refresh);
         Future = new("OFuture", supervisor.Monitoring, data, Refresh);
-        Navigate = new RelayCommand(x => Show(x as string));
+        _stockPreview = new("Stock", supervisor.Monitoring, data, Refresh, preview: true);
+        _futurePreview = new("OFuture", supervisor.Monitoring, data, Refresh, preview: true);
+        Navigate = new RelayCommand(x => Show(x is MonitoringMarket card ? card.Market : x as string));
+        PinCurrent = new RelayCommand(_ =>
+        {
+            if (Detail is not { IsPreview: true } preview) return;
+            (preview.IsFuture ? Future : Stock).OpenPreview(preview);
+            AutoRoll = false;
+        });
         ReturnLive = new RelayCommand(_ => Show(Detail?.Market));
     }
 
     public MonitoringMarket Stock { get; }
     public MonitoringMarket Future { get; }
-    public MonitoringMarket? Detail => _detail;
+    public MonitoringMarket OverviewStock => _nextRoll.HasValue && _stockPreview.Item != null ? _stockPreview : Stock;
+    public MonitoringMarket OverviewFuture => _nextRoll.HasValue && _futurePreview.Item != null ? _futurePreview : Future;
+    public string OverviewHeading { get => _overviewHeading; private set => SetProperty(ref _overviewHeading, value); }
+    public bool AutoRoll
+    {
+        get => _autoRoll;
+        set { if (SetProperty(ref _autoRoll, value)) Refresh(); }
+    }
+    // Keep the navigation target separate from the rotating board. Replay always owns its frame.
+    public MonitoringMarket? Detail => _detail == Stock ? OverviewStock : _detail == Future ? OverviewFuture : _detail;
+    public bool CanRoll => !IsReplay;
     public bool IsOverview => Detail is null;
     public bool StockOpen => Detail?.Market == "Stock";
     public bool FutureOpen => Detail?.Market == "OFuture";
@@ -51,6 +74,7 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
     public string Notice { get => _notice; private set => SetProperty(ref _notice, value); }
     public MonitoringEvent[] Events { get => _events; private set => SetProperty(ref _events, value); }
     public ICommand Navigate { get; }
+    public ICommand PinCurrent { get; }
     public ICommand ReturnLive { get; }
 
     public sealed record CatalogRow(string Id, string Label, string Regime, int IntervalMinutes, string File,
@@ -136,6 +160,7 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
         _active?.Cancel();
         _active?.Dispose();
         _active = null;
+        StopRotation();
         Stock.Stop();
         Future.Stop();
         _data.Tape.Sync([]);
@@ -163,7 +188,54 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
         OnPropertyChanged(nameof(StockOpen));
         OnPropertyChanged(nameof(FutureOpen));
         OnPropertyChanged(nameof(IsReplay));
+        OnPropertyChanged(nameof(CanRoll));
         Refresh();
+    }
+
+    internal void Refresh(bool marketTabSelected)
+    {
+        _marketTabSelected = marketTabSelected;
+        Refresh();
+    }
+
+    private void StopRotation()
+    {
+        if (!_nextRoll.HasValue) return;
+        var previous = Detail;
+        _stockPreview.Stop();
+        _futurePreview.Stop();
+        _nextRoll = null;
+        _lastCandidates = null;
+        OverviewHeading = "두 시장의 최근 판단";
+        NotifyRotation(previous);
+    }
+
+    private void NotifyRotation(MonitoringMarket? previous)
+    {
+        if (Detail != previous) OnPropertyChanged(nameof(Detail));
+        OnPropertyChanged(nameof(OverviewStock));
+        OnPropertyChanged(nameof(OverviewFuture));
+    }
+
+    private void UpdateRotation(DateTimeOffset now, bool historyChanged)
+    {
+        if (!AutoRoll || IsReplay || !_marketTabSelected)
+        {
+            StopRotation();
+            return;
+        }
+
+        var scan = _supervisor.LatestScan;
+        var start = !_nextRoll.HasValue;
+        var advance = now >= _nextRoll;
+        if (!start && !advance && !historyChanged && ReferenceEquals(_lastCandidates, scan?.Candidates)) return;
+        var previous = Detail;
+        var stock = _stockPreview.RotateFrom(Stock, scan, now, start, advance);
+        var future = _futurePreview.RotateFrom(Future, scan, now, start, advance);
+        _lastCandidates = scan?.Candidates;
+        if (start || advance) _nextRoll = now.AddSeconds(5);
+        OverviewHeading = $"{stock}    ·    {future}";
+        NotifyRotation(previous);
     }
 
     internal void Refresh()
@@ -175,27 +247,36 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
             var now = _clock.GetUtcNow();
             var journal = _supervisor.Monitoring;
             var version = journal.Version;
-            if (version != _version)
+            var historyChanged = version != _version;
+            if (historyChanged)
             {
                 Stock.Load(journal.History("Stock"), _catalog);
                 Future.Load(journal.History("OFuture"), _catalog);
                 _version = version;
             }
-            var comparison = Detail == Future ? Future.Peer : null;
-            _data.Tape.Sync(new[] { Stock.Item, Future.Item, comparison }.OfType<SupervisorInstrument>());
+            UpdateRotation(now, historyChanged);
+            // Keep manual tick history, but only subscribe to previews visible on this page.
+            var stock = FutureOpen ? Stock : OverviewStock;
+            var future = StockOpen ? Future : OverviewFuture;
+            var detail = Detail;
+            _data.Tape.Sync(new[] { Stock.Item, Future.Item, stock.Item, future.Item, detail?.Peer }
+                .OfType<SupervisorInstrument>());
             RefreshMarket(Stock);
-            RefreshMarket(Future, comparison);
-            void RefreshMarket(MonitoringMarket board, SupervisorInstrument? peer = null)
+            RefreshMarket(Future);
+            if (stock != Stock) RefreshMarket(stock);
+            if (future != Future) RefreshMarket(future);
+            void RefreshMarket(MonitoringMarket board)
             {
-                try { board.Tick(now, _active.Token, peer); }
+                try { board.Tick(now, _active.Token, board == detail ? board.Peer : null); }
                 catch (Exception error)
                 {
                     board.MarkDelayed();
                     System.Diagnostics.Trace.TraceWarning("Monitoring {0}: {1}", board.Market, error.GetType().Name);
                 }
             }
-            if (IsOverview) Comparison = AlignedReturns(Stock.Plot?.Frame, Future.Plot?.Frame, now);
+            if (IsOverview) Comparison = AlignedReturns(OverviewStock.Plot?.Frame, OverviewFuture.Plot?.Frame, now);
             Header = IsReplay ? $"이력 고정   ·   {Detail!.Published} KST" :
+                (AutoRoll && detail is { IsPreview: false } ? "후보 대기    ·    " : "") +
                 $"{Mode}    ·    {TimeZoneInfo.ConvertTime(now, MarketTime.Seoul):HH:mm:ss} KST";
             var events = (Detail?.Timeline ?? Stock.Timeline.Concat(Future.Timeline))
                 .OrderByDescending(e => e.At).Take(240).ToArray();

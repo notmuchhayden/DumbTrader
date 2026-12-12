@@ -22,8 +22,16 @@ internal static class MonitoringDecisionChecks
         finally
         {
             using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path }.ToString());
-            SqliteConnection.ClearPool(connection);
-            File.Delete(path);
+            // A cancelled supervisor task may still be returning its SQLite handle.
+            for (var attempt = 0; ; attempt++)
+            {
+                SqliteConnection.ClearPool(connection);
+                try { File.Delete(path); break; }
+                catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33 && attempt < 20)
+                {
+                    Thread.Sleep(50);
+                }
+            }
         }
         Console.WriteLine("Monitoring: analysis-only publication, as-of evidence, restart, contract/account isolation, expiry and redaction passed.");
     }

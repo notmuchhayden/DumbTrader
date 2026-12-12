@@ -48,11 +48,15 @@ internal sealed class MonitoringMarket : ViewModelBase
     private CancellationTokenSource? _auctionRequest;
     private MonitoringFrame? _publishedFrame;
     private StoredChart? _stored;
+    private decimal? _scanPrice;
+    private DateTimeOffset? _scannedAt;
     private bool _evaluating;
 
-    internal MonitoringMarket(string market, MonitoringDecisionJournal journal, MonitoringData data, Action refresh)
+    internal MonitoringMarket(string market, MonitoringDecisionJournal journal, MonitoringData data, Action refresh,
+        bool preview = false)
     {
         Market = market;
+        IsPreview = preview;
         _journal = journal;
         _data = data;
         _refresh = refresh;
@@ -65,6 +69,9 @@ internal sealed class MonitoringMarket : ViewModelBase
     }
 
     public string Market { get; }
+    public bool IsPreview { get; }
+    public bool ShowSelector => !IsPreview;
+    public string RollPosition { get; private set; } = "";
     public bool IsFuture => Market == "OFuture";
     public bool IsStock => !IsFuture;
     public bool MissingEvidence => Evidence.Length == 0;
@@ -238,14 +245,15 @@ internal sealed class MonitoringMarket : ViewModelBase
     private MonitoringObservation? PublishedPrice => Decision?.Evidence
         .Where(e => e.InstrumentId == Decision.InstrumentId).SelectMany(e => e.Observations)
         .Where(o => o.Field is "price" or "close").MaxBy(o => o.AsOfUtc ?? o.ReceivedAtUtc);
-    private MonitoringSample? StoredPrice => Plot is { UsesStored: true } ? Plot.Price.LastOrDefault() : null;
+    private MonitoringSample? StoredPrice => _frame.Tape.Latest == null && Plot is { UsesStored: true } ? Plot.Price.LastOrDefault() : null;
     public string PriceTitle => StoredPrice?.Source ?? (_frame.Tape.Latest != null ? "최근 체결" :
         _frame.Research?.Bars.Length > 0 ? "조회 종가" :
-        PublishedTrade != null || PublishedBar != null || PublishedPrice != null ? "판단 자료 가격" : "최근 가격");
+        PublishedTrade != null || PublishedBar != null || PublishedPrice != null ? "판단 자료 가격" :
+        _scanPrice.HasValue ? "스캔 가격" : "최근 가격");
     public string Price => Value(StoredPrice?.Value ?? _frame.Tape.Latest?.Close ?? _frame.Research?.Bars.LastOrDefault()?.Close ??
-        PublishedTrade?.Close ?? PublishedBar?.Close ?? PublishedPrice?.Value);
+        PublishedTrade?.Close ?? PublishedBar?.Close ?? PublishedPrice?.Value ?? _scanPrice);
     public string PriceTime => Time(StoredPrice?.At ?? _frame.Tape.Latest?.AtUtc ?? _frame.Research?.Bars.LastOrDefault()?.AtUtc ??
-        PublishedTrade?.AtUtc ?? PublishedBar?.AtUtc ?? PublishedPrice?.AsOfUtc ?? PublishedPrice?.ReceivedAtUtc);
+        PublishedTrade?.AtUtc ?? PublishedBar?.AtUtc ?? PublishedPrice?.AsOfUtc ?? PublishedPrice?.ReceivedAtUtc ?? _scannedAt);
     public string MetricTitle => IsFuture ? "CVD · 계약" : "시장 / 업종 상승 비율";
     public string Metric => IsFuture ? Value(_frame.Tape.Latest?.Cvd)
         : $"{Value(_frame.Research?.MarketBreadthPercent, "%")} / {Value(_frame.Research?.SectorBreadthPercent, "%")}";
@@ -294,6 +302,54 @@ internal sealed class MonitoringMarket : ViewModelBase
             .DistinctBy(x => x.Id).Select(x => new MonitoringTarget(x)).ToArray();
         OnPropertyChanged(nameof(Instruments));
         Select(Instruments.FirstOrDefault(x => x.Instrument.Id == id), _manual ? _account?.Key : null);
+    }
+
+    // The overview card and its live detail share this board, leaving the manual board intact.
+    internal string RotateFrom(MonitoringMarket manual, SupervisorUniverse? scan, DateTimeOffset now,
+        bool start, bool advance)
+    {
+        // Before the first scan, use only unexpired publications, never the whole instrument master.
+        var candidates = (scan == null
+            ? manual._history.Where(d => d.ExpiresAtUtc > now)
+                .Select(d => new SupervisorCandidate(d.Instrument, null, null, null))
+            : scan.Candidates.Where(c => c.Instrument.Market == Market))
+            .DistinctBy(c => c.Instrument.Id).ToArray();
+        var current = start ? manual.Item : Item;
+        var index = Array.FindIndex(candidates, c => c.Instrument.Id == current?.Id);
+        index = index < 0 ? 0 : advance ? (index + 1) % candidates.Length : index;
+        var next = candidates.ElementAtOrDefault(index);
+        if (start)
+        {
+            if (_interval != manual.Interval) _stored = null;
+            _interval = manual.Interval;
+            (_main, _lower, _aux) = (manual.Main, manual.Lower, manual.Aux);
+        }
+        _history = manual._history;
+        _scanPrice = next?.LastPrice;
+        _scannedAt = _scanPrice.HasValue && scan?.ScannedAt != default(DateTimeOffset) ? scan?.ScannedAt : null;
+        RollPosition = next == null ? "후보 대기" : $"{index + 1}/{candidates.Length}";
+        if (IsFuture)
+        {
+            // Include contracts from the scan even while the full catalog is loading.
+            Instruments = manual.Instruments.Concat(candidates.Select(c => new MonitoringTarget(c.Instrument)))
+                .DistinctBy(t => t.Instrument.Id).ToArray();
+        }
+        var keepAccount = !start && Item?.Id == next?.Instrument.Id;
+        Select(next == null ? null : new MonitoringTarget(next.Instrument), keepAccount ? Account?.Key : manual.Account?.Key);
+        return $"{Title} {RollPosition}";
+    }
+
+    internal void OpenPreview(MonitoringMarket preview)
+    {
+        if (preview.Selected is not { } target) return;
+        var selected = Instruments.FirstOrDefault(t => t.Instrument.Id == target.Instrument.Id);
+        if (selected == null)
+        {
+            Instruments = [target, .. Instruments];
+            OnPropertyChanged(nameof(Instruments));
+        }
+        _manual = true;
+        Select(selected ?? target, preview.Account?.Key);
     }
 
     private void Select(MonitoringTarget? target, string? key)
@@ -452,7 +508,8 @@ internal sealed class MonitoringMarket : ViewModelBase
             _query = CancellationTokenSource.CreateLinkedTokenSource(token);
             _nextQuery = now.AddMinutes(5);
             _ = LoadStoredAsync(Item, Minutes, now, _query.Token);
-            _ = QueryAsync(Item, Minutes, _query.Token);
+            // A five-second rotation must not initiate a full set of supplementary TRs.
+            if (!IsPreview) _ = QueryAsync(Item, Minutes, _query.Token);
         }
         var next = Item == null ? new MonitoringFrame(Minutes, new(), null) : _data.Read(Item, Minutes);
         var tape = next.Tape;
@@ -465,7 +522,7 @@ internal sealed class MonitoringMarket : ViewModelBase
             _peerQuery?.Dispose();
             _peerQuery = null;
             _queryPeer = peer?.Id;
-            if (peer != null)
+            if (peer != null && !IsPreview)
             {
                 _peerQuery = CancellationTokenSource.CreateLinkedTokenSource(token);
                 _peerDue = now.AddMinutes(5);

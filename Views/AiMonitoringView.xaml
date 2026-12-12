@@ -92,7 +92,7 @@
                         <TextBlock Grid.Row="2" Text="{Binding Rule}" Grid.Column="1" Style="{StaticResource Line}"/>
                     </Grid>
                     <Button Grid.Row="8" Content="{Binding DetailLabel}" Background="{DynamicResource Brush.AccentSoft}"
-                            Foreground="{DynamicResource Brush.Accent}" CommandParameter="{Binding Market}"
+                            Foreground="{DynamicResource Brush.Accent}" CommandParameter="{Binding}"
                             Command="{Binding DataContext.Navigate, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
                 </Grid>
             </Border>
@@ -112,6 +112,33 @@
                         <Button Style="{StaticResource Nav}" Content="통합 현황" Tag="{Binding IsOverview}"/>
                         <Button Style="{StaticResource Nav}" Content="국내주식" CommandParameter="Stock" Tag="{Binding StockOpen}"/>
                         <Button Style="{StaticResource Nav}" Content="해외선물" CommandParameter="OFuture" Tag="{Binding FutureOpen}"/>
+                        <ToggleButton x:Name="AutoRollButton" IsChecked="{Binding AutoRoll, Mode=TwoWay}"
+                                      Visibility="{Binding CanRoll, Converter={StaticResource Visible}}"
+                                      AutomationProperties.Name="자동 롤링" Margin="10,0,6,0" VerticalAlignment="Center"
+                                      ToolTip="국내주식과 해외선물 후보를 5초마다 순서대로 표시합니다. 끄면 수동 선택으로 돌아갑니다.">
+                            <ToggleButton.Template>
+                                <ControlTemplate TargetType="ToggleButton">
+                                    <Border x:Name="Surface" CornerRadius="5" BorderThickness="1" BorderBrush="#506881"
+                                            Background="#20364D" Padding="9,4" TextElement.Foreground="#DBEAF6">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="자동 롤링 · 5초" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="State" Text="OFF" Width="27" TextAlignment="Right" Margin="5,0,0,0" FontWeight="Bold"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsChecked" Value="True">
+                                            <Setter TargetName="Surface" Property="Background" Value="#105558"/>
+                                            <Setter TargetName="Surface" Property="BorderBrush" Value="#65E4D6"/>
+                                            <Setter TargetName="State" Property="Text" Value="ON"/>
+                                            <Setter TargetName="State" Property="Foreground" Value="#7DF6E7"/>
+                                        </Trigger>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="Surface" Property="BorderBrush" Value="White"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </ToggleButton.Template>
+                        </ToggleButton>
                         <Button Content="실시간 복귀" Command="{Binding ReturnLive}" Visibility="{Binding IsReplay, Converter={StaticResource Visible}}"/>
                         <TextBlock Text="{Binding Header}" HorizontalAlignment="Right" Style="{StaticResource Line}" Foreground="#DBEAF6"/>
                     </DockPanel>
@@ -128,12 +155,12 @@
                 <Grid Grid.Row="2" Margin="6,0,6,0" Visibility="{Binding IsOverview, Converter={StaticResource Visible}}">
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
                     <DockPanel Margin="6,4,6,6">
-                        <TextBlock Text="두 시장의 최근 판단" Style="{StaticResource Heading}"/>
+                        <TextBlock Text="{Binding OverviewHeading}" Style="{StaticResource Heading}"/>
                         <TextBlock Text="{Binding Comparison}" Style="{StaticResource Note}" HorizontalAlignment="Right"/>
                     </DockPanel>
                     <UniformGrid Columns="2" Grid.Row="1">
-                        <ContentControl Content="{Binding Stock}" ContentTemplate="{StaticResource MarketCard}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
-                        <ContentControl Content="{Binding Future}" ContentTemplate="{StaticResource MarketCard}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+                        <ContentControl x:Name="StockCard" Content="{Binding OverviewStock}" ContentTemplate="{StaticResource MarketCard}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+                        <ContentControl x:Name="FutureCard" Content="{Binding OverviewFuture}" ContentTemplate="{StaticResource MarketCard}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
                     </UniformGrid>
                 </Grid>
                 <Grid Grid.Row="2" x:Name="DetailHost" DataContext="{Binding Detail}" Margin="8,0">
@@ -151,7 +178,16 @@
                         </Grid.ColumnDefinitions>
                         <ComboBox x:Name="Targets" ItemsSource="{Binding Instruments}" DisplayMemberPath="Label" IsEditable="True"
                                   TextSearch.TextPath="Label" SelectedItem="{Binding Selected}" ToolTip="{Binding Target}"
+                                  Visibility="{Binding ShowSelector, Converter={StaticResource Visible}}"
                                   AutomationProperties.Name="종목 또는 월물" VirtualizingPanel.IsVirtualizing="True"/>
+                        <DockPanel Visibility="{Binding IsPreview, Converter={StaticResource Visible}}">
+                            <Button x:Name="PinTarget" DockPanel.Dock="Right" Content="고정" Margin="5,0,0,0" Padding="8,3"
+                                    Command="{Binding DataContext.PinCurrent, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                    ToolTip="현재 종목을 선택하고 자동 롤링을 끕니다."/>
+                            <TextBlock Text="{Binding RollPosition}" Foreground="{DynamicResource Brush.Accent}" FontWeight="SemiBold"
+                                       Margin="5,0,8,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="RollingTarget" Text="{Binding Target}" FontWeight="SemiBold" Style="{StaticResource Line}"/>
+                        </DockPanel>
                         <ComboBox Grid.Column="1" ItemsSource="{Binding Accounts}" DisplayMemberPath="Alias" SelectedItem="{Binding Account}"
                                   Margin="5,0" AutomationProperties.Name="계좌 별칭"/>
                         <ComboBox Grid.Column="2" ItemsSource="{Binding Intervals}" SelectedItem="{Binding Interval}" AutomationProperties.Name="봉 주기"/>

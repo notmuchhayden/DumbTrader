@@ -60,6 +60,11 @@ internal static class MonitoringViewChecks
         model.ActivateAsync().GetAwaiter().GetResult();
         Require(model.IsOverview && model.Stock.Summary == "아직 발표된 판단 없음", "direct empty state");
         Render(view, "empty");
+        Require(!model.AutoRoll && view.AutoRollButton.IsChecked == false, "manual overview by default");
+        view.AutoRollButton.SetCurrentValue(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty, true);
+        Require(model.AutoRoll && model.OverviewStock == model.Stock && model.OverviewFuture == model.Future &&
+            model.OverviewHeading.Contains("후보 대기"), "empty candidates leave the manual cards alone");
+        model.AutoRoll = false;
         Require(view.MarketTab.IsSelected && view.MonitoringTabs.Items.Cast<TabItem>().Select(t => t.Header?.ToString())
             .SequenceEqual(["시장별 판단", "운용 현황", "시장 조사", "모의 비교", "AI 추론 로그", "전략 카탈로그"]),
             "monitoring owns the operational results and analysis tabs");
@@ -184,8 +189,141 @@ internal static class MonitoringViewChecks
         model.Show("Stock");
         ChartHistory(model.Stock, new AiMonitoringView { DataContext = model }, snapshot.Tape.Book!,
             supervisor.Monitoring, provider.GetRequiredService<MonitoringData>());
+        var otherStock = stock with { Id = "Stock/KOSPI/654321", Symbol = "654321", Name = "가상금융" };
+        var otherFuture = future with { Id = "OFuture/CME/TESTM27@2027-06", Symbol = "TESTM27", ContractMonth = "2027-06" };
+        Publish(otherStock, "AAA", "watch");
+        Publish(otherFuture, "BBB", "watch");
+        model.Show(null);
+        model.Stock.Selected = model.Stock.Instruments.Single(i => i.Instrument.Id == stock.Id);
+        model.Future.Selected = model.Future.Instruments.Single(i => i.Instrument.Id == future.Id);
+        model.Future.Account = model.Future.Accounts.Single(a => a.Key == "AAA");
+        model.Future.Interval = "1분";
+        model.AutoRoll = true;
+        Require(model.OverviewStock.Item == stock && model.OverviewFuture.Item == future, "start on selected candidates");
+        clock.Now = clock.Now.AddSeconds(5);
+        model.Refresh();
+        Require(model.OverviewStock.Item == otherStock && model.OverviewFuture.Item == otherFuture,
+            "unexpired announcements before the first scan, deduplicated by instrument");
+        model.AutoRoll = false;
+        void Scan(params SupervisorInstrument[] items)
+        {
+            var scan = new SupervisorUniverse(items.DistinctBy(i => i.Id).ToDictionary(i => i.Id),
+                items.Select(i => new SupervisorCandidate(i, 789, null, null)).ToArray(), "fixture") { ScannedAt = clock.Now };
+            typeof(MarketSupervisor).GetField("_universe", System.Reflection.BindingFlags.NonPublic |
+                System.Reflection.BindingFlags.Instance)!.SetValue(supervisor, scan);
+            model.Refresh();
+        }
+        var extra = stock with { Id = "Stock/KOSPI/123123", Symbol = "123123", Name = "가상통신" };
+        Scan(stock, stock, otherStock, extra, future, otherFuture);
+        view.AutoRollButton.SetCurrentValue(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty, true);
+        void Advance(int milliseconds)
+        {
+            clock.Now = clock.Now.AddMilliseconds(milliseconds);
+            model.Refresh();
+        }
+        Advance(4999);
+        Require(model.OverviewStock.Item == stock && model.OverviewFuture.Item == future, "hold the full five seconds");
+        Advance(1);
+        Render(new AiMonitoringView { DataContext = model }, "rolling");
+        Require(model.OverviewStock.Item == otherStock && model.OverviewFuture.Item == otherFuture &&
+            model.OverviewStock.Plot?.Price.Length == 32 && model.OverviewFuture.Plot?.Price.Length == 32 &&
+            view.StockCard.Content == model.OverviewStock && view.FutureCard.Content == model.OverviewFuture &&
+            model.OverviewHeading.Contains("2/3") && model.OverviewHeading.Contains("2/2"),
+            "both overview cards, charts and counters follow the scan");
+        tape.StockTrade(null, new()
+        {
+            shcode = otherStock.Symbol, chetime = "102122", price = 20042,
+            volume = 110, msvolume = 60, mdvolume = 50, cvolume = 10, exchname = "KRX"
+        });
+        model.Refresh();
+        Require(model.OverviewStock.PriceTitle == "최근 체결" &&
+            model.OverviewStock.Plot is { Price.Length: 32, Notice: "발표 당시 시세", Frame.Tape.Latest.Close: 20042 },
+            "a single live candle updates the quote without displacing preview history");
+        Advance(5000);
+        Require(model.OverviewStock.Item == extra && model.OverviewStock.PriceTitle == "스캔 가격" &&
+            model.OverviewFuture.Item == future && model.OverviewFuture.Account?.Key == "AAA" &&
+            tape.Read(otherStock).Status == "미구독", "independent wrap, preserve account and release previous preview");
+        Advance(5000);
+        Require(model.OverviewStock.Item == stock && model.OverviewFuture.Item == otherFuture, "stock wrap");
+        Scan(otherStock, otherFuture);
+        Advance(5000);
+        Require(model.OverviewStock.Item == otherStock && model.OverviewFuture.Item == otherFuture, "single replacement per market");
+        Scan(otherStock, stock);
+        Require(model.OverviewFuture == model.Future, "an empty market keeps its manual selection");
+        view.StatusTab.IsSelected = true;
+        Advance(10000);
+        Require(model.OverviewStock == model.Stock && tape.Read(otherStock).Status == "미구독", "pause on non-market tabs");
+        view.MarketTab.IsSelected = true;
+        Advance(5000);
+        Require(model.OverviewStock.Item == otherStock, "resume on overview");
+        model.AutoRoll = false;
+        Require(model.OverviewStock == model.Stock && model.Stock.Item == stock && model.Stock.Main == "시장 지수" &&
+            model.OverviewFuture == model.Future && model.Future.Item == future && model.Future.Account?.Key == "AAA" &&
+            view.AutoRollButton.IsChecked == false, "turning off restores manual boards and settings");
+        Scan(stock, otherStock, future, otherFuture);
+        model.AutoRoll = true;
+        Advance(5000);
+        Advance(1500);
+        model.Navigate.Execute(model.OverviewStock);
+        var rollingView = new AiMonitoringView { DataContext = model };
+        Render(rollingView, "rolling-stock");
+        Require(model.Detail == model.OverviewStock && model.Detail.Item == otherStock &&
+            model.Detail.Main == model.Stock.Main && model.Detail.RollPosition == "2/2" &&
+            rollingView.AutoRollButton is { Visibility: Visibility.Visible, IsChecked: true } &&
+            rollingView.RollingTarget.Text.Contains(otherStock.Symbol) && rollingView.Chart.Plot == model.Detail.Plot &&
+            tape.Read(otherFuture).Status == "미구독", "open visible stock with its chart and release hidden future");
+        model.Detail!.Main = "가격 · VWAP";
+        model.Detail.Interval = "5분";
+        Advance(3499);
+        Require(model.Detail.Item == otherStock, "opening detail preserves the overview timer");
+        Advance(1);
+        Require(model.Detail.Item == stock && model.Detail.Interval == "5분" && model.Detail.Main == "가격 · VWAP" &&
+            model.Stock.Interval == "1분" && model.Stock.Main == "시장 지수", "rolling stock panel preferences are independent");
+        model.Navigate.Execute("OFuture");
+        Require(model.Detail == model.OverviewFuture && model.Detail.Item == future && model.Detail.Account?.Key == "AAA",
+            "top-level futures navigation keeps rotation enabled");
+        Advance(5000);
+        Render(rollingView, "rolling-future");
+        Require(model.Detail!.Item == otherFuture && model.Detail.Account?.Key == "BBB" &&
+            rollingView.RollingTarget.Text.Contains(otherFuture.Symbol) && rollingView.Chart.Plot == model.Detail.Plot &&
+            model.Detail.Plot?.Price.Length == 32 && tape.Read(otherStock).Status == "미구독",
+            "futures contract, account, chart and subscription advance together");
+        model.Detail.Aux = "월물 간 가격차";
+        Require(model.Detail.Peer == future, "rolling comparison follows the displayed month");
+        Advance(5000);
+        Require(model.Detail.Item == future && model.Detail.Peer == otherFuture, "comparison rolls to another contract");
+        model.Freeze(pinned);
+        Advance(10000);
+        Render(rollingView, "");
+        Require(model.IsReplay && model.Detail?.Decision == pinned && model.AutoRoll &&
+            rollingView.AutoRollButton.Visibility == Visibility.Collapsed && tape.Read(otherFuture).Status == "미구독",
+            "replay remains fixed with rotation suspended");
+        model.ReturnLive.Execute(null);
+        Advance(5000);
+        Require(model.Detail == model.OverviewFuture && model.Detail.Item == otherFuture, "return to rolling live futures");
+        rollingView.AutoRollButton.SetCurrentValue(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty, false);
+        Advance(5000);
+        Require(!model.AutoRoll && model.Detail == model.Future && model.Detail.Item == future &&
+            model.Detail.Account?.Key == "AAA" && model.Detail.Aux == "5단 잔량", "manual futures restored in place");
+        model.Show("Stock");
+        rollingView.AutoRollButton.SetCurrentValue(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty, true);
+        Advance(5000);
+        Require(model.Detail?.Item == otherStock && model.Detail.IsPreview, "enable from stock detail");
+        Scan(future);
+        Require(model.Detail == model.Stock && model.Header.Contains("후보 대기"), "empty stock falls back to manual detail");
+        Scan(otherStock, stock, future);
+        Advance(5000);
+        Advance(5000);
+        Render(rollingView, "");
+        Require(model.Detail!.Item == otherStock && rollingView.PinTarget.Command != null, "recover when stock candidates return");
+        rollingView.PinTarget.Command!.Execute(null);
+        Advance(5000);
+        Require(!model.AutoRoll && model.Detail == model.Stock && model.Stock.Item == otherStock &&
+            model.Future.Item == future, "pinning selects only the displayed market and stops rotation");
+        model.Show(null);
         model.Deactivate();
-        Require(tape.Read(stock).Status == "미구독" && tape.Read(future).Status == "미구독", "monitor subscriptions released");
+        Require(tape.Read(stock).Status == "미구독" && tape.Read(future).Status == "미구독" &&
+            tape.Read(otherStock).Status == "미구독", "monitor subscriptions released");
         model.ActivateAsync().GetAwaiter().GetResult();
         model.Deactivate();
         Require(tape.Read(stock).Status == "미구독" && tape.Read(future).Status == "미구독", "repeated subscribe/unsubscribe");
@@ -201,7 +339,7 @@ internal static class MonitoringViewChecks
         nav.SelectedIndex = 8;
         Require(main.CurrentView is AiMonitoringView && !supervisor.Automatic && !supervisor.AnalysisEnabled,
             "read-only navigation");
-        Console.WriteLine("Monitoring: independent WPF navigation, two themes, replay and live return passed.");
+        Console.WriteLine("Monitoring: WPF navigation, automatic rotation, manual restore, two themes, replay and live return passed.");
     }
 
     private static void ChartHistory(MonitoringMarket stock, AiMonitoringView view, MonitoringDepth book,

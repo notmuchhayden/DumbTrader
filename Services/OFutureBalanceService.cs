@@ -19,7 +19,9 @@ public sealed class OFutureBalanceService(XingQueryExecutor queries, LoggingServ
                 CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
             return new(false, "거래일자는 YYYYMMDD 형식이어야 합니다.", []);
 
-        OFutureBalanceRow[] rows = [];
+        var rows = new List<OFutureBalanceRow>();
+        var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+        var pages = 0;
         try
         {
             await queries.ReadAsync(TrCode, (query, _) =>
@@ -30,11 +32,19 @@ public sealed class OFutureBalanceService(XingQueryExecutor queries, LoggingServ
                 },
                 query => new XingTrResponse(TrCode, query), result =>
                 {
-                    rows = ReadRows(result, request.AccountNumber);
-                    return false;
-                }, cancellationToken, XingRequestPriority.Interactive, paged: false,
+                    rows.AddRange(ReadRows(result, request.AccountNumber));
+                    pages++;
+                    if (result.Truncated)
+                        throw new XingQueryException("response_error", "해외선물 잔고 응답이 잘렸습니다.");
+                    // CIDBQ03000 (headtype B) can signal another page without a continuation key or any rows.
+                    if (!result.IsNext) return false;
+                    var key = (result.ContinueKey ?? string.Empty).Trim('\0', ' ', '\t', '\r', '\n');
+                    if (pages >= 20 || (key.Length > 0 && !seenKeys.Add(key)))
+                        throw new XingQueryException("response_error", "해외선물 잔고 연속 조회가 완료되지 않았습니다.");
+                    return true;
+                }, cancellationToken, XingRequestPriority.Interactive, paged: true,
                 lifetime: TimeSpan.FromSeconds(25)).ConfigureAwait(false);
-            return new(true, "해외선물 예수금과 잔고 조회를 완료했습니다.", rows);
+            return new(true, "해외선물 예수금과 잔고 조회를 완료했습니다.", rows.ToArray());
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (XingQueryException error)

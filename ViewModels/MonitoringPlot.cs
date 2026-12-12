@@ -45,11 +45,19 @@ internal sealed record MonitoringPlot(MonitoringSeries[] Panels, MonitoringSampl
         }
         // A published frame can supply a missing price history on the live board.
         // Keep it out of Frame, which is also used to compare live returns.
-        var fromPublication = board.Live && candles.Count == 0 && tape.Candles.Length == 0 &&
-            r?.Bars.Length is not > 0 && published?.Minutes == minutes &&
+        var hasPublication = published?.Minutes == minutes &&
             (published.Tape.Candles.Length > 0 || published.Research?.Bars.Length > 0);
+        var liveCandles = tape.Candles;
+        // A five-second preview usually receives just one partial bar. Preserve the
+        // labelled history for the chart while the price card still reads the live tape.
+        if (board.IsPreview && liveCandles.Length == 1 && candles.Count == 0 && r?.Bars.Length is not > 0 &&
+            (hasPublication && (published!.Tape.Candles.Length > 1 || published.Research?.Bars.Length > 1) ||
+                !hasPublication && stored?.Bars.Length > 1 && (stored.Minutes == minutes || stored.Minutes == 1440)))
+            liveCandles = [];
+        var fromPublication = board.Live && candles.Count == 0 && liveCandles.Length == 0 &&
+            r?.Bars.Length is not > 0 && hasPublication;
         var barData = fromPublication ? published!.Research : r;
-        var trades = fromPublication ? published!.Tape.Candles : tape.Candles;
+        var trades = fromPublication ? published!.Tape.Candles : liveCandles;
         var receipt = barData?.Sources.LastOrDefault(s => s.TrCode == bars)?.ReceivedAtUtc ?? barData?.ReceivedAtUtc;
         foreach (var c in barData?.Bars ?? [])
         {

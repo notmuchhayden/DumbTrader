@@ -99,6 +99,7 @@ internal sealed partial class MarketSupervisor : IDisposable
     internal SupervisorAccount[] Accounts => Volatile.Read(ref _settings).Accounts;
     internal bool AnalysisEnabled => Volatile.Read(ref _settings) is { Analysis: not null } options && IsCurrent(options);
     internal MonitoringDecisionJournal Monitoring { get; }
+    internal SupervisorUniverse? LatestScan => Volatile.Read(ref _universe);
 
     internal bool IsMonitoringCurrent(MonitoringDecision decision)
     {
@@ -219,7 +220,7 @@ internal sealed partial class MarketSupervisor : IDisposable
     internal SupervisorPipelineSummary GetPipelineSummary()
     {
         var config = Volatile.Read(ref _settings);
-        var universe = Volatile.Read(ref _universe);
+        var universe = LatestScan;
         var activeKeys = config.Accounts.Select(a => a.Key).ToHashSet(StringComparer.Ordinal);
         var activeStatuses = _rows.Where(r => activeKeys.Contains(r.Key.Account)).Select(r => r.Value).ToArray();
         var planned = activeStatuses.Count(s => s.Direction != "watch");
