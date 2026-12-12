@@ -17,6 +17,9 @@ internal static class SupervisorChecks
         using var supervisor = new MarketSupervisor(broker, analyst, store, catalog, TimeProvider.System, new LoggingService());
         var now = DateTimeOffset.UtcNow;
         var rising = Series(now, true);
+        // Some strategies require more than the broker fixture's 25 bars to initialize.
+        var warm = Enumerable.Range(0, 100).Select(i =>
+            new SupervisorBar(now.AddMinutes((i - 99) * 10), 25 + i, 26 + i, 24 + i, 25 + i, 100)).ToArray();
         foreach (var strategy in catalog.Strategies.Values)
         {
             if (string.IsNullOrWhiteSpace(strategy.EntryRule) || string.IsNullOrWhiteSpace(strategy.ExitRule) ||
@@ -25,7 +28,7 @@ internal static class SupervisorChecks
             var assignment = await catalog.AssignAsync("compile", "compile", strategy, now, CancellationToken.None);
             Check(assignment.Source.TrimStart().StartsWith("/*", StringComparison.Ordinal),
                 $"카탈로그 전략 {strategy.Id}에 파일 첫머리 상세 주석이 누락되었습니다.");
-            var evalInput = new SupervisorScriptInput(rising, 125, 1, 0, 0, 0, 0, 0, 0, true, false)
+            var evalInput = new SupervisorScriptInput(warm, 124, 1, 0, 0, 0, 0, 0, 0, true, false)
             {
                 Market = strategy.Markets[0],
                 Symbol = "TEST"
@@ -34,6 +37,8 @@ internal static class SupervisorChecks
             Check(evalInput.RecordedTraces.Count > 0, $"카탈로그 전략 {strategy.Id}가 차트 트레이스를 기록하지 않았습니다.");
         }
         await VerifyNewCatalogStrategiesAsync(catalog, now);
+        await ExistingSupervisorChecks.RunAsync(catalog);
+        await SupervisorEntryChecks.RunAsync(catalog);
         store.Assign(await catalog.AssignAsync(Broker.Future.Key, Broker.Contract.Id, catalog.Strategies["trend-short"], now,
             CancellationToken.None));
 
@@ -113,11 +118,11 @@ internal static class SupervisorChecks
         Check(mrOrder is { Side: SupervisorOrderSide.Buy, Tag: "mean-reversion-entry" }, "mean-reversion-long enters on oversold bullish bounce");
 
         // 4. pullback-short: 하락 추세 중 반등 후 직전봉 저가 이탈 매도
-        var pbShortBars = Enumerable.Range(0, 18)
+        var pbShortBars = Enumerable.Range(0, 19)
             .Select(i =>
             {
-                var p = 120m - i * 0.8m;
-                return new SupervisorBar(now.AddMinutes((i - 19) * 5), p + 0.2m, p + 0.4m, p - 0.4m, p, 100);
+                var p = 120.8m - i * 0.8m;
+                return new SupervisorBar(now.AddMinutes((i - 20) * 5), p + 0.2m, p + 0.4m, p - 0.4m, p, 100);
             })
             .Append(new SupervisorBar(now.AddMinutes(-5), 106.0m, 108.5m, 105.8m, 107.8m, 100))
             .Append(new SupervisorBar(now, 107.5m, 107.6m, 104.5m, 105.0m, 130))
@@ -128,9 +133,10 @@ internal static class SupervisorChecks
         Check(pbShortOrder is { Side: SupervisorOrderSide.Sell, Tag: "pullback-short-entry" }, "pullback-short enters on bearish pullback breakdown");
 
         // 5. range-short: 20봉 박스 상단 20% 구간에서 매도 진입
-        var rangeShortBars = Enumerable.Range(0, 20)
+        var rangeShortBars = Enumerable.Range(0, 19)
             .Select(i => new SupervisorBar(now.AddMinutes((i - 20) * 10), 100m, 110m, 90m, 100m, 100))
-            .Append(new SupervisorBar(now, 107m, 109.5m, 106.5m, 109.0m, 100))
+            .Append(new SupervisorBar(now.AddMinutes(-10), 108m, 110m, 107.5m, 109.5m, 100))
+            .Append(new SupervisorBar(now, 109.5m, 109.8m, 108.5m, 109.0m, 100))
             .ToArray();
         var rangeShortOrder = await catalog.EvaluateAsync(
             await catalog.AssignAsync("t", "t", catalog.Strategies["range-short"], now, CancellationToken.None),

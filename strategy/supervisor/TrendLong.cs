@@ -5,9 +5,10 @@
  *            상승 추세 구간에 추종 진입하고, 20봉선 이탈 또는 데드크로스 시 청산한다.
  * ----------------------------------------------------------------------------
  * [진입 조건 (EnterLong)]
- *  - CanEnterLong == true, 미보유, 미체결 없음, 스프레드 <= 0.5%, 장중 국내주식 15:10 이전
- *  - 종가 > MA(5) > MA(20) 정배열 & 20봉선 비하락 기울기(MA20 >= 직전 MA20)
+ *  - CanEnterLong == true, 미보유, 미체결 없음, 스프레드 미제공 또는 0.5% 이하, 국내주식 분봉은 15:10~15:35 KST 제외
+ *  - 종가 > MA(5) > MA(20) 정배열 & 20봉선 상승(21봉 이상, MA20 > 직전 MA20)
  *  - 단기 과열 이격 제한: 종가 <= MA(20) * 1.12
+ *  - 손절가와 지정가는 양수이며 손절가는 종가와 매수 지정가보다 낮아야 한다.
  *
  * [청산 / 호스트 보호 조건]
  *  - 스크립트 청산: 종가 < MA(20) 또는 MA(5) < MA(20)
@@ -29,9 +30,6 @@ if (close <= 0)
 
 var fast = Bars.TakeLast(5).Average(bar => bar.Close);
 var slow = Bars.TakeLast(20).Average(bar => bar.Close);
-var prevSlow = Bars.Length >= 21
-    ? Bars.Skip(Bars.Length - 21).Take(20).Average(bar => bar.Close)
-    : slow;
 var disparityPct = slow > 0 ? (close / slow - 1m) * 100m : 0m;
 var aligned = close > fast && fast > slow;
 
@@ -49,13 +47,16 @@ var isIntraday = (latest.ClosedAt - Bars[^2].ClosedAt) <= TimeSpan.FromHours(1);
 var kst = latest.ClosedAt.ToOffset(TimeSpan.FromHours(9)).TimeOfDay;
 var closingWindow = IsStock && isIntraday && kst >= new TimeSpan(15, 10, 0) && kst <= new TimeSpan(15, 35, 0);
 var entryGuardOk = (SpreadPercent is null or <= 0.5m) && !closingWindow;
-var slopeOk = slow >= prevSlow;
+// 두 MA20의 공통 19봉을 빼면 신규 종가와 빠지는 종가만 남는다.
+var slopeOk = Bars.Length >= 21 && close > Bars[^21].Close;
 var notOverextended = close <= slow * 1.12m;
 
 if (CanEnterLong && LongQuantity == 0 && ShortQuantity == 0 &&
     entryGuardOk && aligned && slopeOk && notOverextended)
 {
-    var safeStop = slow < close ? slow : close * 0.98m;
+    var safeStop = slow;
+    if (safeStop <= 0 || safeStop >= Math.Min(close, BuyLimit))
+        return null;
     Trace("상승 추세 진입", StrategyTraceKind.Condition, close, $"이격 {disparityPct:+0.00;-0.00;0.00}% · 손절 {safeStop:G8}");
     return EnterLong(stopLossPrice: safeStop, trailingStopPercent: 2.5m, allocationHint: 1.0m, tag: "trend-entry");
 }

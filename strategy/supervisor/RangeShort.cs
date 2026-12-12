@@ -5,9 +5,11 @@
  *            하단 20% 구간 도달 시 익절하거나 박스 상단 돌파 시 손절한다.
  * ----------------------------------------------------------------------------
  * [진입 조건 (EnterShort)]
- *  - CanEnterShort == true, 미보유, 미체결 없음, 스프레드 <= 0.5%
- *  - 직전 20봉 박스폭 > TickSize * 4
+ *  - CanEnterShort == true, 미보유, 미체결 없음, 스프레드 미제공 또는 0.5% 이하
+ *  - 직전 20봉 박스폭 > TickSize * 4, 음봉이며 직전 종가보다 하락
+ *  - 지정가도 진입 구간 안에 있고 목표까지 최소 4틱 및 초기 손절폭 이상
  *  - 종가가 박스 상단-20% ~ 박스 상단 구간에 위치
+ *  - 손절가와 지정가는 양수이며 손절가는 종가와 매도 지정가보다 높아야 한다.
  *
  * [청산 / 호스트 보호 조건]
  *  - 스크립트 청산: 종가 > 박스 상단(손절) 또는 종가 <= 박스 하단+20%(익절)
@@ -30,8 +32,6 @@ var previous = Bars.Skip(Bars.Length - 21).Take(20).ToArray();
 var lower = previous.Min(bar => bar.Low);
 var upper = previous.Max(bar => bar.High);
 var width = upper - lower;
-if (width <= TickSize * 4)
-    return null;
 
 var sellFloor = upper - width * 0.2m;
 var buyTarget = lower + width * 0.2m;
@@ -51,10 +51,15 @@ if (ShortQuantity > 0 && (close > upper || close <= buyTarget))
 }
 
 var spreadOk = SpreadPercent is null or <= 0.5m;
-if (CanEnterShort && LongQuantity == 0 && ShortQuantity == 0 && spreadOk && inSellZone)
+if (!IsStock && CanEnterShort && LongQuantity == 0 && ShortQuantity == 0 && spreadOk &&
+    width > TickSize * 4 && inSellZone && SellLimit <= upper && SellLimit >= sellFloor &&
+    close < Bars[^1].Open && close < Bars[^2].Close)
 {
-    var stop = upper + width * 0.15m;
-    var safeStop = stop > close ? stop : close * 1.015m;
+    var safeStop = upper + width * 0.15m;
+    if (SellLimit <= 0 || safeStop <= Math.Max(close, SellLimit))
+        return null;
+    if (SellLimit - buyTarget < Math.Max(4m * TickSize, safeStop - SellLimit))
+        return null;
     Trace("박스 상단 숏 진입", StrategyTraceKind.Condition, close, $"박스폭 {widthPct:F2}% · 손절 {safeStop:G8}");
     return EnterShort(stopLossPrice: safeStop, trailingStopPercent: 1.8m, allocationHint: 0.85m, tag: "range-short-sell");
 }

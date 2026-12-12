@@ -5,9 +5,10 @@
  *            유지될 때 추세 추종 매도 진입하고, 20봉선 상향 돌파 시 청산한다.
  * ----------------------------------------------------------------------------
  * [진입 조건 (EnterShort)]
- *  - CanEnterShort == true, 미보유, 미체결 없음, 스프레드 <= 0.5%
- *  - 종가 < MA(5) < MA(20) 역배열 & 20봉선 비상승 기울기(MA20 <= 직전 MA20)
+ *  - CanEnterShort == true, 미보유, 미체결 없음, 스프레드 미제공 또는 0.5% 이하
+ *  - 종가 < MA(5) < MA(20) 역배열 & 20봉선 하락(21봉 이상, MA20 < 직전 MA20)
  *  - 단기 과매도 추격 제한: 종가 >= MA(20) * 0.88
+ *  - 손절가와 지정가는 양수이며 손절가는 종가와 매도 지정가보다 높아야 한다.
  *
  * [청산 / 호스트 보호 조건]
  *  - 스크립트 청산: 종가 > MA(20) 또는 MA(5) > MA(20)
@@ -28,9 +29,6 @@ if (close <= 0)
 
 var fast = Bars.TakeLast(5).Average(bar => bar.Close);
 var slow = Bars.TakeLast(20).Average(bar => bar.Close);
-var prevSlow = Bars.Length >= 21
-    ? Bars.Skip(Bars.Length - 21).Take(20).Average(bar => bar.Close)
-    : slow;
 var disparityPct = slow > 0 ? (close / slow - 1m) * 100m : 0m;
 var aligned = close < fast && fast < slow;
 
@@ -45,13 +43,16 @@ if (ShortQuantity > 0 && (close > slow || fast > slow))
 }
 
 var spreadOk = SpreadPercent is null or <= 0.5m;
-var slopeOk = slow <= prevSlow;
+// 두 MA20의 공통 19봉을 빼면 신규 종가와 빠지는 종가만 남는다.
+var slopeOk = Bars.Length >= 21 && close < Bars[^21].Close;
 var notOverextended = close >= slow * 0.88m;
 
-if (CanEnterShort && LongQuantity == 0 && ShortQuantity == 0 &&
+if (!IsStock && CanEnterShort && LongQuantity == 0 && ShortQuantity == 0 &&
     spreadOk && aligned && slopeOk && notOverextended)
 {
-    var safeStop = slow > close ? slow : close * 1.02m;
+    var safeStop = slow;
+    if (SellLimit <= 0 || safeStop <= Math.Max(close, SellLimit))
+        return null;
     Trace("하락 추세 숏 진입", StrategyTraceKind.Condition, close, $"이격 {disparityPct:+0.00;-0.00;0.00}% · 손절 {safeStop:G8}");
     return EnterShort(stopLossPrice: safeStop, trailingStopPercent: 2.5m, allocationHint: 1.0m, tag: "trend-short-entry");
 }

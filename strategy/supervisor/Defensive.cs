@@ -7,6 +7,7 @@
  * ----------------------------------------------------------------------------
  * [진입 조건]            없음 (보유 포지션 전용)
  * [청산 조건]
+ *  - 5봉 미만에는 유효한 평단가 이탈만 검사한다.
  *  - 롱 보유 시: 종가 < 5봉 평균 또는 (AveragePrice > 0 && 종가 < AveragePrice) → 즉시 청산
  *  - 숏 보유 시: 종가 > 5봉 평균 또는 (AveragePrice > 0 && 종가 > AveragePrice) → 즉시 청산
  *
@@ -16,15 +17,15 @@
  *  - Condition : 방어 청산 발동 시점 기호
  * ============================================================================ */
 
-if (Bars.Length < 5 || PendingBuy > 0 || PendingSell > 0)
+if (Bars.Length == 0 || PendingBuy > 0 || PendingSell > 0)
     return null;
 
 var close = Bars[^1].Close;
 if (close <= 0)
     return null;
 
-var average = Bars.TakeLast(5).Average(bar => bar.Close);
-Trace("단기 방어선(MA5)", StrategyTraceKind.Line, average);
+var average = Bars.Length >= 5 ? Bars.TakeLast(5).Average(bar => bar.Close) : (decimal?)null;
+if (average.HasValue) Trace("단기 방어선(MA5)", StrategyTraceKind.Line, average);
 if (AveragePrice > 0)
     Trace("보유 평단가", StrategyTraceKind.Step, AveragePrice);
 

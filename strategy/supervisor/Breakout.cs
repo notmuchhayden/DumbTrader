@@ -5,9 +5,10 @@
  *            직전 5봉 저가 지지선 이탈 또는 2.2% 트레일링 스탑으로 청산한다.
  * ----------------------------------------------------------------------------
  * [진입 조건 (EnterLong)]
- *  - CanEnterLong == true, 미보유, 미체결 없음, 스프레드 <= 0.5%, 장중 국내주식 15:10 이전
- *  - 종가 > 직전 20봉 최고가 & 양봉 이상(Close >= Open) & 과열 이격 제한(<= 상단 * 1.06)
- *  - 거래량 >= 직전 20봉 평균 거래량 * 1.0배 (거래량 급감 가짜 돌파 회피)
+ *  - CanEnterLong == true, 미보유, 미체결 없음, 스프레드 미제공 또는 0.5% 이하, 국내주식 분봉은 15:10~15:35 KST 제외
+ *  - 종가 > 직전 20봉 최고가 & 양봉, 윗꼬리 <= 고저폭 40% & 과열 이격 제한(<= 상단 * 1.06)
+ *  - 거래량 >= 직전 20봉 평균 거래량 * 1.0배 (평균 > 0)
+ *  - 손절가와 지정가는 양수이며 손절가는 종가와 매수 지정가보다 낮아야 한다.
  *
  * [청산 / 호스트 보호 조건]
  *  - 스크립트 청산: 종가 < 직전 5봉 최저가
@@ -31,7 +32,10 @@ var previous = Bars.Skip(Bars.Length - 21).Take(20).ToArray();
 var upper = previous.Max(bar => bar.High);
 var support = previous.TakeLast(5).Min(bar => bar.Low);
 var avgVol = previous.Average(bar => (decimal)bar.Volume);
-var relVol = avgVol > 0 ? latest.Volume / avgVol : 1.0m;
+var relVol = avgVol > 0 ? latest.Volume / avgVol : 0m;
+var candleRange = latest.High - latest.Low;
+var wick = latest.High - close;
+var confirmed = close > latest.Open && candleRange > 0 && wick >= 0 && wick <= candleRange * 0.4m;
 
 Trace("20봉 돌파선", StrategyTraceKind.Step, upper);
 Trace("5봉 지지선", StrategyTraceKind.Step, support);
@@ -47,13 +51,15 @@ var isIntraday = (latest.ClosedAt - Bars[^2].ClosedAt) <= TimeSpan.FromHours(1);
 var kst = latest.ClosedAt.ToOffset(TimeSpan.FromHours(9)).TimeOfDay;
 var closingWindow = IsStock && isIntraday && kst >= new TimeSpan(15, 10, 0) && kst <= new TimeSpan(15, 35, 0);
 var entryGuardOk = (SpreadPercent is null or <= 0.5m) && !closingWindow;
-var volumeOk = avgVol <= 0 || latest.Volume >= avgVol;
+var volumeOk = avgVol > 0 && latest.Volume >= avgVol;
 var notOverextended = close <= upper * 1.06m;
 
 if (CanEnterLong && LongQuantity == 0 && ShortQuantity == 0 &&
-    entryGuardOk && close > upper && latest.Close >= latest.Open && volumeOk && notOverextended)
+    entryGuardOk && close > upper && confirmed && volumeOk && notOverextended)
 {
-    var safeStop = support < close ? support : close * 0.98m;
+    var safeStop = support;
+    if (safeStop <= 0 || safeStop >= Math.Min(close, BuyLimit))
+        return null;
     Trace("20봉 고점 돌파 진입", StrategyTraceKind.Condition, close, $"거래량 {relVol:F2}x · 손절 {safeStop:G8}");
     return EnterLong(stopLossPrice: safeStop, trailingStopPercent: 2.2m, allocationHint: 1.1m, tag: "breakout-entry");
 }

@@ -6,9 +6,11 @@
  *            회귀 시 익절하거나 직전 3봉 최저가 이탈 시 즉시 손절한다.
  * ----------------------------------------------------------------------------
  * [진입 조건 (EnterLong)]
- *  - CanEnterLong == true, 미보유, 미체결 없음, 스프레드 <= 0.5%, 장중 국내주식 15:10 이전
+ *  - CanEnterLong == true, 미보유, 미체결 없음, 스프레드 미제공 또는 0.5% 이하, 국내주식 분봉은 15:10~15:35 KST 제외
  *  - 직전 봉 RSI(14) <= 32 또는 직전 봉 저가 <= 20봉 볼린저 하단(2σ)
  *  - 현재 봉 양봉(Close > Open) & 종가 > 직전 종가 & 종가 < 20봉 중심선
+ *  - 매수 지정가에서 중심선까지 최소 4틱 및 초기 손절폭 이상
+ *  - 손절가와 지정가는 양수이며 손절가는 종가와 매수 지정가보다 낮아야 한다.
  *
  * [청산 / 호스트 보호 조건]
  *  - 스크립트 청산: 종가 >= 20봉 중심선(익절) 또는 종가 < 직전 3봉 최저가(손절)
@@ -74,8 +76,11 @@ if (CanEnterLong && LongQuantity == 0 && ShortQuantity == 0 &&
     entryGuardOk && oversold &&
     close > latest.Open && close > prev.Close && close < mean)
 {
-    var stop = swingLow - TickSize;
-    var safeStop = stop > 0 && stop < close ? stop : close * 0.985m;
+    var safeStop = swingLow - TickSize;
+    if (safeStop <= 0 || safeStop >= Math.Min(close, BuyLimit))
+        return null;
+    if (mean - BuyLimit < Math.Max(4m * TickSize, BuyLimit - safeStop))
+        return null;
     Trace("과매도 반등 진입", StrategyTraceKind.Condition, close, $"직전RSI {prevRsi:F1} · 손절 {safeStop:G8}");
     return EnterLong(stopLossPrice: safeStop, trailingStopPercent: 1.5m, allocationHint: 0.8m, tag: "mean-reversion-entry");
 }

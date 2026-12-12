@@ -5,13 +5,15 @@
  *            눌린 뒤, 평균 거래량 이상을 동반한 양봉으로 VWAP을 회복할 때 진입한다.
  * ----------------------------------------------------------------------------
  * [진입 조건 (EnterLong)]
- *  - CanEnterLong == true, 미보유, 미체결 없음, 스프레드 <= 0.5%, 장중 국내주식 15:10 이전
- *  - 직전 봉 저가 <= VWAP * 1.003 (VWAP 터치/눌림 확인)
- *  - 현재 봉 양봉(Close > Open) & 종가 > VWAP & 거래량 >= 직전 10봉 평균 거래량
+ *  - CanEnterLong == true, 미보유, 미체결 없음, 스프레드 미제공 또는 0.5% 이하, 국내주식 분봉은 15:10~15:35 KST 제외
+ *  - 직전 봉 저가 <= 현재 비교 구간에서 이번 봉을 제외한 VWAP * 1.003
+ *  - 현재 봉 양봉(Close > Open) & 종가 > VWAP & 거래량 >= 직전 10봉 평균 거래량 (평균 > 0)
+ *  - 거래량 양수 봉만 가중, VWAP 미산출 시에도 4봉 저가 청산 가능
+ *  - 손절가와 지정가는 양수이며 손절가는 종가와 매수 지정가보다 낮아야 한다.
  *
  * [청산 / 호스트 보호 조건]
  *  - 스크립트 청산: 종가 < VWAP * 0.995 또는 종가 < 직전 4봉 최저가
- *  - 호스트 보호  : stopLossPrice = Min(VWAP*0.995, 4봉 저가), trailing = 1.8%, allocationHint = 0.95
+ *  - 호스트 보호  : stopLossPrice = Max(VWAP*0.995, 4봉 저가), trailing = 1.8%, allocationHint = 0.95
  *
  * [차트 시각화 (Trace)]
  *  - Line      : VWAP
@@ -35,28 +37,32 @@ var vwapSource = sessionBars.Length >= 5 ? sessionBars : Bars.TakeLast(Math.Min(
 
 decimal pvSum = 0m;
 decimal volSum = 0m;
-foreach (var bar in vwapSource)
+foreach (var bar in vwapSource.SkipLast(1))
 {
-    var typical = (bar.High + bar.Low + bar.Close) / 3m;
-    var vol = Math.Max(bar.Volume, 1L);
-    pvSum += typical * vol;
-    volSum += vol;
+    if (bar.Volume <= 0) continue;
+    pvSum += (bar.High + bar.Low + bar.Close) / 3m * bar.Volume;
+    volSum += bar.Volume;
 }
-if (volSum <= 0)
-    return null;
 
-var vwap = pvSum / volSum;
+var priorVwap = volSum > 0 ? pvSum / volSum : 0m;
+if (latest.Volume > 0)
+{
+    pvSum += (latest.High + latest.Low + latest.Close) / 3m * latest.Volume;
+    volSum += latest.Volume;
+}
+var vwap = volSum > 0 ? pvSum / volSum : 0m;
 var recentLow = Bars.Skip(Bars.Length - 5).Take(4).Min(bar => bar.Low);
 var avgVol = Bars.Skip(Bars.Length - 11).Take(10).Average(bar => (decimal)bar.Volume);
-var relVol = avgVol > 0 ? latest.Volume / avgVol : 1.0m;
+var relVol = avgVol > 0 ? latest.Volume / avgVol : 0m;
 
-Trace("VWAP", StrategyTraceKind.Line, vwap);
+if (vwap > 0) Trace("VWAP", StrategyTraceKind.Line, vwap);
 Trace("4봉 지지선", StrategyTraceKind.Step, recentLow);
-Trace("VWAP 상방 수급", StrategyTraceKind.Band, close > vwap ? 1m : 0m, $"거래량 {relVol:F2}x");
+Trace("VWAP 상방 수급", StrategyTraceKind.Band, vwap > 0 && close > vwap ? 1m : 0m, $"거래량 {relVol:F2}x");
 
 if (LongQuantity > 0 && SellableQuantity > 0 && (close < vwap * 0.995m || close < recentLow))
 {
-    Trace("VWAP 이탈 손절", StrategyTraceKind.Condition, close, $"VWAP {vwap:G8} · 지지 {recentLow:G8}");
+    Trace("VWAP 이탈 손절", StrategyTraceKind.Condition, close,
+        close < recentLow ? $"4봉 저가 {recentLow:G8} 이탈" : $"VWAP {vwap:G8} 대비 0.5% 이탈");
     return ExitLong(tag: "vwap-reclaim-exit");
 }
 
@@ -67,11 +73,12 @@ var entryGuardOk = (SpreadPercent is null or <= 0.5m) && !closingWindow;
 
 if (CanEnterLong && LongQuantity == 0 && ShortQuantity == 0 &&
     entryGuardOk &&
-    prev.Low <= vwap * 1.003m && close > vwap && close > latest.Open &&
-    (avgVol <= 0 || latest.Volume >= avgVol))
+    priorVwap > 0 && prev.Low <= priorVwap * 1.003m && close > vwap && close > latest.Open &&
+    avgVol > 0 && latest.Volume >= avgVol)
 {
-    var stop = Math.Min(vwap * 0.995m, recentLow);
-    var safeStop = stop < close ? stop : close * 0.988m;
+    var safeStop = Math.Max(vwap * 0.995m, recentLow);
+    if (safeStop <= 0 || safeStop >= Math.Min(close, BuyLimit))
+        return null;
     Trace("VWAP 지지 반등 진입", StrategyTraceKind.Condition, close, $"거래량 {relVol:F2}x · 손절 {safeStop:G8}");
     return EnterLong(stopLossPrice: safeStop, trailingStopPercent: 1.8m, allocationHint: 0.95m, tag: "vwap-reclaim-entry");
 }

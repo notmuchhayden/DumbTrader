@@ -8,6 +8,26 @@ using DumbTrader.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
+if (args is ["--existing-replay", var existingDatabase])
+{
+    var path = Path.GetFullPath(existingDatabase);
+    await SignalStrategyChecks.ReplayExistingAsync(path);
+    await SupervisorCatalogReplay.RunAsync(path, existing: true);
+    return;
+}
+
+if (args is ["--supervisor-replay", var supervisorDatabase])
+{
+    await SupervisorCatalogReplay.RunAsync(Path.GetFullPath(supervisorDatabase));
+    return;
+}
+
+if (args is ["--signal-strategies"] or ["--signal-strategies", _])
+{
+    await SignalStrategyChecks.RunAsync(args.ElementAtOrDefault(1));
+    return;
+}
+
 if (args is ["--xing-queries"] or ["--xing-resource-load"] or ["--market-research"])
 {
     try { await XingQueryChecks.RunAsync(args is ["--xing-resource-load"], args is ["--market-research"]); }

@@ -5,8 +5,10 @@
  *            직전 5봉 최고가 돌파 또는 2.2% 트레일링 스탑으로 손절·익절한다.
  * ----------------------------------------------------------------------------
  * [진입 조건 (EnterShort)]
- *  - CanEnterShort == true, 미보유, 미체결 없음, 스프레드 <= 0.5%
- *  - 종가 < 직전 20봉 최저가 & 음봉 이하(Close <= Open) & 과도 급락 제한(>= 하단 * 0.94)
+ *  - CanEnterShort == true, 미보유, 미체결 없음, 스프레드 미제공 또는 0.5% 이하
+ *  - 종가 < 직전 20봉 최저가 & 음봉, 아래꼬리 <= 고저폭 40% & 과도 급락 제한(>= 하단 * 0.94)
+ *  - 거래량 >= 직전 20봉 평균 거래량 (평균 > 0)
+ *  - 손절가와 지정가는 양수이며 손절가는 종가와 매도 지정가보다 높아야 한다.
  *
  * [청산 / 호스트 보호 조건]
  *  - 스크립트 청산: 종가 > 직전 5봉 최고가
@@ -30,7 +32,10 @@ var previous = Bars.Skip(Bars.Length - 21).Take(20).ToArray();
 var lower = previous.Min(bar => bar.Low);
 var resistance = previous.TakeLast(5).Max(bar => bar.High);
 var avgVol = previous.Average(bar => (decimal)bar.Volume);
-var relVol = avgVol > 0 ? latest.Volume / avgVol : 1.0m;
+var relVol = avgVol > 0 ? latest.Volume / avgVol : 0m;
+var candleRange = latest.High - latest.Low;
+var wick = close - latest.Low;
+var confirmed = close < latest.Open && candleRange > 0 && wick >= 0 && wick <= candleRange * 0.4m;
 
 Trace("20봉 하단 이탈선", StrategyTraceKind.Step, lower);
 Trace("5봉 저항선", StrategyTraceKind.Step, resistance);
@@ -45,10 +50,13 @@ if (ShortQuantity > 0 && close > resistance)
 var spreadOk = SpreadPercent is null or <= 0.5m;
 var notOverextended = close >= lower * 0.94m;
 
-if (CanEnterShort && LongQuantity == 0 && ShortQuantity == 0 &&
-    spreadOk && close < lower && latest.Close <= latest.Open && notOverextended)
+if (!IsStock && CanEnterShort && LongQuantity == 0 && ShortQuantity == 0 &&
+    spreadOk && close < lower && confirmed && notOverextended &&
+    avgVol > 0 && latest.Volume >= avgVol)
 {
-    var safeStop = resistance > close ? resistance : close * 1.02m;
+    var safeStop = resistance;
+    if (SellLimit <= 0 || safeStop <= Math.Max(close, SellLimit))
+        return null;
     Trace("하단 이탈 숏 진입", StrategyTraceKind.Condition, close, $"거래량 {relVol:F2}x · 손절 {safeStop:G8}");
     return EnterShort(stopLossPrice: safeStop, trailingStopPercent: 2.2m, allocationHint: 1.0m, tag: "breakout-short-entry");
 }

@@ -217,6 +217,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                    - Regime이 Weakness/TrendDown으로 전환됐거나 악재 공시·뉴스가 확인되면 즉시 sell + defensive 전략으로 보호 청산한다.
                    - 보유 포지션이 충분한 수익권에 안착했고 단기 과열·고점권에 근접했다면 hold(또는 sell) + profit-lock으로 수익 반납을 방어한다.
                    - 상승 추세·눌림목이 유효하면 보유 관리를 지원하는 전략(hold 또는 기존 전략)을 유지한다.
+                   - 아래 진입 전략의 보유 관리 시 최초 신호가 사라졌다는 이유만으로 전략을 변경하지 않는다. 해당 방향의 ExitRule과 보호선을 우선 확인하고 신규 반대 방향으로 바로 전환하지 않는다.
                 3. 국면(Regime) × 전략(Strategies) 정밀 매칭 (AvoidWhen 엄수):
                    - 각 전략의 EntryRule, ExitRule, BestFor, AvoidWhen을 반드시 대조한다.
                    - OpeningBreakout/Breakout/SqueezeBreakout: 돌파 국면에 우선 사용(변동성 수축 후 거래량 급증 돌파는 squeeze-breakout)하되, 20봉 위치가 100%를 넘는 것은 고점 돌파의 정의다. 위치만으로 배제하지 않는다. 당일 이미 과열(+15% 이상 급등)되었다면 추격 대신 pullback-long, vwap-reclaim 또는 watch를 선택한다.
@@ -224,6 +225,12 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                    - TrendLong: 정배열 상승 추세 초입~중반에 선택한다.
                    - Range/MeanReversionLong: Range 국면에서 박스 폭이 충분(BoxWidthPct >= 3%)하고 하단 부근이면 range, 단기 과매도(RSI/볼린저 하단) 투매 후 양봉 반전은 mean-reversion-long을 선택한다(악재 급락 추격 금지).
                    - TrendShort/BreakoutShort/PullbackShort/RangeShort: 해외선물(OFuture) 하락 추세·하단 이탈·하락 되돌림·박스 상단 저항 시에만 선택한다(국내주식 불가).
+                   - 지속 상승에서 고른 상승 빈도는 drift-breadth, 저거래량 상승은 quiet-advance, 회귀선 부근은 regression-trend, 변동성 안정은 volatility-budget을 비교한다.
+                   - 횡보 후 방향 효율 상승은 path-efficiency, 방향 강도 가속은 directional-strength, 최대 매물대 돌파는 volume-node, 이중 바닥 목선 돌파는 double-bottom을 검토한다.
+                   - 수급 전환에서 종가 위치 개선은 chaikin-pressure, OBV와 가격의 괴리는 obv-disagreement, 매도 압력 해소는 force-recovery, 국내주식 추정 매입원가 돌파는 inventory-overhang을 검토한다.
+                   - 지지선 이탈 후 재시험은 spring-test, 하락 뒤 양봉 장악은 engulfing-turn을 검토한다. 상품선물 급락 후 반등이 확인된 경우에만 downside-skew를 검토한다.
+                   - 해외선물 숏에서 신저점 전환은 aroon-transition, 하락 가속은 scaled-macd, 저항 돌파 실패는 failed-auction, 상방 갭 반락은 gap-exhaustion, 반전 성향이 강한 박스 상단은 variance-fade에 대응한다.
+                   - 권장 주기(IntervalMinutes)와 관측 주기를 대조하고, 관측하지 않은 지표값을 추정해 근거로 제시하지 않는다.
                 4. 근거(Evidence) 검증 규칙:
                    - buy는 신규 매수 우선, sell은 보유 축소·청산 우선, short는 해외선물 신규 매도 우선, hold는 보유 관리, watch는 관망이다.
                    - buy/short 선택 시에는 반드시 SupportsEntry == true인 market/... 또는 tr/... 근거 ID를 EvidenceIds에 포함한다.

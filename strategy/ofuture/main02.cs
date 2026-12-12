@@ -24,8 +24,13 @@
  * [수량 결정 (포지션 사이징)]
  *  - 진입 수량: 가용 자본(SeedMoney)의 25% 증거금 한도 내 계약 수 (최소 1계약)
  *  - 청산 수량: 현재 보유 계약 수(PositionQuantity) 전량
+ *  - 일반 OVC 틱은 신호 기준 가상 포지션을 추적한다. 청산은 진입 당일에도 허용하며
+ *    동일 봉 중복 진입과 청산 직후 같은 봉 재진입은 막는다.
+ *  - 시뮬레이션은 포지션이 확인된 첫 봉 시가를 진입 기준으로 삼는다.
+ *    보유 중 추적 손절선을 불리한 방향으로 늦추지 않는다.
  *
  * [사용 데이터]
+ *  - 과거 봉은 거래량 양수인 것만 사용. 실시간 일봉 거래량은 누적 TotalQuantity 사용.
  *  - DB (OFutureDailyBars / OFutureMinuteBars): 최초 1회 과거 최대 120봉 로드
  *  - 메모리(실시간 전용): App.ServiceProvider 경유 OFutureRealDataService.GetLatestOrderBook
  *                         조회로 호가 잔량 비율을 차트 툴팁에 보조 표시
@@ -39,6 +44,7 @@
  *
  * [주요 파라미터]
  *  - fastPeriod = 9, midPeriod = 21, slowPeriod = 50, atrPeriod = 14
+ *  - 최초 손절과 목표는 진입 신호의 ATR로 고정. 추적 손절은 매 봉 최신 ATR로 갱신.
  *  - initialStopAtr = 1.8, trailingStopAtr = 2.0, profitTargetAtr = 3.2
  * ============================================================================ */
 
@@ -60,12 +66,20 @@ if (!double.IsFinite(price) || price <= 0)
 }
 
 // 1. 봉 주기 및 현재 봉 식별 키
-var interval = CompletedBarIntervalMinutes ?? 0;
-var barDate = string.IsNullOrWhiteSpace(RealData.OverseasDate)
-    ? SimulationDate.ToString("yyyyMMdd")
+var completed = CompletedBarIntervalMinutes ?? RealData.SimulationIntervalMinutes;
+var live = !IsSimulation && !completed.HasValue;
+var interval = completed ?? 0;
+var barDate = string.IsNullOrWhiteSpace(RealData.OverseasDate) && SimulationDate != default
+    ? SimulationDate.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture)
     : RealData.OverseasDate;
-var barTime = string.IsNullOrWhiteSpace(RealData.TradeTime) ? "000000" : RealData.TradeTime;
+var barTime = interval == 0 ? "000000" : RealData.TradeTime;
+if (!DateTime.TryParseExact(barDate + barTime, "yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture,
+        System.Globalization.DateTimeStyles.None, out _))
+    return new ScriptResult(true, "HOLD", 0);
 var barKey = interval == 0 ? barDate : $"{barDate}_{barTime}";
+if (Context.TryGetValue(keyPrefix + "LastKey", out var previousKey) &&
+    previousKey is string key && string.CompareOrdinal(barKey, key) < 0)
+    return new ScriptResult(true, "HOLD", 0);
 
 // 2. 최초 1회 DB 과거 봉 로드 (미래 참조 차단)
 if (!Context.TryGetValue(keyPrefix + "Bars", out var barsObj) ||
@@ -77,7 +91,7 @@ if (!Context.TryGetValue(keyPrefix + "Bars", out var barsObj) ||
         if (interval == 0)
         {
             var rows = DbContext.OFutureDailyBars
-                .Where(x => x.Symbol == Contract.Symbol && x.SourceTrCode == "o3108" && x.QueryType == "0"
+                .Where(x => x.Symbol == Contract.Symbol && x.Volume > 0 && x.SourceTrCode == "o3108" && x.QueryType == "0"
                          && string.Compare(x.TradeDate, barDate) < 0)
                 .OrderByDescending(x => x.TradeDate)
                 .Take(historyCapacity)
@@ -89,7 +103,7 @@ if (!Context.TryGetValue(keyPrefix + "Bars", out var barsObj) ||
         else
         {
             var rows = DbContext.OFutureMinuteBars
-                .Where(x => x.Symbol == Contract.Symbol && x.IntervalMinutes == interval
+                .Where(x => x.Symbol == Contract.Symbol && x.Volume > 0 && x.IntervalMinutes == interval
                          && (string.Compare(x.TradeDate, barDate) < 0
                              || (x.TradeDate == barDate && string.Compare(x.TradeTime, barTime) < 0)))
                 .OrderByDescending(x => x.TradeDate).ThenByDescending(x => x.TradeTime)
@@ -106,19 +120,20 @@ if (!Context.TryGetValue(keyPrefix + "Bars", out var barsObj) ||
 
 // 3. 현재 봉 반영
 var curOpen = double.IsFinite(RealData.Open) && RealData.Open > 0 ? RealData.Open : price;
-var curHigh = double.IsFinite(RealData.High) && RealData.High > 0 ? Math.Max(RealData.High, price) : price;
-var curLow = double.IsFinite(RealData.Low) && RealData.Low > 0 ? Math.Min(RealData.Low, price) : price;
+var curHigh = Math.Max(curOpen, double.IsFinite(RealData.High) && RealData.High > 0 ? Math.Max(RealData.High, price) : price);
+var curLow = Math.Min(curOpen, double.IsFinite(RealData.Low) && RealData.Low > 0 ? Math.Min(RealData.Low, price) : price);
+var volume = live && RealData.TotalQuantity > 0 ? RealData.TotalQuantity : RealData.TradeQuantity;
 var sameBar = Context.TryGetValue(keyPrefix + "LastKey", out var lk) && lk is string lastKey && lastKey == barKey;
 
 if (sameBar && bars.Count > 0)
 {
     var prev = bars[bars.Count - 1];
     bars[bars.Count - 1] = (prev.Open, Math.Max(prev.High, curHigh), Math.Min(prev.Low, curLow), price,
-        Math.Max(prev.Volume, RealData.TradeQuantity));
+        Math.Max(prev.Volume, volume));
 }
 else
 {
-    bars.Add((curOpen, curHigh, curLow, price, RealData.TradeQuantity));
+    bars.Add((curOpen, curHigh, curLow, price, volume));
     Context[keyPrefix + "LastKey"] = barKey;
 }
 
@@ -134,13 +149,13 @@ if (bars.Count < slowPeriod + 2)
 }
 
 // 5. EMA(9/21/50) 및 14봉 ATR 계산
-double CalcEma(List<(double Open, double High, double Low, double Close, long Volume)> source, int period)
+double CalcEma(List<(double Open, double High, double Low, double Close, long Volume)> source, int period, int offset = 0)
 {
     var k = 2.0 / (period + 1.0);
     double ema = 0;
     for (var i = 0; i < period; i++) ema += source[i].Close;
     ema /= period;
-    for (var i = period; i < source.Count; i++)
+    for (var i = period; i < source.Count - offset; i++)
         ema = source[i].Close * k + ema * (1.0 - k);
     return ema;
 }
@@ -148,6 +163,8 @@ double CalcEma(List<(double Open, double High, double Low, double Close, long Vo
 var emaFast = CalcEma(bars, fastPeriod);
 var emaMid = CalcEma(bars, midPeriod);
 var emaSlow = CalcEma(bars, slowPeriod);
+var prevFast = CalcEma(bars, fastPeriod, 1);
+var prevSlow = CalcEma(bars, slowPeriod, 1);
 
 var trs = new List<double>(atrPeriod);
 var atrStart = Math.Max(1, bars.Count - atrPeriod);
@@ -187,16 +204,21 @@ var bullTrend = emaFast > emaMid && emaMid > emaSlow;
 var bearTrend = emaFast < emaMid && emaMid < emaSlow;
 
 var longPullbackSetup = bullTrend &&
-                        prevBar.Low <= emaFast * 1.002 &&
-                        prevBar.Low >= emaSlow &&
+                        prevBar.Low <= prevFast * 1.002 &&
+                        prevBar.Low >= prevSlow &&
                         curBar.Close > curBar.Open &&
-                        (price > prevBar.High || (prevBar.Close <= emaFast && price > emaFast));
+                        (price > prevBar.High || (prevBar.Close <= prevFast && price > emaFast));
 
 var shortPullbackSetup = bearTrend &&
-                         prevBar.High >= emaFast * 0.998 &&
-                         prevBar.High <= emaSlow &&
+                         prevBar.High >= prevFast * 0.998 &&
+                         prevBar.High <= prevSlow &&
                          curBar.Close < curBar.Open &&
-                         (price < prevBar.Low || (prevBar.Close >= emaFast && price < emaFast));
+                         (price < prevBar.Low || (prevBar.Close >= prevFast && price < emaFast));
+
+// OVC 신호에는 호스트가 실시간 포지션을 주입하지 않는다.
+var side = live && Context.TryGetValue(keyPrefix + "LiveSide", out var savedSide) && savedSide is string held
+    ? held : PositionSide;
+var alreadySignaled = Context.TryGetValue(keyPrefix + "LastSignal", out var lastSignal) && lastSignal is string last && last == barKey;
 
 // 6. 차트 시각화 구성
 var traces = new List<StrategyTraceValue>
@@ -214,40 +236,49 @@ var traces = new List<StrategyTraceValue>
 
 int CalcEntryContracts()
 {
-    if (SeedMoney > 0 && Contract is { OpeningMargin: > 0 } && double.IsFinite(Contract.OpeningMargin))
+    if (live && SeedMoney == 0) return 1;
+    if (SeedMoney > 0 && double.IsFinite(SeedMoney) && Contract is { OpeningMargin: > 0 } &&
+        double.IsFinite(Contract.OpeningMargin) && SeedMoney >= Contract.OpeningMargin)
     {
         var qty = (long)Math.Floor((SeedMoney * marginAllocation) / Contract.OpeningMargin);
         return (int)Math.Clamp(Math.Max(1L, qty), 1L, int.MaxValue);
     }
-    return 1;
+    return 0;
 }
 
-var exitQty = (int)Math.Clamp(Math.Max(1L, PositionQuantity), 1L, int.MaxValue);
-var longTrigger = bullTrend ? Math.Max(emaFast, prevBar.High) : 0.0;
-var shortTrigger = bearTrend ? Math.Min(emaFast, prevBar.Low) : 0.0;
+var entryQty = side == "FLAT" && !alreadySignaled ? CalcEntryContracts() : 0;
+var exitQty = live && Context.TryGetValue(keyPrefix + "LiveQty", out var savedQty) && savedQty is int liveQty
+    ? liveQty : (int)Math.Clamp(PositionQuantity, 1L, int.MaxValue);
+var longTrigger = !bullTrend ? 0.0 : prevBar.Close <= prevFast ? Math.Min(emaFast, prevBar.High) : prevBar.High;
+var shortTrigger = !bearTrend ? 0.0 : prevBar.Close >= prevFast ? Math.Max(emaFast, prevBar.Low) : prevBar.Low;
 var exitBoundary = emaMid;
 var action = "HOLD";
 var count = 0;
 
 // 7. 포지션 관리 및 진입/청산 결정
-if (PositionSide == "LONG")
+if (side == "LONG")
 {
-    var entry = Context.TryGetValue(keyPrefix + "Entry", out var eObj) && eObj is double se && se > 0 ? se : price;
-    var peak = Context.TryGetValue(keyPrefix + "Peak", out var pObj) && pObj is double spVal ? Math.Max(spVal, price) : price;
+    var entry = Context.TryGetValue(keyPrefix + "Entry", out var eObj) && eObj is double se && se > 0 ? se : curOpen;
+    var peak = Context.TryGetValue(keyPrefix + "Peak", out var pObj) && pObj is double spVal ? Math.Max(spVal, price) : Math.Max(curOpen, price);
     Context[keyPrefix + "Entry"] = entry;
+    var entryAtr = Context.TryGetValue(keyPrefix + "EntryAtr", out var savedAtr) && savedAtr is double firstAtr && firstAtr > 0 ? firstAtr : atr;
+    Context[keyPrefix + "EntryAtr"] = entryAtr;
     Context[keyPrefix + "Peak"] = peak;
 
-    var initStop = atr > 0 ? entry - initialStopAtr * atr : emaMid;
+    var initStop = entryAtr > 0 ? entry - initialStopAtr * entryAtr : emaMid;
     var trailStop = atr > 0 ? peak - trailingStopAtr * atr : emaMid;
-    var targetPrice = atr > 0 ? entry + profitTargetAtr * atr : 0.0;
+    var targetPrice = entryAtr > 0 ? entry + profitTargetAtr * entryAtr : 0.0;
     exitBoundary = Math.Max(emaMid, Math.Max(initStop, trailStop));
+    if (Context.TryGetValue(keyPrefix + "Stop", out var savedStop) && savedStop is double previous)
+        exitBoundary = Math.Max(previous, exitBoundary);
+    Context[keyPrefix + "Stop"] = exitBoundary;
 
     traces.Add(new("롱 손절/추적선", StrategyTraceKind.Step, exitBoundary));
     if (targetPrice > 0) traces.Add(new("롱 목표 익절선", StrategyTraceKind.Step, targetPrice));
 
     var hitStop = price < exitBoundary;
     var hitTarget = targetPrice > 0 && price >= targetPrice;
-    if (hitStop || hitTarget)
+    if ((live || !alreadySignaled) && (hitStop || hitTarget))
     {
         action = "SELL";
         count = exitQty;
@@ -256,24 +287,29 @@ if (PositionSide == "LONG")
         Logging?.Log($"[선물 EMA눌림 롱청산] {Contract?.Symbol} · {count}계약 · {reason} · 가격={price:G}");
     }
 }
-else if (PositionSide == "SHORT")
+else if (side == "SHORT")
 {
-    var entry = Context.TryGetValue(keyPrefix + "Entry", out var eObj) && eObj is double se && se > 0 ? se : price;
-    var trough = Context.TryGetValue(keyPrefix + "Trough", out var tObj) && tObj is double stVal ? Math.Min(stVal, price) : price;
+    var entry = Context.TryGetValue(keyPrefix + "Entry", out var eObj) && eObj is double se && se > 0 ? se : curOpen;
+    var trough = Context.TryGetValue(keyPrefix + "Trough", out var tObj) && tObj is double stVal ? Math.Min(stVal, price) : Math.Min(curOpen, price);
     Context[keyPrefix + "Entry"] = entry;
+    var entryAtr = Context.TryGetValue(keyPrefix + "EntryAtr", out var savedAtr) && savedAtr is double firstAtr && firstAtr > 0 ? firstAtr : atr;
+    Context[keyPrefix + "EntryAtr"] = entryAtr;
     Context[keyPrefix + "Trough"] = trough;
 
-    var initStop = atr > 0 ? entry + initialStopAtr * atr : emaMid;
+    var initStop = entryAtr > 0 ? entry + initialStopAtr * entryAtr : emaMid;
     var trailStop = atr > 0 ? trough + trailingStopAtr * atr : emaMid;
-    var targetPrice = atr > 0 ? entry - profitTargetAtr * atr : 0.0;
+    var targetPrice = entryAtr > 0 ? entry - profitTargetAtr * entryAtr : 0.0;
     exitBoundary = Math.Min(emaMid, Math.Min(initStop, trailStop));
+    if (Context.TryGetValue(keyPrefix + "Stop", out var savedStop) && savedStop is double previous)
+        exitBoundary = Math.Min(previous, exitBoundary);
+    Context[keyPrefix + "Stop"] = exitBoundary;
 
     traces.Add(new("숏 손절/추적선", StrategyTraceKind.Step, exitBoundary));
     if (targetPrice > 0) traces.Add(new("숏 목표 익절선", StrategyTraceKind.Step, targetPrice));
 
     var hitStop = price > exitBoundary;
     var hitTarget = targetPrice > 0 && price <= targetPrice;
-    if (hitStop || hitTarget)
+    if ((live || !alreadySignaled) && (hitStop || hitTarget))
     {
         action = "BUY";
         count = exitQty;
@@ -284,25 +320,40 @@ else if (PositionSide == "SHORT")
 }
 else // FLAT
 {
+    Context.Remove(keyPrefix + "Stop");
     Context.Remove(keyPrefix + "Entry");
+    // 체결 확인 전 같은 완성봉을 다시 평가해도 진입 신호 당시의 ATR을 보존한다.
+    if (!alreadySignaled) Context.Remove(keyPrefix + "EntryAtr");
     Context.Remove(keyPrefix + "Peak");
     Context.Remove(keyPrefix + "Trough");
 
-    if (longPullbackSetup)
+    if (entryQty > 0 && longPullbackSetup)
     {
         action = "BUY";
-        count = CalcEntryContracts();
-        Context[keyPrefix + "Entry"] = price;
-        Context[keyPrefix + "Peak"] = price;
+        count = entryQty;
+        Context[keyPrefix + "EntryAtr"] = atr;
+        if (live) Context[keyPrefix + "Entry"] = price;
+        if (live) Context[keyPrefix + "Peak"] = price;
         Logging?.Log($"[선물 EMA눌림 롱진입] {Contract?.Symbol} · {count}계약 · 가격={price:G} · EMA9={emaFast:G}");
     }
-    else if (shortPullbackSetup)
+    else if (entryQty > 0 && shortPullbackSetup)
     {
         action = "SELL";
-        count = CalcEntryContracts();
-        Context[keyPrefix + "Entry"] = price;
-        Context[keyPrefix + "Trough"] = price;
+        count = entryQty;
+        Context[keyPrefix + "EntryAtr"] = atr;
+        if (live) Context[keyPrefix + "Entry"] = price;
+        if (live) Context[keyPrefix + "Trough"] = price;
         Logging?.Log($"[선물 EMA눌림 숏진입] {Contract?.Symbol} · {count}계약 · 가격={price:G} · EMA9={emaFast:G}");
+    }
+}
+
+if (action != "HOLD")
+{
+    Context[keyPrefix + "LastSignal"] = barKey;
+    if (live)
+    {
+        Context[keyPrefix + "LiveSide"] = side != "FLAT" ? "FLAT" : action == "BUY" ? "LONG" : "SHORT";
+        Context[keyPrefix + "LiveQty"] = side == "FLAT" ? count : 0;
     }
 }
 

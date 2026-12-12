@@ -13,7 +13,7 @@
  *  - (실시간 전용) 체결강도(cpower)가 제공될 때 95.0 이상
  *
  * [청산 조건 (SELL)]
- *  - 보유 상태이며 당일(periodKey) 이미 매매 신호를 내지 않았을 것
+ *  - 보유 중 청산을 우선하며 실시간에는 당일 매수 후에도 청산 허용. 청산 당일 재진입 차단.
  *  - 아래 조건 중 하나라도 충족 시 보유 수량 전량 청산:
  *    1) ATR 추적 손절   : 현재가 < 진입 후 최고 종가 - (3.0 * 20일 ATR)
  *    2) 20일 저가 이탈  : 현재가 < 직전 20거래일 최저가 (당일 제외)
@@ -22,12 +22,14 @@
  * [수량 결정 (포지션 사이징)]
  *  - 매수 수량: 가용 자본금(Context["AvailableCapital"] 또는 SeedMoney)의 95%를
  *               현재가로 나눈 주수 (자본금이 1주 가격 이상이면 최소 1주, 실시간
- *               SeedMoney=0 환경에서는 기본 1주)
+ *               SeedMoney=0 환경에서는 기본 1주, 시뮬레이션 잔액 부족 시 진입 보류)
  *  - 매도 수량: 현재 보유 수량(Context["PositionQuantity"] 또는 실시간 추적 수량) 전량
+ *  - 시뮬레이션은 보유가 확인된 첫 봉의 시가를 진입 기준으로 삼는다.
+ *  - 추적 손절선은 보유 중 낮추지 않는다.
  *
  * [사용 데이터]
  *  - DB (StockChartDatas): 최초 1회 판단 기준일(periodKey) 미만 과거 최대 260일
- *                          일봉 OHLCV 로드 후 Context에 캐싱 (미래 참조 차단)
+ *                          거래량이 양수인 일봉 OHLCV 로드 후 Context에 캐싱 (미래 참조 차단)
  *  - 실시간 (RealData)   : price, open, high, low, volume, value, sign, cpower
  *  - 상태 (Context)      : 일봉 버퍼(Main03DailyBars), 보유 중 최고종가, 추적 손절가,
  *                          당일 신호 기록, 시뮬레이션 자동 주입 키(HasPosition,
@@ -57,11 +59,13 @@ const double positionAllocation = 0.95;
 const float minLiveCpower = 95.0f;
 
 // 1. 판단 기준 날짜 키 (시뮬레이션: RealData.chetime="yyyyMMdd", 실시간: KST 오늘 날짜)
-var periodKey = IsSimulation &&
-                RealData.chetime?.Length == 8 &&
-                RealData.chetime.All(char.IsDigit)
-    ? RealData.chetime
-    : DateTime.UtcNow.AddHours(9).ToString("yyyyMMdd");
+var periodKey = IsSimulation ? RealData.chetime
+    : DateTime.UtcNow.AddHours(9).ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture);
+if (!DateTime.TryParseExact(periodKey, "yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture,
+        System.Globalization.DateTimeStyles.None, out _) ||
+    (Context.TryGetValue("Main03LastPeriodKey", out var previousDate) &&
+        previousDate is string date && string.CompareOrdinal(periodKey, date) < 0))
+    return new ScriptResult(true, "HOLD", 0);
 
 var currentPrice = RealData.price;
 if (currentPrice <= 0)
@@ -77,7 +81,7 @@ if (!Context.TryGetValue("Main03DailyBars", out var dailyBarsValue) ||
     if (DbContext is not null && !string.IsNullOrWhiteSpace(Stock?.shcode))
     {
         dailyBars = DbContext.StockChartDatas
-            .Where(x => x.shcode == Stock.shcode && string.Compare(x.date, periodKey) < 0)
+            .Where(x => x.shcode == Stock.shcode && x.jdiff_vol > 0 && string.Compare(x.date, periodKey) < 0)
             .OrderByDescending(x => x.date)
             .Take(historyCapacity)
             .Select(x => new StockChartData
@@ -228,19 +232,21 @@ if (hasPosition)
     var highestClose = Context.TryGetValue("Main03HighestClose", out var highestCloseValue) &&
                        highestCloseValue is double savedHighestClose
         ? Math.Max(savedHighestClose, (double)currentPrice)
-        : (double)currentPrice;
+        : Math.Max((double)currentOpen, currentPrice);
     Context["Main03HighestClose"] = highestClose;
 
-    var trailingStop = highestClose - (trailingAtrMultiple * atr);
-    Context["Main03TrailingStop"] = trailingStop;
-    if (atr > 0 && trailingStop > 0)
+    var trailingStop = atr > 0 ? highestClose - (trailingAtrMultiple * atr) : 0.0;
+    if (Context.TryGetValue("Main03TrailingStop", out var previousStop) && previousStop is double floor)
+        trailingStop = Math.Max(floor, trailingStop);
+    if (trailingStop > 0)
     {
+        Context["Main03TrailingStop"] = trailingStop;
         levels.Add(new("Trailing stop <", trailingStop));
         traces.Add(new("ATR 추적 손절가", StrategyTraceKind.Step, trailingStop));
     }
 
     var brokeExitLow = currentPrice < exitLow;
-    var brokeTrailingStop = atr > 0 && currentPrice < trailingStop;
+    var brokeTrailingStop = currentPrice < trailingStop;
     var lostLongTermTrend = fastAverage < slowAverage;
     var exitTriggered = brokeExitLow || brokeTrailingStop || lostLongTermTrend;
 
@@ -253,7 +259,7 @@ if (hasPosition)
     traces.Add(new("청산 조건 포착", StrategyTraceKind.Condition, exitTriggered ? currentPrice : null,
         exitTriggered ? $"{exitReason} · 현재가 {currentPrice:N0}" : null));
 
-    if (!alreadySignaledToday && exitTriggered)
+    if ((!IsSimulation || !alreadySignaledToday) && exitTriggered)
     {
         var positionQty = IsSimulation
             ? (Context.TryGetValue("PositionQuantity", out var qtyObj) && qtyObj is long simQty && simQty > 0 ? simQty : 1L)
@@ -289,10 +295,9 @@ traces.Add(new("55일 고점 돌파", StrategyTraceKind.Condition, buySetup ? cu
 
 if (!alreadySignaledToday && buySetup)
 {
-    var availableCapital = Context.TryGetValue("AvailableCapital", out var capObj) &&
-                           capObj is double cap && double.IsFinite(cap)
-        ? cap
-        : (double)SeedMoney;
+    var hasCash = Context.TryGetValue("AvailableCapital", out var capObj);
+    var availableCapital = !hasCash ? (double)SeedMoney :
+        capObj is double cap && double.IsFinite(cap) ? cap : 0.0;
 
     int buyQuantity;
     if (availableCapital > 0)
@@ -305,16 +310,16 @@ if (!alreadySignaledToday && buySetup)
     else
     {
         // 실시간 기본 실행(SeedMoney == 0)에서는 신호 단위 1주 반환
-        buyQuantity = 1;
+        buyQuantity = !IsSimulation && !hasCash && SeedMoney == 0 ? 1 : 0;
     }
 
     if (buyQuantity > 0)
     {
         Context["Main03LastSignalPeriod"] = periodKey;
         Context["Main03LastSignal"] = "BUY";
-        Context["Main03HighestClose"] = (double)currentPrice;
         if (!IsSimulation)
         {
+            Context["Main03HighestClose"] = (double)currentPrice;
             Context["Main03LiveHasPosition"] = true;
             Context["Main03LivePositionQuantity"] = (long)buyQuantity;
         }

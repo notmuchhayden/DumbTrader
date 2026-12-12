@@ -221,21 +221,28 @@ internal sealed class MarketRegimeAnalyzer(IDbContextFactory<DumbTraderDbContext
             null, null, change, pos, widthPct, null, rvol, spreadPct, 0, "intraday_quote");
     }
 
-    private static string[] RecommendStrategies(string market, string regime, SupervisorCatalog? catalog)
+    internal static string[] RecommendStrategies(string market, string regime, SupervisorCatalog? catalog)
     {
-        var preferred = regime switch
+        // The first choice also serves as the rule baseline for comparing analyst selections.
+        bool futures = market == "OFuture";
+        string[] preferred = regime switch
         {
-            "Breakout" => new[] { "breakout", "squeeze-breakout", "opening-breakout", "trend-long" },
-            "TrendUp" => new[] { "trend-long", "vwap-reclaim", "pullback-long", "breakout", "profit-lock" },
-            "Pullback" => new[] { "pullback-long", "vwap-reclaim", "mean-reversion-long", "trend-long", "range" },
-            "Range" => market == "OFuture"
-                ? new[] { "range", "range-short", "mean-reversion-long", "squeeze-breakout", "pullback-long" }
-                : new[] { "range", "mean-reversion-long", "squeeze-breakout", "pullback-long" },
-            "TrendDown" => market == "OFuture"
-                ? new[] { "trend-short", "pullback-short", "breakout-short", "defensive", "profit-lock" }
-                : new[] { "defensive", "profit-lock" },
-            "Weakness" => new[] { "defensive", "profit-lock" },
-            _ => Array.Empty<string>()
+            "Breakout" => ["breakout", "squeeze-breakout", "opening-breakout", "trend-long",
+                "double-bottom", "volume-node", "path-efficiency", "directional-strength"],
+            "TrendUp" => ["trend-long", "vwap-reclaim", "pullback-long", "breakout", "profit-lock",
+                "regression-trend", "drift-breadth", "quiet-advance", "directional-strength", "path-efficiency",
+                "volatility-budget", "chaikin-pressure", "force-recovery", .. futures ? Array.Empty<string>() : ["inventory-overhang"]],
+            "Pullback" => ["pullback-long", "vwap-reclaim", "mean-reversion-long", "trend-long", "range",
+                "force-recovery", "obv-disagreement", "spring-test", "engulfing-turn", "volatility-budget",
+                futures ? "downside-skew" : "inventory-overhang"],
+            "Range" => ["range", .. futures ? new[] { "range-short" } : Array.Empty<string>(),
+                "mean-reversion-long", "squeeze-breakout", "pullback-long", "chaikin-pressure",
+                "obv-disagreement", "spring-test", "engulfing-turn", "volume-node",
+                .. futures ? new[] { "variance-fade", "failed-auction", "downside-skew", "gap-exhaustion" } : Array.Empty<string>()],
+            "TrendDown" when futures => ["trend-short", "pullback-short", "breakout-short", "defensive",
+                "profit-lock", "aroon-transition", "scaled-macd", "gap-exhaustion"],
+            "TrendDown" or "Weakness" => ["defensive", "profit-lock"],
+            _ => []
         };
 
         if (catalog is null)

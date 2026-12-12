@@ -5,9 +5,11 @@
  *            상단 20% 저항 구간 도달 시 익절하거나 박스 하단 이탈 시 손절한다.
  * ----------------------------------------------------------------------------
  * [진입 조건 (EnterLong)]
- *  - CanEnterLong == true, 미보유, 미체결 없음, 스프레드 <= 0.5%, 장중 국내주식 15:10 이전
- *  - 직전 20봉 박스폭 > TickSize * 4
+ *  - CanEnterLong == true, 미보유, 미체결 없음, 스프레드 미제공 또는 0.5% 이하, 국내주식 분봉은 15:10~15:35 KST 제외
+ *  - 직전 20봉 박스폭 > TickSize * 4, 양봉이며 직전 종가보다 상승
+ *  - 지정가도 진입 구간 안에 있고 목표까지 최소 4틱 및 초기 손절폭 이상
  *  - 종가가 박스 하단 ~ 하단+20% 구간에 위치
+ *  - 손절가와 지정가는 양수이며 손절가는 종가와 매수 지정가보다 낮아야 한다.
  *
  * [청산 / 호스트 보호 조건]
  *  - 스크립트 청산: 종가 < 박스 하단(손절) 또는 종가 >= 박스 상단-20%(익절)
@@ -31,8 +33,6 @@ var previous = Bars.Skip(Bars.Length - 21).Take(20).ToArray();
 var lower = previous.Min(bar => bar.Low);
 var upper = previous.Max(bar => bar.High);
 var width = upper - lower;
-if (width <= TickSize * 4)
-    return null;
 
 var buyCeiling = lower + width * 0.2m;
 var sellFloor = upper - width * 0.2m;
@@ -56,10 +56,15 @@ var kst = latest.ClosedAt.ToOffset(TimeSpan.FromHours(9)).TimeOfDay;
 var closingWindow = IsStock && isIntraday && kst >= new TimeSpan(15, 10, 0) && kst <= new TimeSpan(15, 35, 0);
 var entryGuardOk = (SpreadPercent is null or <= 0.5m) && !closingWindow;
 
-if (CanEnterLong && LongQuantity == 0 && ShortQuantity == 0 && entryGuardOk && inBuyZone)
+if (CanEnterLong && LongQuantity == 0 && ShortQuantity == 0 && entryGuardOk &&
+    width > TickSize * 4 && inBuyZone && BuyLimit >= lower && BuyLimit <= buyCeiling &&
+    close > latest.Open && close > Bars[^2].Close)
 {
-    var stop = lower - width * 0.15m;
-    var safeStop = stop > 0 && stop < close ? stop : close * 0.985m;
+    var safeStop = lower - width * 0.15m;
+    if (safeStop <= 0 || safeStop >= Math.Min(close, BuyLimit))
+        return null;
+    if (sellFloor - BuyLimit < Math.Max(4m * TickSize, BuyLimit - safeStop))
+        return null;
     Trace("박스 하단 매수 진입", StrategyTraceKind.Condition, close, $"박스폭 {widthPct:F2}% · 손절 {safeStop:G8}");
     return EnterLong(stopLossPrice: safeStop, trailingStopPercent: 1.8m, allocationHint: 0.85m, tag: "range-buy");
 }

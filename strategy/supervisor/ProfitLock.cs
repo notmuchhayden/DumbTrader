@@ -11,7 +11,7 @@
  *  - 숏 보유 시: 종가 > 최근 10봉 저점 * 1.012 또는 종가 > 직전 3봉 고가 또는 평단가 돌파
  *
  * [차트 시각화 (Trace)]
- *  - Step      : 수익 보호 트레일선, 직전 3봉 경계선, 보유 평단가
+ *  - Step      : 평단가·추적선·직전 3봉 경계선 중 가장 먼저 닿는 보호선, 보유 평단가
  *  - Condition : 수익 보호 익절 발동 시점 기호
  * ============================================================================ */
 
@@ -23,22 +23,23 @@ if (close <= 0)
     return null;
 
 var lookback = Bars.TakeLast(Math.Min(10, Bars.Length)).ToArray();
-var prevBars = Bars.Skip(Math.Max(0, Bars.Length - 4)).Take(Math.Min(3, Bars.Length - 1)).ToArray();
+var prevBars = Bars.Skip(Bars.Length - 4).Take(3).ToArray();
 
 if (AveragePrice > 0)
     Trace("보유 평단가", StrategyTraceKind.Step, AveragePrice);
 
-if (LongQuantity > 0 && SellableQuantity > 0)
+if (LongQuantity > 0)
 {
     var peak = lookback.Max(bar => bar.High);
     var trailStop = peak * 0.988m;
-    var recentLow = prevBars.Length > 0 ? prevBars.Min(bar => bar.Low) : 0m;
-    var activeStop = Math.Max(trailStop, recentLow);
+    var recentLow = prevBars.Min(bar => bar.Low);
+    var activeStop = Math.Max(AveragePrice, Math.Max(trailStop, recentLow));
     Trace("수익 보호선(롱)", StrategyTraceKind.Step, activeStop, $"10봉고점 {peak:G8}");
 
-    if (close < trailStop || (recentLow > 0 && close < recentLow) || (AveragePrice > 0 && close < AveragePrice))
+    if (SellableQuantity > 0 && close < activeStop)
     {
-        Trace("롱 수익 보호 익절", StrategyTraceKind.Condition, close, $"보호선 {activeStop:G8} 이탈");
+        var reason = activeStop == AveragePrice ? "평단가" : activeStop == recentLow ? "3봉 저가" : "추적선";
+        Trace("롱 수익 보호 청산", StrategyTraceKind.Condition, close, $"{reason} {activeStop:G8} 이탈");
         return ExitLong(tag: "profit-lock-long");
     }
 }
@@ -46,13 +47,15 @@ else if (ShortQuantity > 0)
 {
     var trough = lookback.Min(bar => bar.Low);
     var trailStop = trough * 1.012m;
-    var recentHigh = prevBars.Length > 0 ? prevBars.Max(bar => bar.High) : decimal.MaxValue;
-    var activeStop = recentHigh < decimal.MaxValue ? Math.Min(trailStop, recentHigh) : trailStop;
+    var recentHigh = prevBars.Max(bar => bar.High);
+    var activeStop = Math.Min(trailStop, recentHigh);
+    if (AveragePrice > 0) activeStop = Math.Min(activeStop, AveragePrice);
     Trace("수익 보호선(숏)", StrategyTraceKind.Step, activeStop, $"10봉저점 {trough:G8}");
 
-    if (close > trailStop || (recentHigh < decimal.MaxValue && close > recentHigh) || (AveragePrice > 0 && close > AveragePrice))
+    if (close > activeStop)
     {
-        Trace("숏 수익 보호 익절", StrategyTraceKind.Condition, close, $"보호선 {activeStop:G8} 돌파");
+        var reason = activeStop == AveragePrice ? "평단가" : activeStop == recentHigh ? "3봉 고가" : "추적선";
+        Trace("숏 수익 보호 청산", StrategyTraceKind.Condition, close, $"{reason} {activeStop:G8} 돌파");
         return ExitShort(tag: "profit-lock-short");
     }
 }
