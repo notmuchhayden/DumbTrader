@@ -5,10 +5,9 @@ namespace DumbTrader.Services;
 // Display-only history. Older rows do not establish when the analyst first saw a price.
 internal static class MonitoringHistory
 {
-    private const int Limit = 90;
-
     internal static async Task<MonitoringBar[]> ReadAsync(IDbContextFactory<DumbTraderDbContext> factory,
-        SupervisorInstrument item, int minutes, DateTimeOffset now, CancellationToken token)
+        SupervisorInstrument item, int minutes, DateTimeOffset now, CancellationToken token, int limit = 90,
+        MarketRange? range = null)
     {
         token.ThrowIfCancellationRequested();
         if (minutes is not (1 or 5 or 10 or 1440) || item.Market is not ("Stock" or "OFuture") ||
@@ -47,7 +46,7 @@ internal static class MonitoringHistory
             var last = await dates.Where(d => string.Compare(d, today) <= 0).MaxAsync(token).ConfigureAwait(false);
             if (OFutureChartCachePolicy.ParseDate(last) is not { } date) return [];
             var end = DateOnly.FromDateTime(date);
-            var bars = await new SupervisorResearchData(factory).BarsAsync(item, minutes, end.AddDays(-6), end, now, token)
+            var bars = await new LocalMarketReader(factory).LegacyMinutesAsync(item, minutes, end.AddDays(-6), end, now, token)
                 .ConfigureAwait(false);
             return bars.Where(b =>
             {
@@ -55,15 +54,17 @@ internal static class MonitoringHistory
                 return at.Second == 0 && at.Minute % minutes == 0 && (!stock ||
                     at.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) &&
                     at.TimeOfDay > TimeSpan.FromHours(9) && at.TimeOfDay <= TimeSpan.FromHours(15.5));
-            }).TakeLast(Limit).Select(b => new MonitoringBar(b.ClosedAt, b.Open, b.High, b.Low, b.Close, b.Volume)).ToArray();
+            }).TakeLast(limit).Select(b => new MonitoringBar(b.ClosedAt, b.Open, b.High, b.Low, b.Close, b.Volume)).ToArray();
         }
 
         var daily = new List<MonitoringBar>();
+        var upper = range is { } r ? MarketTime.DateKey(TimeZoneInfo.ConvertTime(r.ToUtc.AddTicks(-1),zone).Date) : today;
         if (stock)
         {
             var rows = await db.StockChartDatas.AsNoTracking()
                 .Where(b => b.shcode == item.Symbol && string.Compare(b.date, today) <= 0)
-                .OrderByDescending(b => b.date).Take(Limit + 1).ToArrayAsync(token).ConfigureAwait(false);
+                .Where(b => string.Compare(b.date, upper) <= 0)
+                .OrderByDescending(b => b.date).Take(limit + 1).ToArrayAsync(token).ConfigureAwait(false);
             foreach (var b in rows)
             {
                 var time = string.IsNullOrWhiteSpace(b.SessionClose) ? "153000" : b.SessionClose;
@@ -79,7 +80,8 @@ internal static class MonitoringHistory
             var rows = await db.OFutureDailyBars.AsNoTracking()
                 .Where(b => b.Symbol == item.Symbol && b.SourceTrCode == "o3108" && b.QueryType == "0" &&
                     string.Compare(b.TradeDate, today) < 0 && b.ReceivedAtUtc <= now.UtcDateTime)
-                .OrderByDescending(b => b.TradeDate).Take(Limit + 1).ToArrayAsync(token).ConfigureAwait(false);
+                .Where(b => string.Compare(b.TradeDate, upper) <= 0)
+                .OrderByDescending(b => b.TradeDate).Take(limit + 1).ToArrayAsync(token).ConfigureAwait(false);
             foreach (var b in rows)
             {
                 // o3108's stored daily row lacks a close clock. Use the local date boundary only
@@ -91,6 +93,6 @@ internal static class MonitoringHistory
             }
         }
         return daily.Where(b => b.Volume >= 0 && b.Low <= Math.Min(b.Open, b.Close) &&
-            b.High >= Math.Max(b.Open, b.Close)).Take(Limit).Reverse().ToArray();
+            b.High >= Math.Max(b.Open, b.Close)).Take(limit).Reverse().ToArray();
     }
 }

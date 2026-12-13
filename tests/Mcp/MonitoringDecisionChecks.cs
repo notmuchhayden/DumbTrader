@@ -12,7 +12,7 @@ internal static class MonitoringDecisionChecks
         new($"OFuture/CME/TEST{code}27@2027-{month}", "OFuture", $"TEST{code}27", "모의 상품", "CME", $"2027-{month}")
         { MasterTick = 1, BaseProductCode = "TEST" };
     private static readonly SupervisorAccount First = new("1234567890", "민감한 별명", "OFuture")
-        { Key = "test-A", Password = "9876" };
+        { Key = "test-A" };
     private static readonly SupervisorAccount Second = new("0987654321", "두 번째", "OFuture") { Key = "test-B" };
 
     internal static void Run()
@@ -62,7 +62,7 @@ internal static class MonitoringDecisionChecks
             current.Evidence.Single().Observations.Single().Value == 100m, "관망과 숏 분리, 지연 자료 배제");
         Check(!supervisor.Automatic && journal.Status(current, "OFuture").Contains("판단 유효"), "분석 전용 유효 상태");
         var text = JsonSerializer.Serialize(current);
-        Check(!text.Contains(First.Number) && !current.Summary.Contains(First.Password!) && !text.Contains(First.Key) &&
+        Check(!text.Contains(First.Number) && !current.Summary.Contains("9876") && !text.Contains(First.Key) &&
             !text.Contains("secret-prompt"), "개인정보 및 도구 원문 차단");
         feed.ObserveTrade("OFuture", March.Symbol, 100, 10, Cutoff);
         clock.Now = Cutoff.AddMinutes(1);
@@ -130,6 +130,8 @@ internal static class MonitoringDecisionChecks
     private sealed class Fixture(FixtureClock clock) : ISupervisorBroker, ISupervisorAnalyst
     {
         public long? Epoch => 1;
+        public Func<string, string> PasswordRedactor(SupervisorAccount account) =>
+            text => text.Replace("9876", "••••", StringComparison.Ordinal);
         public int Submissions;
         public Task<SupervisorAccount[]> ListAccountsAsync(CancellationToken token) => Task.FromResult<SupervisorAccount[]>([First]);
         public Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account, CancellationToken token) =>

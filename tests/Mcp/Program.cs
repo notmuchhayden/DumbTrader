@@ -8,6 +8,30 @@ using DumbTrader.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
+if (args is ["--market-data"])
+{
+    await MarketDataChecks.RunAsync();
+    return;
+}
+
+if (args is ["--market-data-parity",var parityPath])
+{
+    await MarketDataParityChecks.RunAsync(Path.GetFullPath(parityPath));
+    return;
+}
+
+if (args is ["--market-data-stats", var marketPath])
+{
+    await MarketDataChecks.StatsAsync(Path.GetFullPath(marketPath));
+    return;
+}
+
+if (args is ["--market-data-migrate-copy", var legacyPath])
+{
+    await MarketDataChecks.MigrateCopyAsync(Path.GetFullPath(legacyPath));
+    return;
+}
+
 if (args is ["--existing-replay", var existingDatabase])
 {
     var path = Path.GetFullPath(existingDatabase);
@@ -122,6 +146,11 @@ try
     if (args is ["--monitoring-view"])
     {
         await MonitoringViewChecks.RunAsync(folder);
+        return;
+    }
+    if (args is ["--market-data-ui"] or ["--market-data-ui-realtime"])
+    {
+        await MarketDataRotationChecks.RunAsync(folder,args[0]=="--market-data-ui-realtime");
         return;
     }
     if (args is ["--monitoring"])

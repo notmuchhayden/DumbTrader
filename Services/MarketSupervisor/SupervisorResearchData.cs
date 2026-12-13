@@ -3,51 +3,23 @@ using DumbTrader.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace DumbTrader.Services;
-internal sealed partial class SupervisorResearchData(IDbContextFactory<DumbTraderDbContext> factory, XingQueryExecutor? archive = null)
+internal sealed partial class SupervisorResearchData(IDbContextFactory<DumbTraderDbContext> factory, XingQueryExecutor? archive = null, MarketDataService? marketData = null)
 {
-    internal static TimeZoneInfo? Zone(SupervisorInstrument i) => i.Market == "Stock" ? MarketTime.Seoul : MarketTime.FutureZone(i.Exchange);
-    internal static DateTimeOffset? CloseAt(string day, string time, int minutes, TimeZoneInfo zone) => MarketTime.TryTime(day, time.PadRight(6, '0'), out var local) && MarketTime.TryUtc(local, zone, out var open) ? open.AddMinutes(minutes) : null;
-    internal async Task<SupervisorBar[]> BarsAsync(SupervisorInstrument i, int interval, DateOnly from, DateOnly to, DateTimeOffset available, CancellationToken token)
+    internal static TimeZoneInfo? Zone(SupervisorInstrument item) => LocalMarketReader.Zone(item);
+    internal Task FreezeAsync(string id, string payload, DateTimeOffset at, CancellationToken token) =>
+        marketData?.Store.FreezeAsync(id,payload,at,token) ?? Task.CompletedTask;
+    internal static DateTimeOffset? CloseAt(string day, string time, int minutes, TimeZoneInfo zone) =>
+        LocalMarketReader.CloseAt(day, time, minutes, zone);
+
+    internal async Task<SupervisorBar[]> BarsAsync(SupervisorInstrument item, int interval, DateOnly from, DateOnly to,
+        DateTimeOffset available, CancellationToken token)
     {
-        var zone = Zone(i);
-        if (zone is null || interval is not (1 or 5 or 10))
-            return[];
-        var first = from.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
-        var last = to.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
-        await using var db = await factory.CreateDbContextAsync(token).ConfigureAwait(false);
-        var bars = new List<SupervisorBar>();
-        void Add(string date, string time, int width, decimal open, decimal high, decimal low, decimal close, long volume)
-        {
-            if (CloseAt(date, time, width, zone)is { } at && at <= available && low > 0 && low <= Math.Min(open, close) && high >= Math.Max(open, close) && volume >= 0)
-                bars.Add(new(at, open, high, low, close, volume));
-        }
-
-        if (i.Market == "Stock")
-        {
-            var rows = await db.StockMinuteBars.AsNoTracking().Where(b => b.Symbol == i.Symbol && string.Compare(b.TradeDate, first) >= 0 && string.Compare(b.TradeDate, last) <= 0).ToArrayAsync(token);
-            foreach (var b in rows)
-                Add(b.TradeDate, b.TradeTime, 1, b.Open, b.High, b.Low, b.Close, b.Volume);
-        }
-        else
-        {
-            var query = db.OFutureMinuteBars.AsNoTracking().Where(b => b.Symbol == i.Symbol && b.ReceivedAtUtc <= available.UtcDateTime && string.Compare(b.TradeDate, first) >= 0 && string.Compare(b.TradeDate, last) <= 0);
-            var rows = await query.Where(b => b.IntervalMinutes == interval || b.IntervalMinutes == 1).ToArrayAsync(token);
-            foreach (var b in rows.Where(b => b.IntervalMinutes == 1))
-                Add(b.TradeDate, b.TradeTime, 1, (decimal)b.Open, (decimal)b.High, (decimal)b.Low, (decimal)b.Close, b.Volume);
-            var aggregated = Aggregate(bars, interval);
-            bars.Clear();
-            foreach (var b in rows.Where(b => b.IntervalMinutes == interval))
-                Add(b.TradeDate, b.TradeTime, interval, (decimal)b.Open, (decimal)b.High, (decimal)b.Low, (decimal)b.Close, b.Volume);
-            return bars.Concat(aggregated).DistinctBy(b => b.ClosedAt).OrderBy(b => b.ClosedAt).ToArray();
-        }
-
-        return Aggregate(bars, interval);
-    }
-
-    private static SupervisorBar[] Aggregate(IEnumerable<SupervisorBar> minutes, int interval)
-    {
-        var span = TimeSpan.FromMinutes(interval).Ticks;
-        return minutes.OrderBy(b => b.ClosedAt).DistinctBy(b => b.ClosedAt).GroupBy(b => (b.ClosedAt.UtcTicks - 1) / span).Where(g => g.Count() == interval).Select(g => new SupervisorBar(g.Last().ClosedAt, g.First().Open, g.Max(b => b.High), g.Min(b => b.Low), g.Last().Close, g.Sum(b => b.Volume))).ToArray();
+        if (marketData == null || marketData.Mode(item,"LAB") != MarketMode.Enabled)
+            return await new LocalMarketReader(factory).LegacyMinutesAsync(item, interval, from, to, available, token);
+        if (MarketSessionResolver.Dates(item, from, to) is not { } range) return [];
+        var result = await marketData.GetBarsAsync(new(item, interval, 250000, range),
+            new(MarketUse.LocalOnly, available), token).ConfigureAwait(false);
+        return result.Items.Select(b => b.ToSupervisor()).ToArray();
     }
 }
 

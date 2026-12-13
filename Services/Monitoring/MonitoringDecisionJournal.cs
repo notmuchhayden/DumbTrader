@@ -9,7 +9,8 @@ internal sealed record MonitoringPublication(MonitoringDecision Decision, byte[]
 internal sealed record MonitoringActivity(DateTimeOffset AtUtc, string InstrumentId, string AccountKey,
     string Kind, string Text);
 
-internal sealed class MonitoringDecisionJournal(MarketSupervisor supervisor, SupervisorStore store, TimeProvider clock)
+internal sealed class MonitoringDecisionJournal(MarketSupervisor supervisor, SupervisorStore store, TimeProvider clock,
+    ISupervisorBroker? broker)
 {
     private readonly ConcurrentDictionary<string, string> _stages = new();
     private readonly ConcurrentDictionary<(string Account, string Id), DateTimeOffset> _active = new();
@@ -143,6 +144,7 @@ internal sealed class MonitoringDecisionJournal(MarketSupervisor supervisor, Sup
         SupervisorPlan[] plans)
     {
         var account = state.Account;
+        var redact = broker?.PasswordRedactor(account) ?? (static text => text);
         var accountKey = Key(account);
         var alias = $"계좌 {accountKey[..6]}";
         var fallbackSession = Guid.NewGuid();
@@ -162,7 +164,7 @@ internal sealed class MonitoringDecisionJournal(MarketSupervisor supervisor, Sup
             var evidence = plan.Evidence.Where(e => selection.EvidenceIds.Contains(e.Id)
                     && e.ReceivedAt <= cutoff && !(e.PublishedAt > cutoff))
                 .DistinctBy(e => e.Id)
-                .Select(e => Link(id, e, account, selection, cutoff)).ToArray();
+                .Select(e => Link(id, e, account, selection, cutoff, redact)).ToArray();
             var position = state.Positions.GetValueOrDefault(item.Symbol);
             var holding = (position?.LongQuantity > 0, position?.ShortQuantity > 0) switch
             {
@@ -182,7 +184,7 @@ internal sealed class MonitoringDecisionJournal(MarketSupervisor supervisor, Sup
             var decision = new MonitoringDecision(id, (plan.AnalysisSessionId ?? fallbackSession).ToString("N"),
                 accountKey, alias, item, plan.IssuedAt.ToUniversalTime(), cutoff.ToUniversalTime(),
                 default, plan.ExpiresAt.ToUniversalTime(), selection.Direction, selection.StrategyId,
-                Scrub(selection.Reason, account), holding, "", selection.Recheck, invalidation, evidence);
+                redact(Scrub(selection.Reason, account)), holding, "", selection.Recheck, invalidation, evidence);
             byte[]? snapshot = null;
             try { snapshot = SupervisorStore.CompressMonitoringSnapshot(Capture?.Invoke(item, cutoff)); }
             catch (Exception ex) { Trace.TraceWarning("판단 시세 고정 실패: {0}", ex.GetType().Name); }
@@ -199,13 +201,11 @@ internal sealed class MonitoringDecisionJournal(MarketSupervisor supervisor, Sup
             var number = account.Number.Replace("-", "", StringComparison.Ordinal);
             if (number.Length != 0) text = text.Replace(number, "••••", StringComparison.Ordinal);
         }
-        if (!string.IsNullOrEmpty(account.Password))
-            text = text.Replace(account.Password, "••••", StringComparison.Ordinal);
         return Regex.Replace(text, @"(?<!\d)(?:\d[- ]?){9,}\d(?!\d)", "••••");
     }
 
     private static MonitoringEvidence Link(string decisionId, SupervisorEvidence source,
-        SupervisorAccount account, SupervisorSelection selection, DateTimeOffset cutoff)
+        SupervisorAccount account, SupervisorSelection selection, DateTimeOffset cutoff, Func<string, string> redact)
     {
         var observations = source.Observations
             .Where(o => o.ReceivedAtUtc <= cutoff && !(o.AsOfUtc > cutoff))
@@ -235,7 +235,7 @@ internal sealed class MonitoringDecisionJournal(MarketSupervisor supervisor, Sup
             _ => ""
         };
         var times = observations.Select(o => o.AsOfUtc).ToArray();
-        return new(source.Id, Scrub(source.Title, account), source.InstrumentId, role, hypothesis, panel, series,
+        return new(source.Id, redact(Scrub(source.Title, account)), source.InstrumentId, role, hypothesis, panel, series,
             source.ReceivedAt.ToUniversalTime(), times.Min() ?? source.PublishedAt,
             times.Max() ?? source.PublishedAt, observations);
     }

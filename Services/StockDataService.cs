@@ -11,6 +11,7 @@ namespace DumbTrader.Services
     {
         private readonly IDbContextFactory<DumbTraderDbContext> _contexts;
         private readonly XingQueryExecutor _queries;
+        internal MarketDataService? MarketData { get; init; }
         public event EventHandler<IReadOnlyList<StockMinuteBar>>? StockMinuteBarsUpdated;
 
         // 이벤트 핸들러 목록
@@ -63,12 +64,13 @@ namespace DumbTrader.Services
 
         private bool ExecuteStockChartRequest(string shcode, DateTime sdate, DateTime edate, XingRequestPriority priority)
         {
+            var origin=MarketData?.CaptureChart("Stock");
             return _queries.TryReadResource("t8410", query => XingTrInput.Set(query, "t8410InBlock",
                 ("shcode", shcode), ("gubun", "2"), ("qrycnt", "2000"),
                 ("sdate", sdate.ToString("yyyyMMdd", CultureInfo.InvariantCulture)),
                 ("edate", edate.ToString("yyyyMMdd", CultureInfo.InvariantCulture)),
                 ("cts_date", ""), ("comp_yn", "Y"), ("sujung", "Y")),
-                result => t8410ReceiveData(result, shcode), priority: priority, decompress: "t8410OutBlock1");
+                result => t8410ReceiveData(result, shcode,origin), priority: priority, decompress: "t8410OutBlock1");
         }
 
         // 주식 현재가 호가 조회 (t1101)
@@ -180,7 +182,7 @@ namespace DumbTrader.Services
         }
 
         // 주식차트(년월일) 데이터 수신 처리
-        private void t8410ReceiveData(XingTrResponse t8410, string shcode)
+        private void t8410ReceiveData(XingTrResponse t8410, string shcode,ChartOrigin? origin)
         {
             if (t8410.GetFieldData("t8410OutBlock", "shcode", 0).Trim() != shcode.Trim()) return;
             StockChartDataInfo stockChartDataInfo = new StockChartDataInfo()
@@ -211,6 +213,7 @@ namespace DumbTrader.Services
             var received = t8410.ReceivedAtUtc;
             var marketDate = TimeZoneInfo.ConvertTimeFromUtc(received, MarketTime.Seoul).Date;
             var currentDate = MarketTime.DateKey(marketDate);
+            List<StockChartData> page=[];
             int count = t8410.GetBlockCount("t8410OutBlock1");
             for (int i = 0; i < count; i++)
             {
@@ -260,10 +263,20 @@ namespace DumbTrader.Services
                     if (entry.State == EntityState.Modified || confirmsClose)
                         existingData.ReceivedAtUtc = received;
                 }
+                if (origin!=null) page.Add(data);
             }
 
             db.SaveChanges();
 
+            try
+            {
+                if (origin!=null && db.Stocks.AsNoTracking().FirstOrDefault(s=>s.shcode==shcode) is { } master)
+                    MarketData?.RecordStockDays(origin,master,page,received);
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException ex)
+            {
+                System.Diagnostics.Trace.TraceWarning("시장 이력 종목 조회 실패 {0}",ex.SqliteErrorCode);
+            }
             StockChartDataInfoUpdated?.Invoke(this, stockChartDataInfo);
         }
 

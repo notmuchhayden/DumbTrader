@@ -9,13 +9,17 @@ internal sealed partial class CodexSupervisorAnalyst
         var now = clock.GetUtcNow();
         var day = MarketTime.KoreaDay(now);
         var zone = SupervisorResearchData.Zone(item);
-        var bars = data is null ? Array.Empty<SupervisorBar>() : await data.BarsAsync(item, interval, day.AddDays(-4), day.AddDays(1), now, token).ConfigureAwait(false);
+        var marketData = _tools.Service;
+        var enabled = marketData?.Mode(item,"AI") == MarketMode.Enabled;
+        using var trace = enabled ? new MarketRequestTrace(MarketUse.LiveAnalysis) : null;
+        var closed = enabled && await marketData!.IsClosedAsync(item,now,token).ConfigureAwait(false);
+        var bars = enabled || data is null ? Array.Empty<SupervisorBar>() : await data.BarsAsync(item, interval, day.AddDays(-4), day.AddDays(1), now, token).ConfigureAwait(false);
         var issues = new List<string>();
         async Task<BrokerQueryResult?> Read(string id, string? category = null)
         {
             try
             {
-                var result = await catalog.RunAsync(id, BrokerQueryCatalog.Version, new(item.Id, null, null, category), reserve, token, current).ConfigureAwait(false);
+                var result = await _tools.ReadAsync(id, new(item.Id, null, null, category), reserve, token, current).ConfigureAwait(false);
                 count?.Invoke(result);
                 if (result.Status == "ok")
                     return result;
@@ -36,7 +40,15 @@ internal sealed partial class CodexSupervisorAnalyst
         }
 
         var stock = item.Market == "Stock";
-        if (zone is not null && (bars.Length == 0 || now - bars[^1].ClosedAt > TimeSpan.FromMinutes(interval + 2)))
+        if (enabled)
+        {
+            var result = await marketData!.GetBarsAsync(new(item,interval,90),
+                new(MarketUse.LiveAnalysis,now,Reserve:reserve,Authorized:current,Lifetime:token),token).ConfigureAwait(false);
+            bars = result.Items.Select(b => b.ToSupervisor()).ToArray();
+            if (result.Status != MarketStatus.Complete || result.Items.Length==0 || result.Items.Any(b=>b.ReceivedUtc==null || b.DateOnly))
+                issues.Add(result.Reason ?? "봉 수신 시각 미확인");
+        }
+        else if (zone is not null && (bars.Length == 0 || now - bars[^1].ClosedAt > TimeSpan.FromMinutes(interval + 2)))
         {
             var tr = await Read(stock ? "stock.minute_bars" : "future.minute_bars", interval.ToString(CultureInfo.InvariantCulture));
             if (tr is not null)
@@ -53,14 +65,29 @@ internal sealed partial class CodexSupervisorAnalyst
         DateTimeOffset? at = null, received = null;
         string source = "missing";
         string? raw = null;
-        if (feed?.LatestBook(item.Market, item.Symbol)is { } live && live.At <= clock.GetUtcNow() && clock.GetUtcNow() - live.At <= TimeSpan.FromSeconds(5))
+        var localBook = enabled ? await marketData!.GetOrderBookAsync(item,
+            new(MarketUse.LiveAnalysis,now,Authorized:current,Lifetime:token),token).ConfigureAwait(false) : null;
+        if (closed)
+        {
+            issues.Add("세션 외 · 과거 봉 참고 전용");
+            source="closed";
+        }
+        else if (localBook?.Freshness==MarketFreshness.Live && localBook.Items is [var snapshot])
+        {
+            bid=snapshot.BidPrices.FirstOrDefault();
+            ask=snapshot.AskPrices.FirstOrDefault();
+            at=snapshot.AtUtc;
+            received=snapshot.ReceivedAtUtc;
+            source="feed";
+        }
+        else if (feed?.LatestBook(item.Market, item.Symbol)is { } live && live.At <= clock.GetUtcNow() && clock.GetUtcNow() - live.At <= TimeSpan.FromSeconds(5))
         {
             bid = live.Bid;
             ask = live.Ask;
             at = received = live.At;
             source = "feed";
         }
-        else if (await Read(stock ? "stock.order_book" : "future.order_book")is { } book && book.Rows.FirstOrDefault()is { } r)
+        else if ((!enabled || marketData!.BackfillEnabled) && await Read(stock ? "stock.order_book" : "future.order_book")is { } book && book.Rows.FirstOrDefault()is { } r)
         {
             bid = r.GetValueOrDefault("bestBid") as decimal? ;
             ask = r.GetValueOrDefault("bestAsk") as decimal? ;
@@ -68,7 +95,7 @@ internal sealed partial class CodexSupervisorAnalyst
             raw = r.GetValueOrDefault(stock ? "quoteTimeKorea" : "quoteTime") as string;
             source = book.Source;
             // Overseas hotime has no date/zone in o3106. Preserve raw time and leave exchange instant unknown.
-            if (stock && received is { } seen && raw is not null && MarketTime.TryTime(MarketTime.KoreaDay(seen).ToString("yyyyMMdd"), raw, out var local) && MarketTime.TryUtc(local, MarketTime.Seoul, out var time) && time <= seen)
+            if (!enabled && stock && received is { } seen && raw is not null && MarketTime.TryTime(MarketTime.KoreaDay(seen).ToString("yyyyMMdd"), raw, out var local) && MarketTime.TryUtc(local, MarketTime.Seoul, out var time) && time <= seen)
                 at = time;
         }
 

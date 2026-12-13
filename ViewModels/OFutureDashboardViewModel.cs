@@ -13,6 +13,7 @@ namespace DumbTrader.ViewModels
 {
     public sealed class OFutureDashboardViewModel : ViewModelBase
     {
+        internal MarketDataService? MarketData { get; init; }
         private readonly OFutureDataService _oFutureDataService;
         private readonly OFutureRealDataService _oFutureRealDataService;
         private readonly LoggingService _loggingService;
@@ -805,20 +806,36 @@ namespace DumbTrader.ViewModels
             var tenMinuteRevisionAtStart = _tenMinuteRevision;
             try
             {
+                var item = SelectedOFutureContract is { } contract ? XingSupervisorBroker.FutureInstrument(contract) : null;
                 var dailyTask = _chartStore.ReadDailyBarsAsync(symbol, startDate, endDate, cancellationToken);
                 var oneTask = _chartStore.ReadMinuteBarsAsync(symbol, 1, startDate, endDate, cancellationToken);
                 var tenTask = _chartStore.ReadMinuteBarsAsync(symbol, 10, startDate, endDate, cancellationToken);
                 await Task.WhenAll(dailyTask, oneTask, tenTask).ConfigureAwait(false);
-                var savedDaily = dailyTask.Result.Select(bar => new OFutureChartData
+                var daily = dailyTask.Result;
+                var one = oneTask.Result;
+                var ten = tenTask.Result;
+                if (MarketData != null && item?.Symbol == symbol && item != null)
+                {
+                    var extra = await Task.Run(() => MarketData.FutureChartAsync(item,startDate,endDate,cancellationToken),
+                        cancellationToken).ConfigureAwait(false);
+                    // Old chart rows only identify the symbol. Never merge them with a verified expiry.
+                    if (MarketData.UseFutureChart(item,daily,one,ten,extra))
+                    {
+                        daily=extra.Daily;
+                        one=extra.Minutes.Where(b=>b.IntervalMinutes==1).ToArray();
+                        ten=extra.Minutes.Where(b=>b.IntervalMinutes==10).ToArray();
+                    }
+                }
+                var savedDaily = daily.Select(bar => new OFutureChartData
                 {
                     Symbol = bar.Symbol, Date = bar.TradeDate, Open = bar.Open, High = bar.High,
                     Low = bar.Low, Close = bar.Close, Volume = bar.Volume
                 }).Where(IsValidDailyBar).ToArray();
-                var savedOneMinute = oneTask.Result.Select(ToMinuteData).ToArray();
-                var savedTenMinute = tenTask.Result.Select(ToMinuteData).ToArray();
+                var savedOneMinute = one.Select(ToMinuteData).ToArray();
+                var savedTenMinute = ten.Select(ToMinuteData).ToArray();
                 var aggregatedTenMinute = BuildTenMinuteChartBars(savedOneMinute);
                 var savedTenMinuteSource = MergeBars(savedTenMinute, aggregatedTenMinute);
-                var latestMinute = oneTask.Result.LastOrDefault(bar => IsValidMinuteBar(ToMinuteData(bar)));
+                var latestMinute = one.LastOrDefault(bar => IsValidMinuteBar(ToMinuteData(bar)));
                 OnUiThread(() =>
                 {
                     if (cancellationToken.IsCancellationRequested || version != _selectionVersion || !IsSelected(symbol)) return;

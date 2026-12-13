@@ -54,21 +54,17 @@
                             <StackPanel Width="220" Margin="0,0,10,8">
                                 <TextBlock Text="국내주식 계좌"/>
                                 <ComboBox x:Name="StockAccount" AutomationProperties.Name="국내주식 계좌"/>
-                                <PasswordBox x:Name="StockPassword" MaxLength="8" Margin="0,4,0,0"
-                                             AutomationProperties.Name="국내주식 계좌 암호(선택)" ToolTip="국내주식 계좌 암호(선택)"/>
                             </StackPanel>
                             <StackPanel Width="220" Margin="0,0,10,8">
                                 <TextBlock Text="해외선물 계좌"/>
                                 <ComboBox x:Name="FutureAccount" AutomationProperties.Name="해외선물 계좌"/>
-                                <PasswordBox x:Name="FuturePassword" MaxLength="8" Margin="0,4,0,0"
-                                             AutomationProperties.Name="해외선물 계좌 암호(선택)" ToolTip="해외선물 계좌 암호(선택)"/>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,0,0,8">
                                 <Button Content="계좌 적용" Click="Apply_Click" Margin="0,0,8,0"/>
                                 <Button Content="계좌 다시 조회" Click="Accounts_Click"/>
                             </StackPanel>
                         </WrapPanel>
-                        <TextBlock Text="계좌 암호를 비우면 현재 Xing 로그인 암호를 사용합니다. 선택한 계좌는 자동 저장됩니다."
+                        <TextBlock Text="계좌 관리에서 저장한 계좌별 비밀번호를 사용합니다. 선택한 계좌는 자동 저장됩니다."
                                    Foreground="{DynamicResource Brush.TextSecondary}" TextWrapping="Wrap" FontSize="12"/>
                     </StackPanel>
                 </Border>

@@ -138,6 +138,9 @@ internal sealed partial class SupervisorLab(SupervisorStore store, SupervisorRes
                 }
             }
 
+            // Persist exactly the frozen input, including the time-aligned peer and
+            // spread observations. No provider reads take place during evaluation.
+            await data.FreezeAsync(s.Id, JsonSerializer.Serialize(rows), now, token);
             var evaluation = await SupervisorLabReplay.RunAsync(s, rows, catalog, token);
             store.FinishLab(work, "interpret", evaluation.Reason, now, evaluation);
         }

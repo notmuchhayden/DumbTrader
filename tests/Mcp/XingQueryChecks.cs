@@ -19,6 +19,16 @@ internal static class XingQueryChecks
     {
         using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(researchOnly ? 180 : 80));
         var token = lifetime.Token;
+        var stage = System.Diagnostics.Stopwatch.StartNew();
+        void Completed(string name)
+        {
+            token.ThrowIfCancellationRequested();
+            Console.WriteLine($"Xing {name} {stage.Elapsed.TotalSeconds:F1}s");
+            // Each group uses the real scheduler (1.1 s between sends). Resource
+            // scanning and earlier groups must not consume the next group's budget.
+            lifetime.CancelAfter(TimeSpan.FromSeconds(80));
+            stage.Restart();
+        }
         var ready = new TaskCompletionSource<Dispatcher>(TaskCreationOptions.RunContinuationsAsynchronously);
         var owner = new Thread(() => { ready.SetResult(Dispatcher.CurrentDispatcher); Dispatcher.Run(); }) { IsBackground = true };
         owner.SetApartmentState(ApartmentState.STA);
@@ -54,6 +64,7 @@ internal static class XingQueryChecks
             Check(XingTrResource.Load("t8407").Blocks.Any(block => block.Name == "t8407OutBlock1" && block.Repeated), "t8407 correct repeated block");
             VerifyResourceDirectory();
             VerifyPeriodReturnEcho();
+            Completed("resource inventory");
 
             await SchedulerBudgetAsync(token);
             await SameTrAsync(dispatcher, executor, sender, token);
@@ -64,12 +75,17 @@ internal static class XingQueryChecks
             await CatalogMcpAsync(dispatcher, executor, sessionState, sender, token);
             await ReconnectAsync(dispatcher, executor, sessionState, sender, token);
             await TimeoutAndErrorAsync(dispatcher, executor, sender, token);
+            Completed("market queries and permissions");
             await BalanceAccountScopeAsync(dispatcher, executor, session, sender, token);
-            await SummaryBalancesAsync(dispatcher, executor, session, sender, token);
+            var credentials = Directory.CreateTempSubdirectory("dumbtrader-accounts-");
+            try { await SummaryBalancesAsync(dispatcher, executor, session, sender, credentials.FullName, token); }
+            finally { credentials.Delete(recursive: true); }
             await LoginServerSelectionAsync(dispatcher);
             await SupervisorFutureAccountReadsAsync(dispatcher, executor, sender, token);
+            Completed("account scope");
             await StockMappingAsync(dispatcher, executor, sender, token);
             await SupervisorChecks.CheckAnalystAsync(executor, token);
+            Completed("stock mapping and analyst");
             Console.WriteLine("Xing TR checks passed (inventory, coalescing and cache, rate limits, MCP grants, reconnect, account scope, stock storage, supervisor evidence).");
         }
         finally
@@ -164,14 +180,29 @@ internal static class XingQueryChecks
         var scheduler = await Task.Run(() => new XingTrQuerySchedulerService(clock), token);
         for (var i = 0; i < 200; i++)
         {
+            if (i==192)
+            {
+                using var background=CancellationTokenSource.CreateLinkedTokenSource(token);
+                var held=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var leaked=false;
+                Check(scheduler.Enqueue("t1702",new object(),()=>{ leaked=true; return -1; },
+                    cancellationToken:background.Token,priority:XingRequestPriority.Research,
+                    onStatusChanged:status=>{ if (status=="주문·위험 관리용 전송 여력 확보") held.TrySetResult(); }),
+                    "research admitted before protected capacity");
+                await held.Task.WaitAsync(token);
+                Check(!leaked && scheduler.Transmissions==192,"reserve must stop research");
+                background.Cancel();
+            }
             var code = i % 2 == 0 ? "t1101" : "o3105";
             var id = new object();
             var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             Check(scheduler.Enqueue(code, id, () => { scheduler.Complete(code, id); sent.TrySetResult(); return 0; },
-                cancellationToken: token, responseTimeout: Timeout.InfiniteTimeSpan), "shared budget admits requests");
+                cancellationToken: token, priority:i>=192 ? XingRequestPriority.Order : XingRequestPriority.Interactive,
+                responseTimeout: Timeout.InfiniteTimeSpan), "shared budget admits requests");
             await sent.Task.WaitAsync(token);
             clock.Advance(TimeSpan.FromMilliseconds(1100));
         }
+        Check(scheduler.Transmissions==200,"all eight protected sends remain available");
         using var waiting = CancellationTokenSource.CreateLinkedTokenSource(token);
         var waitingForLimit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var unexpected = false;
@@ -566,24 +597,33 @@ internal static class XingQueryChecks
     }
 
     private static async Task SummaryBalancesAsync(Dispatcher dispatcher, XingQueryExecutor executor, IXASessionService session,
-        FakeBroker sender, CancellationToken token)
+        FakeBroker sender, string directory, CancellationToken token)
     {
         var proxy = (SessionProxy)session;
-        using var login = await dispatcher.InvokeAsync(() => new AccountQuerySession(session)).Task;
+        using var login = await dispatcher.InvokeAsync(() => new AccountQuerySession(session, directory)).Task;
         var service = new AccountBalanceService(executor, session, login, new OFutureBalanceService(executor, new LoggingService(), session));
-        const string testPassword = "test1234";
+        const string loginPassword = "long-login-password";
+        const string stockPassword = "0012", domesticPassword = "2345", overseasPassword = "6789";
         var stock = new AccountInfo { AccountNumber = proxy.Accounts[0], AccountDetailName = "종합매매" };
         var domestic = new AccountInfo { AccountNumber = proxy.Accounts[1], AccountDetailName = "선물옵션" };
         var overseas = new AccountInfo { AccountNumber = "5555555503", AccountDetailName = "해외선물" };
         proxy.Accounts = [.. proxy.Accounts, overseas.AccountNumber];
         await dispatcher.InvokeAsync(() =>
         {
-            Check(login.Login("fixture", testPassword) && login.Password is null, "password becomes available after authentication only");
+            Check(login.Login("demo", "fixture", loginPassword) && !login.IsAuthenticated, "wait for authentication");
             proxy.CompleteLogin("9000");
-            Check(login.Password is null, "failed login clears the pending password");
-            Check(login.Login("fixture", testPassword), "second login accepted");
+            Check(!login.IsAuthenticated, "failed login clears pending account access");
+            Check(login.Login("demo", "fixture", loginPassword), "second login accepted");
             proxy.Login();
-            Check(login.Password == testPassword, "authenticated session retains its login password for read-only account TRs");
+            Check(login.IsAuthenticated, "long login password is accepted separately");
+        }).Task;
+        Check((await service.QueryAsync(stock, token)).Status.Contains("계좌 관리") && !sender.TryTake(),
+            "missing account password never sends the login password");
+        await dispatcher.InvokeAsync(() =>
+        {
+            login.SetPassword(stock.AccountNumber.Insert(4, "-"), stockPassword);
+            login.SetPassword(domestic.AccountNumber, domesticPassword);
+            login.SetPassword(overseas.AccountNumber, overseasPassword);
         }).Task;
 
         var stockResult = service.QueryAsync(stock, token);
@@ -598,8 +638,8 @@ internal static class XingQueryChecks
 
         var overseasResult = service.QueryAsync(overseas, token);
         var request = await sender.NextAsync(token);
-        Check(request.Code == "CIDBQ03000" && request.Input["AcntNo"] == overseas.AccountNumber && request.Input["AcntPwd"] == testPassword,
-            "overseas account uses the login password without another login");
+        Check(request.Code == "CIDBQ03000" && request.Input["AcntNo"] == overseas.AccountNumber && request.Input["AcntPwd"] == overseasPassword,
+            "overseas account uses its own account password");
         await dispatcher.InvokeAsync(() =>
         {
             request.Query.IsNext = true;
@@ -607,7 +647,7 @@ internal static class XingQueryChecks
         }).Task;
         var second = await sender.NextAsync(token);
         Check(second.Next && second.Query == request.Query && second.Input["AcntNo"] == overseas.AccountNumber &&
-            second.Input["AcntPwd"] == testPassword && second.Input["TrdDt"] == "",
+            second.Input["AcntPwd"] == overseasPassword && second.Input["TrdDt"] == "",
             "continue an empty first page with the same account and default trade date");
         await dispatcher.InvokeAsync(() =>
         {
@@ -638,15 +678,16 @@ internal static class XingQueryChecks
             "unmapped account type has its own status and sends no balance request");
 
         await dispatcher.InvokeAsync(proxy.Disconnect).Task;
-        Check(login.Password is null && (await service.QueryAsync(overseas, token)).Sections.Count == 0 && !sender.TryTake(),
+        Check(!login.IsAuthenticated && (await service.QueryAsync(overseas, token)).Sections.Count == 0 && !sender.TryTake(),
             "disconnect clears the password and blocks balance requests");
         await dispatcher.InvokeAsync(proxy.Login).Task;
 
         async Task ReplyAsync(string code, string account, string passwordField, Dictionary<string, string> output)
         {
             var sent = await sender.NextAsync(token);
-            Check(sent.Code == code && sent.Input["AcntNo"] == account && sent.Input[passwordField] == testPassword,
-                "request uses the current session's account number and login password");
+            Check(sent.Code == code && sent.Input["AcntNo"] == account &&
+                sent.Input[passwordField] == (account == stock.AccountNumber ? stockPassword : domesticPassword),
+                "request uses the password for the requested account");
             await dispatcher.InvokeAsync(() =>
             {
                 sent.Query.Output[code + "OutBlock1"] = [new() { ["AcntNo"] = account }];
@@ -666,7 +707,7 @@ internal static class XingQueryChecks
 
             await dispatcher.InvokeAsync(() =>
             {
-                using var accountSession = new AccountQuerySession(session);
+                using var accountSession = new AccountQuerySession(session, directory.FullName);
                 var store = new LoginService(loginPath);
                 var vm = new DumbTrader.ViewModels.LoginViewModel(session, store, accountSession);
                 Check(vm.SelectedServer == DumbTrader.ViewModels.LoginViewModel.DemoServer && !vm.RequiresCertificate,
@@ -681,8 +722,13 @@ internal static class XingQueryChecks
                       proxy.LastLogin == ("user1", "pw1234", "", 0, false),
                     "demo login connects to demo.ebestsec.co.kr:20001 and omits cert password");
                 proxy.Login();
-                Check(accountSession.Password == "pw1234" && vm.Password.Length == 0 && vm.CertPassword.Length == 0,
-                    "successful demo login retains account password in session and clears view-model secrets");
+                Check(accountSession.IsAuthenticated && vm.Password.Length == 0 && vm.CertPassword.Length == 0,
+                    "successful demo login clears view-model secrets");
+                const string account = "1234567801";
+                proxy.Accounts = [account];
+                accountSession.SetPassword(account, "demo001");
+                var file = Directory.GetFiles(directory.FullName, "*.bin").Single();
+                Check(!file.Contains(account) && !File.ReadAllText(file).Contains("demo001"), "protected account password file");
 
                 var vmLive = new DumbTrader.ViewModels.LoginViewModel(session, store, accountSession)
                 {
@@ -700,8 +746,8 @@ internal static class XingQueryChecks
                       proxy.LastLogin == ("liveUser", "acctPw", "certSecret!", 0, false),
                     "live login connects to hts.ebestsec.co.kr:20001 and forwards certificate password");
                 proxy.Login();
-                Check(accountSession.Password == "acctPw" && vmLive.Password.Length == 0 && vmLive.CertPassword.Length == 0,
-                    "live login keeps account password for TRs and clears in-memory view-model secrets");
+                Check(accountSession.IsAuthenticated && vmLive.Password.Length == 0 && vmLive.CertPassword.Length == 0,
+                    "live login clears in-memory view-model secrets");
 
                 var rawJson = File.ReadAllText(loginPath);
                 Check(!rawJson.Contains("acctPw", StringComparison.Ordinal) &&
@@ -715,6 +761,37 @@ internal static class XingQueryChecks
                       reloaded.CertPassword == "certSecret!" &&
                       reloaded.SavePassword,
                     "reloaded login restores live server selection and DPAPI-protected passwords");
+
+                accountSession.Dispose();
+                using var restart = new AccountQuerySession(session, directory.FullName);
+                void SignIn(string server, string user)
+                {
+                    Check(restart.Login(server, user, "other-login"), "login submitted");
+                    proxy.Login();
+                }
+                void ExpectError(Action action, string code)
+                {
+                    try { action(); }
+                    catch (XingQueryException ex) when (ex.Code == code) { return; }
+                    throw new InvalidOperationException($"Expected {code}");
+                }
+                SignIn("live", "user1");
+                ExpectError(() => restart.RequirePassword(account), "credential_missing");
+                SignIn("demo", "another");
+                ExpectError(() => restart.RequirePassword(account), "credential_missing");
+                SignIn("demo", "user1");
+                Check(restart.RequirePassword(account) == "demo001", "account password survives restart without saved login");
+                ExpectError(() => restart.SetPassword("9999", "1111"), "not_entitled");
+                ExpectError(() => restart.SetPassword(account, "123456789"), "credential_error");
+                ExpectError(() => restart.SetPassword(account, ""), "credential_error");
+                restart.SetPassword(account, "0099");
+                Check(restart.RequirePassword(account) == "0099", "account password replacement");
+                File.WriteAllBytes(file, [1, 2, 3]);
+                ExpectError(() => restart.RequirePassword(account), "credential_error");
+                restart.SetPassword(account, "0008");
+                restart.SetPassword(account, null);
+                ExpectError(() => restart.RequirePassword(account), "credential_missing");
+                Check(!File.Exists(file), "delete removes protected credential");
             }).Task;
         }
         finally
@@ -900,6 +977,7 @@ internal static class XingQueryChecks
     {
         private readonly Dictionary<string, Delegate?> _handlers = [];
         internal string[] Accounts { get; set; } = [];
+        internal bool Connected { get; set; } = true;
         internal (string Host, int Port)? LastConnected { get; private set; }
         internal (string Id, string Pwd, string CertPwd, int Type, bool ShowErr)? LastLogin { get; private set; }
         internal void Disconnect() => _handlers.GetValueOrDefault("Disconnect")?.DynamicInvoke();
@@ -909,7 +987,7 @@ internal static class XingQueryChecks
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             var name = targetMethod!.Name;
-            if (name == "get_IsConnected") return true;
+            if (name == "get_IsConnected") return Connected;
             if (name == "Connect") { LastConnected = ((string)args![0]!, (int)args[1]!); return true; }
             if (name == "GetAccountListCount") return Accounts.Length;
             if (name == "GetAccountList") return Accounts[(int)args![0]!];

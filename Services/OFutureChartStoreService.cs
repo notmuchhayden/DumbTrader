@@ -11,8 +11,7 @@ namespace DumbTrader.Services
         public async Task<OFutureDailyBar?> ReadLatestDailyBarAsync(string symbol, CancellationToken cancellationToken = default)
         {
             await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-            return await db.OFutureDailyBars.AsNoTracking()
-                .Where(bar => bar.Symbol == symbol && bar.SourceTrCode == "o3108" && bar.QueryType == "0")
+            return await LocalMarketReader.FutureDays(db,symbol)
                 .OrderByDescending(bar => bar.TradeDate)
                 .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -20,8 +19,7 @@ namespace DumbTrader.Services
         public async Task<OFutureMinuteBar?> ReadLatestMinuteBarAsync(string symbol, CancellationToken cancellationToken = default)
         {
             await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-            return await db.OFutureMinuteBars.AsNoTracking()
-                .Where(bar => bar.Symbol == symbol && bar.IntervalMinutes == 1)
+            return await LocalMarketReader.FutureMinutes(db,symbol,1)
                 .OrderByDescending(bar => bar.TradeDate).ThenByDescending(bar => bar.TradeTime)
                 .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -31,9 +29,7 @@ namespace DumbTrader.Services
             CancellationToken cancellationToken = default)
         {
             await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-            return await db.OFutureMinuteBars.AsNoTracking()
-                .Where(bar => bar.Symbol == symbol && bar.IntervalMinutes == intervalMinutes
-                    && string.Compare(bar.TradeDate, startDate.ToString("yyyyMMdd")) >= 0
+            return await LocalMarketReader.FutureMinutes(db,symbol,intervalMinutes).Where(bar => string.Compare(bar.TradeDate, startDate.ToString("yyyyMMdd")) >= 0
                     && string.Compare(bar.TradeDate, endDate.ToString("yyyyMMdd")) <= 0)
                 .OrderBy(bar => bar.TradeDate).ThenBy(bar => bar.TradeTime)
                 .ToListAsync(cancellationToken).ConfigureAwait(false);
@@ -97,9 +93,7 @@ namespace DumbTrader.Services
             try
             {
                 await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-                var sourceMinutes = await db.OFutureMinuteBars.AsNoTracking()
-                    .Where(bar => bar.Symbol == symbol && bar.IntervalMinutes == 1
-                        && string.Compare(bar.TradeDate, startDate.ToString("yyyyMMdd")) >= 0
+                var sourceMinutes = await LocalMarketReader.FutureMinutes(db,symbol,1).Where(bar => string.Compare(bar.TradeDate, startDate.ToString("yyyyMMdd")) >= 0
                         && string.Compare(bar.TradeDate, endDate.ToString("yyyyMMdd")) <= 0)
                     .ToListAsync(cancellationToken).ConfigureAwait(false);
                 var tenMinuteBars = OFutureMinuteBarAggregator.AggregateTenMinuteBars(sourceMinutes);

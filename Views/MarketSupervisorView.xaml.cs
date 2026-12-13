@@ -226,17 +226,8 @@ public partial class MarketSupervisorView : UserControl
             if (_supervisor.AnalysisEnabled) Apply(selected, auto: true, analyze: true);
     }
 
-    private SupervisorAccount[] Selected() => new[]
-        {
-            ReadSelection(StockAccount, StockPassword), ReadSelection(FutureAccount, FuturePassword)
-        }.OfType<SupervisorAccount>().ToArray();
-
-    private SupervisorAccount? ReadSelection(ComboBox choice, PasswordBox password)
-    {
-        if (choice.SelectedItem is not SupervisorAccount { Number.Length: > 0 } account) return null;
-        var prior = _supervisor.Accounts.FirstOrDefault(row => row.Key == account.Key);
-        return account with { Password = password.Password.Length > 0 ? password.Password : prior?.Password };
-    }
+    private SupervisorAccount[] Selected() => new[] { StockAccount.SelectedItem, FutureAccount.SelectedItem }
+        .OfType<SupervisorAccount>().Where(account => account.Number.Length > 0).ToArray();
 
     private void Apply(SupervisorAccount[] accounts, bool auto, bool analyze)
     {

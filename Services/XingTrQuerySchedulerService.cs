@@ -34,6 +34,14 @@ namespace DumbTrader.Services
             object? Sequence,
             Func<Action, int>? PrepareAndSend)
         {
+            public MarketRequestTrace? Owner { get; } = MarketRequestTrace.Current;
+            public long EnqueuedAt { get; init; }
+            public int Rank => Priority switch
+            {
+                XingRequestPriority.Interactive => Owner?.Rank ?? 1,
+                XingRequestPriority.Research => Owner?.Rank ?? 4,
+                _ => 0
+            };
             public CancellationTokenRegistration WakeOnCancel { get; set; }
             public string? LastStatus { get; set; }
         }
@@ -47,6 +55,31 @@ namespace DumbTrader.Services
         private const int PendingLimit = 256;
         private const int ResearchPendingLimit = 16;
         private const int OrderReserve = 16;
+        // Reserve actual transmission capacity too. Queue slots alone cannot protect
+        // an order arriving after background readers have consumed the full window.
+        private const int ProtectedTransmissions = 8;
+        private long _transmissions;
+        private readonly Dictionary<string,(long Total,Queue<double> Delays)> _traffic = new();
+        private long _refused;
+        internal string TransmissionReport
+        {
+            get
+            {
+                lock (_stateLock)
+                {
+                    var lines = new List<string> { $"\n전송 대기열 거절 {Interlocked.Read(ref _refused)} · 최근 256건 대기 시간" };
+                    foreach (var (name,traffic) in _traffic)
+                    {
+                        var sorted = traffic.Delays.Order().ToArray();
+                        if (sorted.Length==0) continue;
+                        lines.Add($"{name} {traffic.Total}회 · P95 {sorted[(int)Math.Ceiling(sorted.Length*.95)-1]:F0}ms · 최대 {sorted[^1]:F0}ms");
+                    }
+                    return string.Join("\n",lines);
+                }
+            }
+        }
+        internal long Transmissions => Interlocked.Read(ref _transmissions);
+        internal int PendingCount { get { lock (_stateLock) return _queue.Count; } }
         private readonly List<ScheduledRequest> _queue = [];
         private readonly Dictionary<string, ScheduledRequest> _inFlight = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, object> _sequences = new(StringComparer.OrdinalIgnoreCase);
@@ -93,12 +126,15 @@ namespace DumbTrader.Services
 
             var request = new ScheduledRequest(trCode, queryIdentity, send, resetQuery, onRejected,
                 cancellationToken, responseTimeout ?? DefaultResponseTimeout, onStatusChanged, priority, rateQuery, sequence,
-                prepareAndSend);
+                prepareAndSend) { EnqueuedAt = _clock.GetTimestamp() };
             lock (_stateLock)
             {
                 if (_queue.Count >= (priority == XingRequestPriority.Order ? PendingLimit : PendingLimit - OrderReserve)
                     || priority == XingRequestPriority.Research && _queue.Count(row => row.Priority == priority) >= ResearchPendingLimit)
+                {
+                    Interlocked.Increment(ref _refused);
                     return false;
+                }
                 request.WakeOnCancel = cancellationToken.Register(Wake);
                 _queue.Add(request);
                 _queueRevision++;
@@ -183,7 +219,7 @@ namespace DumbTrader.Services
                             NotifyStatus(request, serverCounters is null ? "전송 중" :
                                 $"전송 중 · 서버 TR 카운터 {serverCounters.PerSec}/{serverCounters.BaseSec}s, {serverCounters.Requests}/{serverCounters.Limit}");
                             if (serverCounters is not null) NotifyServerRateCounters(request.TrCode, serverCounters);
-                            RecordSent(request.TrCode, _clock.GetTimestamp());
+                            RecordSent(request, _clock.GetTimestamp());
                         }
                         if (request.PrepareAndSend is { } prepared) return prepared(RecordAttempt);
                         RecordAttempt();
@@ -222,12 +258,13 @@ namespace DumbTrader.Services
             long revision;
             lock (_stateLock)
             {
-                pending = _queue.OrderBy(row => row.Priority).ToArray();
+                pending = _queue.OrderBy(row => row.Priority).ThenBy(row => row.Rank).ToArray();
                 revision = _queueRevision;
             }
             var wait = Timeout.InfiniteTimeSpan;
             var now = _clock.GetTimestamp();
             var globalDelay = GetGlobalDelay(now);
+            var researchDelay = GetGlobalDelay(now, WindowLimit - ProtectedTransmissions);
             var limitedCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var request in pending)
             {
@@ -248,6 +285,13 @@ namespace DumbTrader.Services
                 {
                     wait = globalDelay;
                     NotifyWaiting(request, "호출 한도 대기");
+                    continue;
+                }
+                if (request.Priority is XingRequestPriority.Research or XingRequestPriority.Background &&
+                    researchDelay > TimeSpan.Zero)
+                {
+                    if (wait == Timeout.InfiniteTimeSpan || researchDelay < wait) wait = researchDelay;
+                    NotifyWaiting(request, "주문·위험 관리용 전송 여력 확보");
                     continue;
                 }
                 if (limitedCodes.Contains(request.TrCode))
@@ -359,7 +403,7 @@ namespace DumbTrader.Services
             lock (_stateLock) return _retiredQueries.TryGetValue(queryIdentity, out _);
         }
 
-        private TimeSpan GetGlobalDelay(long now)
+        private TimeSpan GetGlobalDelay(long now, int ceiling = WindowLimit)
         {
             lock (_sentAt)
             {
@@ -367,7 +411,7 @@ namespace DumbTrader.Services
                     _sentAt.Dequeue();
                 var intervalDelay = _lastSentTimestamp is { } latest
                     ? MinimumInterval - _clock.GetElapsedTime(latest, now) : TimeSpan.Zero;
-                var windowDelay = _sentAt.Count < WindowLimit
+                var windowDelay = _sentAt.Count < ceiling
                     ? TimeSpan.Zero : Window - _clock.GetElapsedTime(_sentAt.Peek(), now);
                 return intervalDelay > windowDelay ? intervalDelay : windowDelay;
             }
@@ -409,8 +453,18 @@ namespace DumbTrader.Services
             }
         }
 
-        private void RecordSent(string trCode, long sentTimestamp)
+        private void RecordSent(ScheduledRequest request, long sentTimestamp)
         {
+            string trCode=request.TrCode;
+            var name=request.Owner?.Purpose.ToString() ?? request.Priority.ToString();
+            lock (_stateLock)
+            {
+                if (!_traffic.TryGetValue(name,out var traffic)) traffic=(0,new());
+                if (traffic.Delays.Count>=256) traffic.Delays.Dequeue();
+                traffic.Delays.Enqueue(_clock.GetElapsedTime(request.EnqueuedAt,sentTimestamp).TotalMilliseconds);
+                _traffic[name]=(traffic.Total+1,traffic.Delays);
+            }
+            Interlocked.Increment(ref _transmissions);
             lock (_sentAt)
             {
                 _lastSentTimestamp = sentTimestamp;

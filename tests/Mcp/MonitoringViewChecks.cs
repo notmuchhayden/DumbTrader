@@ -44,6 +44,7 @@ internal static class MonitoringViewChecks
         };
         var theme = new ApplicationTheme(app, Path.Combine(folder, "theme"));
         theme.Select(Appearance.Light);
+        VerifyAccountPasswords(folder);
         var clock = new Clock();
         var store = new SupervisorStore(Path.Combine(folder, "monitoring-view.db"));
         var catalog = new SupervisorCatalog(Path.Combine(AppContext.BaseDirectory, "strategy", "supervisor"));
@@ -331,6 +332,8 @@ internal static class MonitoringViewChecks
         nav.SelectedIndex = 7;
         var operation = (MarketSupervisorView)main.CurrentView!;
         Render(operation, "settings");
+        Require(operation.FindName("StockPassword") == null && operation.FindName("FuturePassword") == null,
+            "account passwords are managed outside AI settings");
         Require(operation.StockAccount != null && operation.FutureAccount != null && operation.CodexModel.Text == "test-model" &&
             operation.MaxConcurrentInput.Text.Length > 0 && operation.Analysis != null && !operation.Auto.IsEnabled,
             "accounts, model, risk settings and operating controls");
@@ -400,6 +403,77 @@ internal static class MonitoringViewChecks
             { UsesStored: false, Price: [{ Value: 100, Candle: null }] }, "no local bars mixed into as-of replay");
         view.Chart.Plot = saved;
         Render(view, "stored");
+        target.Main="시장 지수";
+        target.Lower="업종 대비 강도";
+        target.Aux="외국인";
+        MarketPoint[] Samples(string source,decimal offset) => Enumerable.Range(0,90)
+            .Select(i=>new MarketPoint(friday.AddMinutes(i-89),offset+i%6+i/3,friday,source,"fixture")).ToArray();
+        var history=new StoredChart(1,[],new Dictionary<string,MarketPoint[]>
+        {
+            [target.Main]=Samples("t8409",2500),
+            [target.Lower]=Samples("t1516",-5),
+            [target.Aux]=Samples("t1664",-15)
+        });
+        var restored=MonitoringPlot.Create(target,empty,[],null,history);
+        Require(restored.Panels.All(p=>p.Historical && p.Points.Length==90 && p.FallbackFor==null) &&
+            restored.Frame.Research==update && restored.End<saturday, "three independent archived panels on a weekend");
+        stock.Main=target.Main;
+        stock.Lower=target.Lower;
+        stock.Aux=target.Aux;
+        view.Chart.Plot=restored;
+        Render(view,"market-data");
+        var separated = MonitoringPlot.Create(target,empty,[],null,history with
+        {
+            Series=new Dictionary<string,MarketPoint[]> {
+                [target.Main]=Samples("t8409",2500),
+                [target.Lower]=[new(friday.AddDays(-3),1,friday,"t1516","%p")],
+                [target.Aux]=Samples("t1664",-15)
+            }
+        });
+        var older=separated.AxisFor(separated.Panels[1]);
+        Require(older.End<separated.Start && older.Pins.Length==0 && older.Evidence.Length==0 &&
+            ReferenceEquals(separated.AxisFor(separated.Panels[0]),separated),"isolated single point on earlier session");
+        view.Chart.Plot=separated;
+        Render(view,"market-data-separate");
+        var partial = MonitoringPlot.Create(target,empty,[],null,history with
+            { Series=new Dictionary<string,MarketPoint[]> { [target.Main]=Samples("t8409",2500) } });
+        Require(partial.Panels[0].Points.Length==90 && partial.Panels[1].Points.Length==0 &&
+            partial.Panels[2].Points.Length==0,"no invented relative strength or investor data");
+    }
+
+    private static void VerifyAccountPasswords(string folder)
+    {
+        var session = System.Reflection.DispatchProxy.Create<IXASessionService, XingQueryChecks.SessionProxy>();
+        var proxy = (XingQueryChecks.SessionProxy)session;
+        proxy.Accounts = ["1111111111", "2222222222"];
+        using var login = new AccountQuerySession(session, Path.Combine(folder, "credentials"));
+        login.Login("demo", "fixture", "login-password");
+        proxy.Login();
+        var log = new LoggingService();
+        using var queries = new XingQueryExecutor(new XingTrQuerySchedulerService(), session, log,
+            Application.Current.Dispatcher, new XingQueryChecks.FakeBroker().CreateQuery);
+        // Suppress live COM subscriptions while constructing the account list.
+        proxy.Connected = false;
+        var accounts = new AccountService(log, queries, session, new StockLiveOrderLedger(null!));
+        proxy.Connected = true;
+        var model = new AccountViewModel(accounts, null, login: login);
+        var view = new AccountView { DataContext = model };
+        view.AccountGrid.SelectedIndex = 0;
+        Render(view, "account");
+        Require(view.AccountPassword.IsEnabled && model.PasswordStatus.Contains("미등록"), "account registration available");
+        view.AccountPassword.Password = "1111";
+        view.AccountGrid.SelectedIndex = 1;
+        Require(view.AccountPassword.Password.Length == 0, "selection clears unsaved password");
+        view.AccountPassword.Password = "0234";
+        view.SaveAccountPassword.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Require(view.AccountPassword.Password.Length == 0 && model.PasswordStatus.Contains("저장됨") &&
+            login.RequirePassword(proxy.Accounts[1]) == "0234", "password saved only for the selected account");
+        view.AccountGrid.SelectedIndex = 0;
+        Require(model.PasswordStatus.Contains("미등록"), "first account still needs registration");
+        view.AccountGrid.SelectedIndex = 1;
+        Require(view.AccountPassword.Password.Length == 0 && model.PasswordStatus.Contains("저장됨"),
+            "returning to the saved account shows only registration status");
+        model.Detach();
     }
 
     private static void Render(UserControl view, string name)

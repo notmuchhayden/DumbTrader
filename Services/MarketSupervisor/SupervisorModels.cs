@@ -5,7 +5,6 @@ namespace DumbTrader.Services;
 internal sealed record SupervisorAccount(string Number, string Label, string Market)
 {
     internal string Key { get; init; } = "";
-    internal string? Password { get; init; }
     public override string ToString() => Label;
 }
 
@@ -146,6 +145,8 @@ internal sealed record SupervisorPipelineSummary(
 internal interface ISupervisorBroker
 {
     long? Epoch { get; }
+    void ValidateCredentials(SupervisorAccount account) { }
+    Func<string, string> PasswordRedactor(SupervisorAccount account) => static text => text;
     Task<SupervisorAccount[]> ListAccountsAsync(CancellationToken token);
     Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account, CancellationToken token);
     Task<SupervisorUniverse> ReadUniverseAsync(CancellationToken token);

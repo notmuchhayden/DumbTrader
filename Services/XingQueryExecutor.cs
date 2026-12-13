@@ -260,7 +260,7 @@ public sealed class XingQueryExecutor : IDisposable
         Action<IXAQueryService, int> prepare, Func<IXAQueryService, T> copy, XingRequestPriority priority,
         Action<string>? status, bool paged, CancellationToken token)
     {
-        private readonly Guid _id = Guid.NewGuid();
+        private readonly Guid _id = MarketRequestTrace.Current?.Id ?? Guid.NewGuid();
         private IXAQueryService? _query;
         private Page? _active;
 

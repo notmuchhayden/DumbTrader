@@ -292,8 +292,7 @@ namespace DumbTrader.Services
                 if (item.Stock != null)
                 {
                     // DB 에서 가장 최근 데이터의 날짜 조회 (문자열 "yyyyMMdd" 형태)
-                    var latestData = dbContext.StockChartDatas
-                        .Where(x => x.shcode == item.Stock.shcode)
+                    var latestData = LocalMarketReader.StockDays(dbContext,item.Stock.shcode)
                         .OrderByDescending(x => x.date)
                         .FirstOrDefault();
 

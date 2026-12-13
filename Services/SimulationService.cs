@@ -6,6 +6,7 @@ namespace DumbTrader.Services
 {
     public sealed class SimulationService
     {
+        internal MarketDataService? MarketData { get; init; }
         private readonly IDbContextFactory<DumbTraderDbContext> _dbFactory;
         private readonly StrategyService _strategyService;
         private readonly LoggingService _loggingService;
@@ -70,18 +71,35 @@ namespace DumbTrader.Services
             using var dbContext = _dbFactory.CreateDbContext();
 
             string startDateKey = startDate.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
-            var chartItems = await dbContext.StockChartDatas.AsNoTracking()
-                .Where(x => x.shcode == shcode && string.Compare(x.date, startDateKey) >= 0)
-                .OrderBy(x => x.date)
-                .ToListAsync(cancellationToken);
+            var mode=MarketData?.Mode("Stock","SIM") ?? MarketMode.Legacy;
+            var chartItems = await LocalMarketReader.StockDays(dbContext,shcode,mode==MarketMode.Legacy ? startDateKey : null)
+                .OrderBy(x => x.date).ToListAsync(cancellationToken);
+            SignalWindow.Bar[]? prior=null;
+            if (mode!=MarketMode.Legacy)
+            {
+                try
+                {
+                    chartItems=await MarketData!.SimulationDaysAsync(watchlist.Stock,chartItems,mode,cancellationToken);
+                }
+                catch (Exception ex) when (mode==MarketMode.Compare && ex is not OperationCanceledException)
+                {
+                    System.Diagnostics.Trace.TraceWarning("주식 시뮬레이션 입력 대조 실패 {0}",ex.GetType().Name);
+                }
+                if (mode==MarketMode.Enabled)
+                    prior=chartItems.Where(b=>string.CompareOrdinal(b.date,startDateKey)<0)
+                        .Select(b=>new SignalWindow.Bar(DateTime.TryParseExact(b.date,"yyyyMMdd",CultureInfo.InvariantCulture,
+                            DateTimeStyles.None,out var d) ? d : default,b.open,b.high,b.low,b.close,b.jdiff_vol)).ToArray();
+                chartItems=chartItems.Where(b=>string.CompareOrdinal(b.date,startDateKey)>=0).ToList();
+            }
 
-            return await Task.Run(() => RunSimulationAsync(assignment, chartItems, seedMoney, cancellationToken), cancellationToken);
+            return await Task.Run(() => RunSimulationAsync(assignment, chartItems, seedMoney, prior, cancellationToken), cancellationToken);
         }
 
         private async Task<SimulationRunResult> RunSimulationAsync(
             StrategyStockInfo watchlist,
             IReadOnlyList<StockChartData> chartItems,
             int seedMoney,
+            SignalWindow.Bar[]? prior,
             CancellationToken cancellationToken)
         {
             if (seedMoney <= 0) throw new InvalidOperationException("시뮬레이션 자본금은 0보다 커야 합니다.");
@@ -107,6 +125,7 @@ namespace DumbTrader.Services
             var riskSettings = _supervisorStore?.LoadRiskSettings() ?? SupervisorRiskSettings.Default;
 
             var context = new Dictionary<string, object>();
+            if (prior!=null) context[SignalWindow.WarmupKey]=prior;
             var runId = Guid.NewGuid();
             var events = new List<OFutureChartEvent>();
             var traces = new List<StrategyTraceFrame>();

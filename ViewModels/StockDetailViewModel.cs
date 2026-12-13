@@ -28,6 +28,8 @@ namespace DumbTrader.ViewModels
     public class StockDetailViewModel : ViewModelBase
     {
         // 서버, DB 에 접근하는 서비스들
+        internal MarketDataService? MarketData { get; init; }
+        private int _historyVersion;
         private readonly StockDataService _stockDataService;
         // 전략 서비스
         private readonly StrategyService _strategyService;
@@ -230,8 +232,7 @@ namespace DumbTrader.ViewModels
                 DateTime edate = DateTime.Today;
 
                 // DB에서 해당 종목의 최신 데이터 조회
-                var latestData = _dbContext.StockChartDatas
-                    .Where(x => x.shcode == SelectedWatchlist.Stock.shcode)
+                var latestData = LocalMarketReader.StockDays(_dbContext,SelectedWatchlist.Stock.shcode)
                     .OrderByDescending(x => x.date)
                     .FirstOrDefault();
 
@@ -270,8 +271,9 @@ namespace DumbTrader.ViewModels
             _loggingService.Log($"차트 데이터 업데이트: 종목코드={e.shcode}, 날짜={e.cts_date}, 종가={e.diclose}");
             QueryChartData(ChartQueryPeriod.AYear);
         }
-        private void QueryChartData(ChartQueryPeriod period)
+        private async void QueryChartData(ChartQueryPeriod period)
         {
+            var version = ++_historyVersion;
             if (SelectedWatchlist == null)
             {
                 ChartData = new ObservableCollection<StockChartData>();
@@ -315,12 +317,21 @@ namespace DumbTrader.ViewModels
             string startDateStr = startDate.ToString("yyyyMMdd");
             string endDateStr = endDate.ToString("yyyyMMdd");
 
-            var data = _dbContext.StockChartDatas
-                .Where(x => x.shcode == SelectedWatchlist.Stock.shcode && string.Compare(x.date, startDateStr) >= 0 && string.Compare(x.date, endDateStr) <= 0)
+            var data = LocalMarketReader.StockDays(_dbContext,SelectedWatchlist.Stock.shcode).Where(x => string.Compare(x.date, startDateStr) >= 0 && string.Compare(x.date, endDateStr) <= 0)
                 .OrderByDescending(x => x.date)
                 .ToList();
 
             ChartData = new ObservableCollection<StockChartData>(data);
+            if (MarketData == null) return;
+            var symbol = SelectedWatchlist.Stock.shcode;
+            try
+            {
+                var merged = await Task.Run(() => MarketData.StockChartAsync(symbol,data,startDate,endDate,CancellationToken.None));
+                if (version == _historyVersion && SelectedWatchlist?.Stock.shcode == symbol && merged.Count > data.Count)
+                    ChartData = new ObservableCollection<StockChartData>(merged.OrderByDescending(x=>x.date));
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { _loggingService.Log($"차트 보관 자료 조회 실패 {symbol} · {ex.GetType().Name}"); }
         }
 
         private void UpdateChart()

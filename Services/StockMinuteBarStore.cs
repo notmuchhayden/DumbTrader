@@ -22,10 +22,10 @@ public sealed class StockMinuteBarStore(IDbContextFactory<DumbTraderDbContext> f
     {
         await using var db = await factory.CreateDbContextAsync().ConfigureAwait(false);
         await using var transaction = await db.Database.BeginTransactionAsync().ConfigureAwait(false);
-        var oldest = OldestDate(marketDate);
+        // The dashboard's seven-day display window must not truncate research history.
+        // Retention is independent of the date of an incoming batch.
         foreach (var bar in bars)
         {
-            if (string.CompareOrdinal(bar.TradeDate, oldest) < 0) continue;
             await db.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT INTO StockMinuteBars (Symbol, TradeDate, TradeTime, Open, High, Low, Close, Volume, IsServer)
                 VALUES ({bar.Symbol}, {bar.TradeDate}, {bar.TradeTime}, {bar.Open}, {bar.High}, {bar.Low}, {bar.Close}, {bar.Volume}, {bar.IsServer})
@@ -35,9 +35,6 @@ public sealed class StockMinuteBarStore(IDbContextFactory<DumbTraderDbContext> f
                 WHERE excluded.IsServer = 1 OR StockMinuteBars.IsServer = 0
                 """).ConfigureAwait(false);
         }
-        if (prune)
-            await db.StockMinuteBars.Where(bar => string.Compare(bar.TradeDate, oldest) < 0)
-                .ExecuteDeleteAsync().ConfigureAwait(false);
         await transaction.CommitAsync().ConfigureAwait(false);
     }
 }

@@ -8,8 +8,8 @@ using static DumbTrader.ViewModels.MonitoringMarket;
 
 namespace DumbTrader.Views;
 
-// A single time axis drives all three lanes. Depth and volume profile are distributions,
-// so they never share a numeric scale with price or directional flow.
+// Dated panels share an axis when their observations overlap. An older archived
+// panel has its own labelled range and does not share the cursor.
 public sealed class MonitoringChart : FrameworkElement
 {
     public static readonly DependencyProperty PlotProperty = DependencyProperty.Register(nameof(Plot), typeof(object),
@@ -55,10 +55,14 @@ public sealed class MonitoringChart : FrameworkElement
         if (ActualHeight < 150) return;
         width -= 74;
         var h = (ActualHeight - 19) / 4;
-        var at = _cursor is { } mouse ? plot.Start + (plot.End - plot.Start) * Math.Clamp((mouse.X - 3) / width, 0, 1) : (DateTimeOffset?)null;
+        var at = _cursor is { } mouse && plot.End > DateTimeOffset.UnixEpoch.AddDays(1)
+            ? plot.Start + (plot.End - plot.Start) * Math.Clamp((mouse.X - 3) / width, 0, 1) : (DateTimeOffset?)null;
         _lane = _cursor?.Y < h * 2 ? 0 : _cursor?.Y < h * 3 ? 1 : 2;
         _inspection = "";
         _observed = null;
+        var activeAxis=plot.AxisFor(plot.Panels[_lane]);
+        var activeAt=at.HasValue && !ReferenceEquals(activeAxis,plot)
+            ? activeAxis.Start+(activeAxis.End-activeAxis.Start)*Math.Clamp((_cursor!.Value.X-3)/width,0,1) : at;
         for (var i = 0; i < 3; i++)
         {
             var top = i == 0 ? 0 : (i + 1) * h;
@@ -67,7 +71,8 @@ public sealed class MonitoringChart : FrameworkElement
             var letter = "ABC"[i].ToString();
             var selected = Highlight as EvidenceRow;
             var focus = selected?.Source.Panel == letter ? selected.Source : null;
-            var stored = plot.UsesStored && panel.Name is ("가격 · VWAP" or "거래량" or "전봉 대비 등락률");
+            var stored = panel.Historical || plot.HistoricalDepth != null && panel.Name is ("10단 잔량" or "5단 잔량") ||
+                plot.UsesStored && panel.Name is ("가격 · VWAP" or "거래량" or "전봉 대비 등락률");
             var linked = plot.Evidence.Where(e => !stored && e.Source.Panel == letter && Matches(e.Source, panel.Name)).ToArray();
             var mark = linked.Length > 0 ? string.Join(" ", linked.Select(e => letter + e.Number)) : letter + " · 참고";
             if (!stored && focus != null && Matches(focus, panel.Name) &&
@@ -80,7 +85,11 @@ public sealed class MonitoringChart : FrameworkElement
             }
             if (i > 0) dc.DrawLine(new Pen(Color("Border"), 1), new(0, top), new(ActualWidth, top));
             var price = panel.Name == "가격 · VWAP";
-            var sample = panel.Points.LastOrDefault(p => p.At >= plot.Start && p.At <= (at ?? plot.End));
+            var axis=plot.AxisFor(panel);
+            var shared=ReferenceEquals(axis,plot);
+            var follows=shared ? ReferenceEquals(activeAxis,plot) : _lane==i;
+            var cursor=follows ? activeAt : null;
+            var sample = panel.Points.LastOrDefault(p => p.At >= axis.Start && p.At <= (cursor ?? axis.End));
             var detail = sample == null ? "" : Value(sample.Value) + (sample.Second.HasValue ? " / " + Value(sample.Second) : "");
             if (price && sample?.Candle is { } c)
                 detail += (c.Vwap.HasValue ? $"    VWAP {Value(c.Vwap)}" : "") + $"    거래량 {c.Volume:N0} {(c.Complete ? "" : "· 진행 중")}";
@@ -94,7 +103,9 @@ public sealed class MonitoringChart : FrameworkElement
             switch (panel.Name)
             {
                 case "10단 잔량" or "5단 잔량":
-                    var book = at.HasValue ? plot.Frame.Tape.BookAt(at.Value) : plot.Frame.Tape.Book;
+                    var book = cursor.HasValue ? plot.Frame.Tape.BookAt(cursor.Value) : plot.Frame.Tape.Book;
+                    if (book == null && plot.HistoricalDepth is { } depth && (cursor == null || depth.ReceivedAtUtc <= cursor))
+                        book = depth;
                     if (book is { BidSizes.Length: > 0 })
                     {
                         detail = $"매수 {book.BidSize:N0} / 매도 {book.AskSize:N0}   5단 {Value(book.ImbalancePercent, "%")}   {Value(book.SpreadTicks, "틱")}";
@@ -108,7 +119,8 @@ public sealed class MonitoringChart : FrameworkElement
                     DrawBook(dc, rect, book);
                     break;
                 case "가격대별 거래량":
-                    var profile = plot.Frame.Tape.Profile.OrderByDescending(v => v.Volume).Take(8).ToArray();
+                    var profile = (plot.HistoricalProfile.Length > 0 ? plot.HistoricalProfile : plot.Frame.Tape.Profile)
+                        .OrderByDescending(v => v.Volume).Take(8).ToArray();
                     detail = profile.Length == 0 ? "" : $"최다 {Value(profile[0].Price)}  ·  {profile[0].Volume:N0}계약";
                     Distribution(dc, rect, profile.OrderByDescending(p => p.Price).Select(p => (Value(p.Price), (decimal)p.Volume)).ToArray());
                     break;
@@ -118,22 +130,36 @@ public sealed class MonitoringChart : FrameworkElement
                         .Select(s => ($"{s.Name} {s.Count}종목{(s.Partial ? " · 부분" : "")}", s.BreadthPercent!.Value)).ToArray());
                     break;
                 default:
-                    DrawValues(dc, rect, plot, panel, false);
+                    DrawValues(dc, rect, axis, panel, false);
                     break;
             }
             var name = price && panel.Points.All(p => p.Candle?.Vwap == null) ? "가격" : panel.Name;
             var showNotice = price || panel.FallbackFor != null && plot.Panels[0].Name != "가격 · VWAP";
             var notice = showNotice && plot.Notice.Length > 0 ? plot.Notice + "    " : "";
+            if (panel.Historical)
+            {
+                var period=axis.DisplayMinutes==1440 ? "일봉" : $"{axis.DisplayMinutes}분";
+                var first=shared ? "" : panel.Points.Length==1 ? "단일 관측 " : $"별도 시간축 {Time(panel.Points[0].At)} ~ ";
+                notice=$"{panel.Points[^1].Source} · {period} · {first}{Time(panel.Points[^1].At)} KST    ";
+            }
+            if (panel.Name == "가격대별 거래량" && plot.HistoricalProfile.Length>0) notice = "저장 분포 · 상위 관측값    ";
+            if (panel.Name is ("10단 잔량" or "5단 잔량") && plot.HistoricalDepth is { } saved)
+                notice = $"저장 호가 · {Time(saved.ReceivedAtUtc)} KST 수신    ";
             var reason = panel.FallbackFor == null ? "" : $"  ·  {panel.FallbackFor} 자료 없음";
             Label(dc, $"{mark}    {notice}{name} ({panel.Unit}){reason}     {detail}", 3, top + 2, ActualWidth - 6,
                 notice.Length > 0 || panel.FallbackFor != null ? "Perf.Gold" : linked.Length > 0 ? "Accent" : "TextPrimary", 11.5);
-            if (i == 0) DrawPins(dc, rect, plot);
+            if (i == 0 && shared) DrawPins(dc, rect, plot);
+            if (cursor.HasValue)
+            {
+                var column=X(axis,rect,cursor.Value);
+                dc.DrawLine(new Pen(Color("TextSecondary"),1) { DashStyle=DashStyles.Dot },
+                    new(column,rect.Top),new(column,rect.Bottom));
+            }
         }
-        if (at.HasValue)
+        if (activeAt.HasValue)
         {
-            var x = X(plot, new(3, 0, width, 1), at.Value);
-            dc.DrawLine(new Pen(Color("TextSecondary"), 1) { DashStyle = DashStyles.Dot }, new(x, 19), new(x, 4*h));
-            Label(dc, Time(at), Math.Clamp(x - 40, 0, ActualWidth - 105), 4*h + 1, 105, "Accent");
+            var x = X(activeAxis, new(3, 0, width, 1), activeAt.Value);
+            Label(dc, Time(activeAt), Math.Clamp(x - 40, 0, ActualWidth - 105), 4*h + 1, 105, "Accent");
         }
         else if (plot.Pins.Length > 0 || plot.Panels.Any(p => p.Points.Length > 0) || plot.Frame.Tape.Book != null)
         {
@@ -162,7 +188,8 @@ public sealed class MonitoringChart : FrameworkElement
         if (data.Length == 0)
         {
             if (!preview) Empty(dc, r, series.Name == "이동 상관" && p.Frame.Minutes != 5 ? "5분봉에서 비교" :
-                series.Points.Length > 0 ? "표시 기간에 해당 자료 없음" : "이 지표의 관측 자료 없음");
+                series.Points.Length > 0 ? "표시 기간에 해당 자료 없음" :
+                p.Notice.Contains("실패") ? p.Notice : "이 지표의 수집 이력 없음");
             return;
         }
         var price = series.Name == "가격 · VWAP";
@@ -306,7 +333,8 @@ public sealed class MonitoringChart : FrameworkElement
         if (hit.Pin != null) PinClicked?.Invoke(hit.Pin);
         else
         {
-            var selected = plot.UsesStored && plot.Panels[_lane].Name == "가격 · VWAP" ? null :
+            var selected = plot.Panels[_lane].Historical ||
+                plot.UsesStored && plot.Panels[_lane].Name == "가격 · VWAP" ? null :
                 plot.Evidence.FirstOrDefault(row => row.Source.Panel == "ABC"[_lane].ToString() &&
                 Matches(row.Source, plot.Panels[_lane].Name) && _observed.HasValue &&
                 row.Source.Observations.Any(o => (o.AsOfUtc ?? o.ReceivedAtUtc) == _observed));

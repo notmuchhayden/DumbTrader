@@ -28,6 +28,8 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
     private bool _refreshing;
     private readonly MonitoringMarket _stockPreview, _futurePreview;
     private bool _autoRoll, _marketTabSelected = true;
+    private DateTimeOffset _nextIndices;
+    private Task? _indices;
     private DateTimeOffset? _nextRoll;
     private IReadOnlyList<SupervisorCandidate>? _lastCandidates;
     private string _overviewHeading = "두 시장의 최근 판단";
@@ -53,6 +55,8 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
     }
 
     public MonitoringMarket Stock { get; }
+    public string DataDiagnostics => _data.Diagnostics;
+    internal Task<string> DataReportAsync() => _data.ReportAsync(_active?.Token ?? CancellationToken.None);
     public MonitoringMarket Future { get; }
     public MonitoringMarket OverviewStock => _nextRoll.HasValue && _stockPreview.Item != null ? _stockPreview : Stock;
     public MonitoringMarket OverviewFuture => _nextRoll.HasValue && _futurePreview.Item != null ? _futurePreview : Future;
@@ -155,6 +159,18 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
         }
     }
 
+    private async Task RefreshIndicesAsync(SupervisorInstrument[] items,int minutes,CancellationToken token)
+    {
+        try
+        {
+            await Task.Run(()=>_data.CollectIndicesAsync(items,minutes,token),token);
+            if (!token.IsCancellationRequested && !IsReplay && OverviewStock.Minutes==minutes)
+                OverviewStock.RefreshHistory(_clock.GetUtcNow());
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("시장 지수 수집 실패 {0}",ex.GetType().Name); }
+    }
+
     internal void Deactivate()
     {
         _active?.Cancel();
@@ -255,6 +271,13 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
                 _version = version;
             }
             UpdateRotation(now, historyChanged);
+            if (!IsReplay && _marketTabSelected && _catalog.Length > 0 && now >= _nextIndices &&
+                _indices is not { IsCompleted:false } && OverviewStock.Main == "시장 지수")
+            {
+                _nextIndices=now.AddMinutes(5);
+                _indices=RefreshIndicesAsync(_catalog,OverviewStock.Minutes,_active.Token);
+            }
+            OnPropertyChanged(nameof(DataDiagnostics));
             // Keep manual tick history, but only subscribe to previews visible on this page.
             var stock = FutureOpen ? Stock : OverviewStock;
             var future = StockOpen ? Future : OverviewFuture;

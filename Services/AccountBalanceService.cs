@@ -70,7 +70,7 @@ internal sealed class AccountBalanceService(XingQueryExecutor queries, IXASessio
         {
             if (AccountType(account).StartsWith("해외선물", StringComparison.Ordinal))
             {
-                var result = await futureBalances.QueryAsync(new("1", account.AccountNumber, login.RequirePassword()), token)
+                var result = await futureBalances.QueryAsync(new("1", account.AccountNumber, login.RequirePassword(account.AccountNumber)), token)
                     .ConfigureAwait(false);
                 if (!result.Success) return new([], "해외선물 잔고 조회 실패 · 증권사 응답을 확인하세요.");
                 var rows = result.Rows.Select(FutureSection).Where(row => row.Items.Count > 0).ToArray();
@@ -118,7 +118,7 @@ internal sealed class AccountBalanceService(XingQueryExecutor queries, IXASessio
                 {
                     number = XingAccountAccess.RequireMember(session, account.AccountNumber);
                     XingTrInput.Set(query, StockTr + "InBlock1",
-                        ("RecCnt", "1"), ("AcntNo", number), ("Pwd", login.RequirePassword()),
+                        ("RecCnt", "1"), ("AcntNo", number), ("Pwd", login.RequirePassword(number)),
                         ("BalCreTp", "0"), ("CmsnAppTpCode", "0"), ("D2balBaseQryTp", "0"), ("UprcTpCode", "0"));
                 }, query => new XingTrResponse(StockTr, query), response =>
                 {
@@ -179,7 +179,7 @@ internal sealed class AccountBalanceService(XingQueryExecutor queries, IXASessio
                     number = XingAccountAccess.RequireMember(session, account.AccountNumber);
                     XingTrInput.Set(query, OFutureHoldingsTr + "InBlock1",
                         ("RecCnt", "1"), ("AcntTpCode", "1"), ("AcntNo", number),
-                        ("Pwd", login.RequirePassword()), ("QryDt", queryDate), ("FcmAcntNo", ""));
+                        ("Pwd", login.RequirePassword(number)), ("QryDt", queryDate), ("FcmAcntNo", ""));
                 }, query => new XingTrResponse(OFutureHoldingsTr, query), response =>
                 {
                     var echo = response.GetFieldData(OFutureHoldingsTr + "OutBlock1", "AcntNo", 0);
@@ -261,7 +261,7 @@ internal sealed class AccountBalanceService(XingQueryExecutor queries, IXASessio
             {
                 number = XingAccountAccess.RequireMember(session, account);
                 XingTrInput.Set(query, code + "InBlock1",
-                    [("RecCnt", "1"), ("AcntNo", number), ("Pwd", login.RequirePassword()), .. options ?? []]);
+                    [("RecCnt", "1"), ("AcntNo", number), ("Pwd", login.RequirePassword(number)), .. options ?? []]);
             }, query => new XingTrResponse(code, query), response =>
             {
                 value = read(response, number);
@@ -272,9 +272,9 @@ internal sealed class AccountBalanceService(XingQueryExecutor queries, IXASessio
 
     internal static string FailureStatus(XingQueryException error) => error.Code switch
     {
-        "credential_length" or "broker_offline" or "not_entitled" => error.Message,
+        "credential_missing" or "credential_error" or "broker_offline" or "not_entitled" => error.Message,
         "response_error" => "증권사 잔고 응답을 확인할 수 없습니다.",
-        "broker_error" => "증권사가 조회를 거절했습니다. 로그인 암호와 계좌 암호가 다르면 잔고를 조회할 수 없습니다.",
+        "broker_error" => "증권사가 조회를 거절했습니다. 계좌 관리에서 계좌 비밀번호를 확인하세요.",
         _ => "계좌 정보를 조회하지 못했습니다. 잠시 후 다시 조회하세요."
     };
 

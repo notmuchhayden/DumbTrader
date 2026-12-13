@@ -48,6 +48,8 @@ internal sealed class MonitoringMarket : ViewModelBase
     private CancellationTokenSource? _auctionRequest;
     private MonitoringFrame? _publishedFrame;
     private StoredChart? _stored;
+    private SupervisorInstrument[] _upcoming = [];
+    private long _historyGeneration;
     private decimal? _scanPrice;
     private DateTimeOffset? _scannedAt;
     private bool _evaluating;
@@ -235,7 +237,22 @@ internal sealed class MonitoringMarket : ViewModelBase
         .Where(s => !string.IsNullOrEmpty(s)));
     public string TradingStatus => IsStock ? _frame.Research?.TradingStatus ?? "거래 상태 미확인" : "";
     public string ReadStatus => string.Join("  ·  ", new[] { Plot?.Notice, _queryStatus, _frame.Research?.Status }.Where(s => !string.IsNullOrEmpty(s)));
-    public string MarketSummary => _frame.Research?.MarketSummary ?? (IsFuture ? "계약 정보 대기" : "KRX 지수·업종 조회 대기");
+    public string MarketSummary
+    {
+        get
+        {
+            if (Live && Plot is { } plot)
+            {
+                if (_stored?.Reason == "StorageError") return "저장 자료 조회 실패";
+                if (plot.Panels.FirstOrDefault(p=>p.Historical) is { } panel)
+                    return $"저장 {panel.Name} · {Time(panel.Points[^1].At)} KST";
+                if (plot.UsesStored && plot.Notice.Length>0) return plot.Notice;
+            }
+            if (_frame.Research?.MarketSummary is { Length:>0 } text) return text;
+            if (_stored != null && Live && _queryStatus.Length==0) return "수집 이력 없음";
+            return IsFuture ? "계약 정보 대기" : "KRX 지수·업종 조회 대기";
+        }
+    }
     public string Details => string.Join("\n", new[] { _frame.Research?.InstrumentSummary, _frame.Research?.Details,
         _frame.Research is { } r ? string.Join("\n", r.Sources.Select(s =>
             $"{s.TrCode}  {s.Scope}  {s.Quality} {(s.Partial ? "부분집계" : "")}  {Time(s.ReceivedAtUtc)}  {s.Reason}")) : null }
@@ -318,6 +335,8 @@ internal sealed class MonitoringMarket : ViewModelBase
         var index = Array.FindIndex(candidates, c => c.Instrument.Id == current?.Id);
         index = index < 0 ? 0 : advance ? (index + 1) % candidates.Length : index;
         var next = candidates.ElementAtOrDefault(index);
+        _upcoming = Enumerable.Range(1, Math.Min(3, Math.Max(0, candidates.Length - 1)))
+            .Select(offset => candidates[(index + offset) % candidates.Length].Instrument).ToArray();
         if (start)
         {
             if (_interval != manual.Interval) _stored = null;
@@ -416,6 +435,11 @@ internal sealed class MonitoringMarket : ViewModelBase
     {
         Focus = null;
         _dirty = true;
+        if (Live && Item is { } item && _query != null)
+        {
+            _ = LoadStoredAsync(item, Minutes, _now, _query.Token);
+            if (!IsPreview) _nextQuery = _now.AddMilliseconds(500);
+        }
         OnPropertyChanged(nameof(Comparing));
         if (Frozen) Draw();
         else _refresh();
@@ -455,26 +479,55 @@ internal sealed class MonitoringMarket : ViewModelBase
         _queryPeer = null;
     }
 
-    private async Task LoadStoredAsync(SupervisorInstrument item, int minutes, DateTimeOffset now, CancellationToken token)
+    internal void RefreshHistory(DateTimeOffset now)
     {
-        try
-        {
-            var history = await Task.Run(() => _data.StoredChartAsync(item, minutes, now, token), token);
-            if (token.IsCancellationRequested || Item?.Id != item.Id || Minutes != minutes) return;
-            _stored = history;
-            _dirty = true;
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("Monitoring history: {0}", ex.GetType().Name); }
+        if (Live && Item is { } item && _query != null)
+            _ = LoadStoredAsync(item,Minutes,now,_query.Token);
     }
 
-    private async Task QueryAsync(SupervisorInstrument item, int minutes, CancellationToken token)
+    private async Task LoadStoredAsync(SupervisorInstrument item, int minutes, DateTimeOffset now, CancellationToken token)
+    {
+        var generation = ++_historyGeneration;
+        var panels = new[] { Main, Lower, Aux };
+        var sector = Sector?.Code is { Length: > 0 } code ? code : null;
+        try
+        {
+            var history = await Task.Run(() => _data.StoredChartAsync(item, minutes, now, token, panels, sector), token);
+            if (token.IsCancellationRequested || Item?.Id != item.Id || Minutes != minutes || generation != _historyGeneration) return;
+            if (history?.Reason != "StorageError" || _stored == null) _stored = history;
+            _dirty = true;
+            if (IsPreview) _ = _data.PrefetchAsync(_upcoming,minutes,now,token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (!token.IsCancellationRequested && generation == _historyGeneration)
+            {
+                _queryStatus = "저장 이력 조회 실패";
+                OnPropertyChanged(nameof(ReadStatus));
+            }
+            System.Diagnostics.Trace.TraceWarning("Monitoring history: {0}", ex.GetType().Name);
+        }
+    }
+
+    public bool CanRequestDetails => Live && !IsPreview;
+    internal Task RequestDetailsAsync()
+    {
+        if (!CanRequestDetails || _query==null || Item==null || _queryStatus=="조회 중")
+            return Task.CompletedTask;
+        return QueryAsync(Item,Minutes,_query.Token,true);
+    }
+
+    private async Task QueryAsync(SupervisorInstrument item, int minutes, CancellationToken token,bool details=false)
     {
         _queryStatus = "조회 중";
         OnPropertyChanged(nameof(ReadStatus));
         try
         {
-            await _data.QueryAsync(item, minutes, token, Sector?.Code is { Length: > 0 } code ? code : null);
+            await _data.QueryAsync(item, minutes, token, Sector?.Code is { Length: > 0 } code ? code : null,
+                details ? null : [Main,Lower,Aux]);
+            if (!token.IsCancellationRequested && Item?.Id == item.Id && Minutes == minutes)
+                await LoadStoredAsync(item,minutes,_now,token);
             if (!token.IsCancellationRequested) _queryStatus = "";
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

@@ -24,8 +24,7 @@ public sealed partial class MarketReadService
 
         if (stock)
         {
-            var rows = await db.StockChartDatas.AsNoTracking().Where(row => row.shcode == symbol &&
-                    string.Compare(row.date, minDate) >= 0 && string.Compare(row.date, maxDate) <= 0)
+            var rows = await LocalMarketReader.StockDays(db,symbol,minDate,maxDate)
                 .Select(row => new { row.date, row.open, row.high, row.low, row.close, row.jdiff_vol,
                     row.ReceivedAtUtc, row.SessionOpen, row.SessionClose })
                 .ToListAsync(token).ConfigureAwait(false);
@@ -83,16 +82,14 @@ public sealed partial class MarketReadService
                 && MarketTime.TryUtc(localLatest, zone, out var utcLatest) && utcLatest <= asOf && utcLatest > (symbolTradeUtc ?? DateTimeOffset.MinValue))
                 symbolTradeUtc = utcLatest;
 
-            var rows = await db.OFutureMinuteBars.AsNoTracking().Where(row => row.Symbol == symbol
-                    && row.IntervalMinutes == minutes && string.Compare(row.TradeDate, minDate) >= 0
+            var rows = await LocalMarketReader.FutureMinutes(db,symbol,minutes).Where(row => string.Compare(row.TradeDate, minDate) >= 0
                     && string.Compare(row.TradeDate, maxDate) <= 0)
                 .Select(row => new RawBar(row.TradeDate, row.TradeTime, row.Open, row.High, row.Low, row.Close,
                     row.Volume, row.ReceivedAtUtc, source)).ToListAsync(token).ConfigureAwait(false);
             if (minutes == 10)
             {
                 var stored = rows.Select(row => (row.Date, row.Time)).ToHashSet();
-                var oneMinute = await db.OFutureMinuteBars.AsNoTracking().Where(row => row.Symbol == symbol
-                    && row.IntervalMinutes == 1 && string.Compare(row.TradeDate, minDate) >= 0
+                var oneMinute = await LocalMarketReader.FutureMinutes(db,symbol,1).Where(row => string.Compare(row.TradeDate, minDate) >= 0
                     && string.Compare(row.TradeDate, maxDate) <= 0).ToListAsync(token).ConfigureAwait(false);
                 foreach (var row in OFutureMinuteBarAggregator.AggregateTenMinuteBars(oneMinute))
                     if (!stored.Contains((row.TradeDate, row.TradeTime)))

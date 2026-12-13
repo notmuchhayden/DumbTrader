@@ -21,6 +21,20 @@ public partial class AiMonitoringView : UserControl
     private sealed record ReasoningStepRow(string RoundText, string TimeText, string Action, long ElapsedMs,
         string Summary, string? Detail);
 
+    private async void ShowMarketData(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button) return;
+        button.IsEnabled = false;
+        try
+        {
+            var report = await Model.DataReportAsync();
+            if (IsLoaded) MessageBox.Show(report, "시장 데이터 현황");
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { MessageBox.Show($"저장소 조회 실패 · {error.GetType().Name}", "시장 데이터 현황"); }
+        finally { button.IsEnabled = true; }
+    }
+
     public AiMonitoringView()
     {
         InitializeComponent();
@@ -69,6 +83,11 @@ public partial class AiMonitoringView : UserControl
         var evidence = Model.Detail!.Evidence.FirstOrDefault(x => x.Source.EvidenceId == row.Source.EvidenceId);
         Model.Detail.Highlight(evidence);
         Inspector.Text = row.Caption + "    " + row.Detail.Replace('\n', ' ');
+    }
+
+    private async void ReadIndicatorDetails(object sender, RoutedEventArgs e)
+    {
+        if (Model.Detail is { } detail) await detail.RequestDetailsAsync();
     }
 
     private async void ReadAuction(object sender, RoutedEventArgs e)

@@ -98,7 +98,7 @@ internal static class MarketResearchWatchChecks
 
         )
             feed.SeedQuote(await broker.ReadQuoteAsync(item, 5, token), 5);
-        var planner = new CodexSupervisorAnalyst(new(repo), repo, new(executor, clock), catalog, news, clock, store, data: new(fac), feed: feed);
+        var planner = new CodexSupervisorAnalyst(new(repo), repo, new(new(executor, clock),null), catalog, news, clock, store, data: new(fac), feed: feed);
         using var sup = new MarketSupervisor(broker, planner, store, catalog, clock, new LoggingService(), feedCoordinator: feed);
         sup.Configure([broker.Account], false);
         sup.Start();

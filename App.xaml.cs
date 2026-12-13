@@ -67,6 +67,12 @@ namespace DumbTrader
             var database = new SqliteConnectionStringBuilder { DataSource = databasePath };
             services.AddDbContextFactory<Services.DumbTraderDbContext>(options => options.UseSqlite(database.ToString()));
             services.AddSingleton(TimeProvider.System);
+            services.AddSingleton<MarketDataStore>();
+            services.AddSingleton<BackfillCoordinator>();
+            services.AddSingleton<LocalMarketReader>();
+            services.AddSingleton<MarketDataService>();
+            services.AddSingleton<MarketResearchTools>();
+            services.AddSingleton<IMarketDataService>(sp => sp.GetRequiredService<MarketDataService>());
             services.AddSingleton(_ => new ClientGrants());
             services.AddSingleton<MarketReadState>();
             services.AddSingleton<ReadSnapshots>();
@@ -111,7 +117,9 @@ namespace DumbTrader
             services.AddSingleton<Services.IXASessionService, Services.XASessionService>();
             // 주식 데이터 조회 서비스 생성
             services.AddSingleton<Services.XingQueryExecutor>();
-            services.AddSingleton<Services.StockDataService>();
+            services.AddSingleton(sp=>new Services.StockDataService(
+                sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<Services.DumbTraderDbContext>>(),
+                sp.GetRequiredService<Services.XingQueryExecutor>()) { MarketData=sp.GetRequiredService<MarketDataService>() });
             services.AddSingleton<Services.StockOrderService>();
             services.AddSingleton<Services.IStockOrderService>(sp => sp.GetRequiredService<Services.StockOrderService>());
             
@@ -135,9 +143,14 @@ namespace DumbTrader
             services.AddSingleton(sp => new Services.OFutureDataService(
                 sp.GetRequiredService<Services.DumbTraderDbContext>(),
                 sp.GetRequiredService<Services.XingQueryExecutor>(),
-                sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<Services.DumbTraderDbContext>>()));
+                sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<Services.DumbTraderDbContext>>())
+                { MarketData=sp.GetRequiredService<MarketDataService>() });
             services.AddSingleton<Services.OFutureStrategyService>();
-            services.AddSingleton<Services.OFutureSimulationService>();
+            services.AddSingleton(sp=>new Services.OFutureSimulationService(
+                sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<Services.DumbTraderDbContext>>(),
+                sp.GetRequiredService<Services.OFutureStrategyService>(),
+                sp.GetService<Services.ExecutionLedgerArchive>(),sp.GetService<Services.StrategyCandidateRepository>())
+                { MarketData=sp.GetRequiredService<MarketDataService>() });
             services.AddSingleton(_ => new Services.StrategyCandidateRepository());
             services.AddSingleton<Services.StrategyCompiler>();
             services.AddSingleton<Services.StrategyEvaluationService>();
@@ -185,7 +198,7 @@ namespace DumbTrader
                 sp.GetRequiredService<Services.StockDataService>(),
                 sp.GetRequiredService<Services.StockMinuteBarStore>(),
                 sp.GetRequiredService<MarketSupervisor>()
-            ));
+            ) { MarketData = sp.GetRequiredService<MarketDataService>() });
             // 해외선물 대시보드 ViewModel 등록
             services.AddSingleton<ViewModels.OFutureDashboardViewModel>(sp => _dashboardViewModel = new ViewModels.OFutureDashboardViewModel(
                 sp.GetRequiredService<Services.OFutureDataService>(),
@@ -196,14 +209,15 @@ namespace DumbTrader
                 sp.GetRequiredService<Services.OFutureStrategyService>(),
                 sp.GetRequiredService<OFutureLiveBarStore>(),
                 sp.GetRequiredService<MarketSupervisor>()
-            ));
+            ) { MarketData = sp.GetRequiredService<MarketDataService>() });
             // 계정관리 ViewModel 등록
             services.AddTransient(sp => new ViewModels.AccountViewModel(
                 sp.GetRequiredService<Services.AccountService>(),
                 sp.GetRequiredService<AccountBalanceService>(),
                 sp.GetRequiredService<Services.StockRealDataService>(),
                 sp.GetRequiredService<Services.OFutureRealDataService>(),
-                sp.GetRequiredService<Services.OFutureDataService>()));
+                sp.GetRequiredService<Services.OFutureDataService>(),
+                sp.GetRequiredService<AccountQuerySession>()));
             // 관심종목관리 ViewModel 등록
             services.AddTransient(sp => new ViewModels.StockWatchlistViewModel(
                 sp.GetRequiredService<Services.StockDataService>(),
@@ -217,7 +231,7 @@ namespace DumbTrader
                 sp.GetRequiredService<Services.StrategyService>(),
                 sp.GetRequiredService<Services.LoggingService>(),
                 sp.GetRequiredService<Services.DumbTraderDbContext>()
-            ));
+            ) { MarketData = sp.GetRequiredService<MarketDataService>() });
             // 해외선물 개별 계약 ViewModel 등록
             services.AddTransient(sp => new ViewModels.OFutureDetailViewModel(
                 sp.GetRequiredService<Services.OFutureDataService>(),
@@ -242,6 +256,13 @@ namespace DumbTrader
 
             // 데이터베이스와 테이블 자동 생성
             _serviceProvider.GetRequiredService<Services.DumbTraderDbContext>().EnsureCreatedAndExtended();
+            if (Environment.GetEnvironmentVariable("DUMBTRADER_MARKET_CALENDAR") is { Length:>0 } calendar)
+            {
+                var market = _serviceProvider.GetRequiredService<MarketDataService>();
+                _ = Task.Run(() => market.ImportCalendarAsync(calendar,CancellationToken.None));
+            }
+            if (Environment.GetEnvironmentVariable("DUMBTRADER_IMPORT_HISTORY") == "1")
+                _serviceProvider.GetRequiredService<MarketDataService>().StartImport();
             _marketBridge = _serviceProvider.GetRequiredService<MarketPipeBridge>();
             try
             {

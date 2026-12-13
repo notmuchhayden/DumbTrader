@@ -129,7 +129,7 @@ namespace DumbTrader.ViewModels
             var certPassword = server.RequiresCertificate ? CertPassword : string.Empty;
             _loginWindow = parameter as Window;
             SetLoggingIn(true);
-            if (_accountQueries.Login(username, password, certPassword))
+            if (_accountQueries.Login(server.Id, username, password, certPassword))
             {
                 if (SavePassword)
                 {

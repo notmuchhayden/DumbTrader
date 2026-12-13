@@ -21,12 +21,25 @@ namespace DumbTrader.Services
         private readonly object _watchlistLock = new();
         private IReadOnlyList<OFutureContract> _contracts = Array.Empty<OFutureContract>();
         private readonly List<OFutureContract> _watchlist = new();
+        internal MarketDataService? MarketData { get; init; }
+        private SupervisorInstrument? ChartContract(string symbol)
+        {
+            if (MarketData==null || _queries.SessionEpoch is not { } epoch || _syncedMasterEpoch!=epoch)
+                return null;
+            lock (_contractsLock)
+            {
+                var row=_contracts.FirstOrDefault(c=>c.Symbol==symbol);
+                return row==null ? null : XingSupervisorBroker.FutureInstrument(row);
+            }
+        }
+
         private const int MaxMinutePages = 100;
         private const int MaxMinuteBars = 200_000;
 
         private sealed class MinuteHistoryState(string symbol, int intervalMinutes, DateTime earliestDate,
             long requestGeneration, int maxPages)
         {
+            public ChartOrigin? Origin { get; init; }
             public string Symbol { get; } = symbol;
             public int IntervalMinutes { get; } = intervalMinutes;
             public DateTime EarliestDate { get; } = earliestDate;
@@ -187,7 +200,8 @@ namespace DumbTrader.Services
                 || intervalMinutes is < 1 or > 9999 || count is < 1 or > 9999 || maxPages < 1)
                 return false;
             var history = new MinuteHistoryState(symbol.Trim().ToUpperInvariant(), intervalMinutes,
-                earliestDate ?? DateTime.Today.AddYears(-1), requestGeneration, maxPages);
+                earliestDate ?? DateTime.Today.AddYears(-1), requestGeneration, maxPages)
+                { Origin=MarketData?.CaptureChart("OFuture",ChartContract(symbol.Trim().ToUpperInvariant())) };
             return _queries.TryRead("o3103", (query, index) => XingTrInput.Set(query, "o3103InBlock",
                     ("shcode", history.Symbol), ("ncnt", intervalMinutes.ToString(CultureInfo.InvariantCulture)),
                     ("readcnt", (index == 0 ? count : 2000).ToString(CultureInfo.InvariantCulture)),
@@ -277,11 +291,12 @@ namespace DumbTrader.Services
             if (string.IsNullOrWhiteSpace(symbol) || startDate > endDate || count is < 1 or > 9999
                 || periodCode is not ("0" or "1" or "2"))
                 return false;
+            var origin=periodCode=="0" ? MarketData?.CaptureChart("OFuture",ChartContract(symbol)) : null;
             return Read("o3108", symbol, query => XingTrInput.Set(query, "o3108InBlock",
                 ("shcode", symbol), ("gubun", periodCode), ("qrycnt", count.ToString(CultureInfo.InvariantCulture)),
                 ("sdate", startDate.ToString("yyyyMMdd", CultureInfo.InvariantCulture)),
                 ("edate", endDate.ToString("yyyyMMdd", CultureInfo.InvariantCulture)), ("cts_date", "")),
-                result => ReceiveChartData(result, symbol, periodCode, requestGeneration), cancellationToken,
+                result => ReceiveChartData(result, symbol, periodCode, requestGeneration,origin), cancellationToken,
                 onStatusChanged, requestGeneration, priority: priority);
         }
 
@@ -411,6 +426,9 @@ namespace DumbTrader.Services
                 acceptedBars.Add(bar);
             }
             var data = acceptedBars.ToArray();
+            if (history.Origin is { } origin)
+                MarketData?.RecordFuturePage(origin,ChartContract(symbol),intervalMinutes,query.ReceivedAtUtc,
+                    data.Select(b=>(b.Symbol,b.Date,b.Time,b.Open,b.High,b.Low,b.Close,b.Volume)));
 
             var isNext = query.IsNext;
             var continuationDate = ReadString(query, "o3103OutBlock", "cts_date");
@@ -579,7 +597,7 @@ namespace DumbTrader.Services
         }
 
         // 해외선물차트 (일주월) 조회
-        private void ReceiveChartData(XingTrResponse query, string requestedSymbol, string queryType, long generation)
+        private void ReceiveChartData(XingTrResponse query, string requestedSymbol, string queryType, long generation,ChartOrigin? origin)
         {
             var symbol = ReadString(query, "o3108OutBlock", "shcode");
             if (symbol.Length == 0) symbol = requestedSymbol.Trim();
@@ -603,6 +621,12 @@ namespace DumbTrader.Services
                     && double.IsFinite(bar.Low) && double.IsFinite(bar.Close)
                     && bar.High >= Math.Max(bar.Open, bar.Close) && bar.Low <= Math.Min(bar.Open, bar.Close))
                     data.Add(bar);
+            }
+            if (origin!=null && ReadString(query,"o3108OutBlock","shcode")==symbol)
+            {
+                var end=ReadString(query,"o3108OutBlock","mk_etime");
+                MarketData?.RecordFuturePage(origin,ChartContract(symbol),1440,query.ReceivedAtUtc,
+                    data.Select(b=>(b.Symbol,b.Date,end,b.Open,b.High,b.Low,b.Close,b.Volume)));
             }
             if (queryType == "0" && generation != 0)
                 _charts.AddOrUpdate(symbol, data, (_, previous) => previous.Concat(data)

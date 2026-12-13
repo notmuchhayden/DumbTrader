@@ -9,7 +9,7 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
     AccountQuerySession login, XingQueryExecutor queries, StockOrderService stocks, OFutureOrderService futures,
     IDbContextFactory<DumbTraderDbContext> factory, TimeProvider clock,
     StockDataService? stockMaster = null, OFutureDataService? futureMaster = null,
-    StrategyService? stockWatchlist = null) : ISupervisorBroker
+    StrategyService? stockWatchlist = null, MarketDataService? marketData = null) : ISupervisorBroker
 {
     public long? Epoch => queries.SessionEpoch;
 
@@ -251,8 +251,20 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
 
     private long RequireEpoch() => Epoch ?? throw new InvalidOperationException("Xing 로그인 후 AI 운용을 시작할 수 있습니다.");
 
-    private string Password(SupervisorAccount account) => account.Password is { Length: >= 1 and <= 8 } password
-        ? password : login.RequirePassword();
+    private string Password(SupervisorAccount account) => login.RequirePassword(account.Number);
+
+    public void ValidateCredentials(SupervisorAccount account)
+    {
+        try { Password(account); }
+        catch (XingQueryException error) { throw new InvalidOperationException($"{account.Label} · {error.Message}", error); }
+    }
+
+    public Func<string, string> PasswordRedactor(SupervisorAccount account)
+    {
+        var password = Password(account);
+        return text => text.Replace(password, "••••", StringComparison.Ordinal);
+    }
+
     private void CheckEpoch(long epoch)
     {
         if (Epoch != epoch) throw new InvalidOperationException("조회 시작 후 Xing 로그인 세션이 변경되었습니다.");

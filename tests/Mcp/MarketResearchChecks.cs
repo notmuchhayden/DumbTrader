@@ -138,7 +138,7 @@ internal static class MarketResearchChecks
                     ScannedAt = clock.Now,
                     CompareResearch = true
                 };
-                var planner = new CodexSupervisorAnalyst(new(repository), repository, new(executor, clock), catalog, news, clock, store, data: data, lab: lab);
+                var planner = new CodexSupervisorAnalyst(new(repository), repository, new(new(executor, clock),null), catalog, news, clock, store, data: data, lab: lab);
                 var plans = await planner.PlanAsync(snap, universe, token);
                 Require(plans.Single().Selection.Direction == "watch", "AI should return a plan while the experiment is queued");
                 await lab.RunOneAsync(account.Key, token);

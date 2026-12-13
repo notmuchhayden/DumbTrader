@@ -85,7 +85,7 @@ internal sealed partial class MarketSupervisor : IDisposable
         _research = research;
         _lab = lab;
         _clock = clock;
-        Monitoring = new(this, store, clock);
+        Monitoring = new(this, store, clock, broker);
         _log = log;
         _market = market;
         _feedCoordinator = feedCoordinator;
@@ -266,6 +266,9 @@ internal sealed partial class MarketSupervisor : IDisposable
         if (epoch is null && accounts.Length > 0) throw new InvalidOperationException("Xing 로그인 상태를 확인하세요.");
         if (accounts.GroupBy(row => row.Market).Any(group => group.Count() > 1))
             throw new InvalidOperationException("시장별 계좌를 하나씩 선택하세요.");
+        // Stopping automatic trading must remain possible even after a password was removed.
+        if (analyze && (auto || !AnalysisEnabled))
+            foreach (var account in accounts) _broker.ValidateCredentials(account);
         lock (_settingsGate)
         {
             var previous = _settings;

@@ -1,24 +1,33 @@
+using System.IO;
+
 namespace DumbTrader.Services;
 
 internal sealed class AccountQuerySession : IDisposable
 {
     private readonly IXASessionService _session;
-    private string? _pendingPassword;
-    internal string? Password { get; private set; }
+    private readonly string _directory;
+    private AccountPasswordStore? _pending;
+    private volatile AccountPasswordStore? _active;
+    internal bool IsAuthenticated => _active is not null;
+    internal event EventHandler<string>? PasswordChanged;
     internal event EventHandler? Ended;
 
-    public AccountQuerySession(IXASessionService session)
+    public AccountQuerySession(IXASessionService session) : this(session, Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DumbTrader", "AccountPasswords")) { }
+
+    internal AccountQuerySession(IXASessionService session, string directory)
     {
         _session = session;
+        _directory = directory;
         session.AddLoginEventHandler(OnLogin);
         session.AddLogoutEventHandler(Clear);
         session.AddDisconnectEventHandler(Clear);
     }
 
-    internal bool Login(string username, string password, string certPassword = "")
+    internal bool Login(string server, string username, string password, string certPassword = "")
     {
         Clear();
-        _pendingPassword = password;
+        _pending = new AccountPasswordStore(_directory, server, username);
         var submitted = false;
         try
         {
@@ -31,25 +40,32 @@ internal sealed class AccountQuerySession : IDisposable
         }
     }
 
-    internal string RequirePassword() => Password switch
+    private AccountPasswordStore Active => _active ??
+        throw new XingQueryException("broker_offline", "DumbTrader 로그인 세션이 종료되었습니다.");
+
+    internal string RequirePassword(string number) => Active.Load(number) ??
+        throw new XingQueryException("credential_missing", "계좌 관리에서 이 계좌의 비밀번호를 저장하세요.");
+
+    internal void SetPassword(string number, string? password)
     {
-        null => throw new XingQueryException("broker_offline", "DumbTrader 로그인 세션이 종료되었습니다."),
-        { Length: < 1 or > 8 } => throw new XingQueryException("credential_length", "로그인 암호가 Xing 계좌 조회의 8자리 제한을 벗어납니다."),
-        var password => password
-    };
+        var store = Active;
+        var member = XingAccountAccess.RequireMember(_session, number);
+        store.Save(member, password);
+        PasswordChanged?.Invoke(this, member);
+    }
 
     private void OnLogin(string code, string message)
     {
-        if (code == "0000") Password = _pendingPassword;
+        if (code == "0000" && _pending is not null) _active = _pending;
         else Clear();
-        _pendingPassword = null;
+        _pending = null;
     }
 
     internal void Clear()
     {
-        var wasAuthenticated = Password is not null;
-        Password = null;
-        _pendingPassword = null;
+        var wasAuthenticated = IsAuthenticated;
+        _active = null;
+        _pending = null;
         if (wasAuthenticated) Ended?.Invoke(this, EventArgs.Empty);
     }
 

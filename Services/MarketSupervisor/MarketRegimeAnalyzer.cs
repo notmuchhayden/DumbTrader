@@ -20,7 +20,8 @@ internal sealed record CandidateRegimeSummary(
     int BarCount,
     string SourceInterval);
 
-internal sealed class MarketRegimeAnalyzer(IDbContextFactory<DumbTraderDbContext>? dbFactory = null)
+internal sealed class MarketRegimeAnalyzer(IDbContextFactory<DumbTraderDbContext>? dbFactory = null,
+    TimeProvider? clock = null, MarketDataService? marketData = null)
 {
     public async Task<IReadOnlyDictionary<string, CandidateRegimeSummary>> AnalyzeCandidatesAsync(
         string market,
@@ -33,9 +34,11 @@ internal sealed class MarketRegimeAnalyzer(IDbContextFactory<DumbTraderDbContext
         if (instruments.Count == 0)
             return result;
 
-        var symbols = instruments.Select(i => i.Symbol).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var barsBySymbol = dbFactory is not null
-            ? await LoadCachedBarsAsync(market, symbols, token).ConfigureAwait(false)
+        var now = (clock ?? TimeProvider.System).GetUtcNow();
+        var barsBySymbol = marketData != null
+            ? await marketData.RegimeAsync(market,instruments,now,token).ConfigureAwait(false)
+            : dbFactory is not null
+            ? await new LocalMarketReader(dbFactory).LoadCachedBarsAsync(market, instruments,now,token).ConfigureAwait(false)
             : new Dictionary<string, (string Interval, SupervisorBar[] Bars)>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var inst in instruments)
@@ -258,135 +261,4 @@ internal sealed class MarketRegimeAnalyzer(IDbContextFactory<DumbTraderDbContext
             ? Math.Round((ask - bid) / bid * 100m, 3)
             : null;
 
-    private async Task<Dictionary<string, (string Interval, SupervisorBar[] Bars)>> LoadCachedBarsAsync(
-        string market,
-        string[] symbols,
-        CancellationToken token)
-    {
-        var output = new Dictionary<string, (string Interval, SupervisorBar[] Bars)>(StringComparer.OrdinalIgnoreCase);
-        try
-        {
-            await using var db = await dbFactory!.CreateDbContextAsync(token).ConfigureAwait(false);
-            if (market == "Stock")
-            {
-                var recentDateCutoff = DateTime.UtcNow.AddDays(-5).ToString("yyyyMMdd", CultureInfo.InvariantCulture);
-                var minuteRows = await db.StockMinuteBars.AsNoTracking()
-                    .Where(b => symbols.Contains(b.Symbol) && string.Compare(b.TradeDate, recentDateCutoff) >= 0)
-                    .OrderBy(b => b.Symbol).ThenBy(b => b.TradeDate).ThenBy(b => b.TradeTime)
-                    .ToListAsync(token).ConfigureAwait(false);
-
-                foreach (var group in minuteRows.GroupBy(b => b.Symbol, StringComparer.OrdinalIgnoreCase))
-                {
-                    var aggregated = AggregateStockFiveMinuteBars(group);
-                    if (aggregated.Length >= 8)
-                        output[group.Key] = ("5m", aggregated);
-                }
-
-                var missingDaily = symbols.Where(s => !output.ContainsKey(s)).ToArray();
-                if (missingDaily.Length > 0)
-                {
-                    var dailyCutoff = DateTime.UtcNow.AddDays(-120).ToString("yyyyMMdd", CultureInfo.InvariantCulture);
-                    var dailyRows = await db.StockChartDatas.AsNoTracking()
-                        .Where(b => missingDaily.Contains(b.shcode) && string.Compare(b.date, dailyCutoff) >= 0)
-                        .OrderBy(b => b.shcode).ThenBy(b => b.date)
-                        .ToListAsync(token).ConfigureAwait(false);
-
-                    foreach (var group in dailyRows.GroupBy(b => b.shcode, StringComparer.OrdinalIgnoreCase))
-                    {
-                        var bars = group
-                            .Where(r => r.close > 0 && r.high >= r.low)
-                            .TakeLast(60)
-                            .Select(r =>
-                            {
-                                MarketTime.TryTime(r.date, "153000", out var local);
-                                MarketTime.TryUtc(local, MarketTime.Seoul, out var utc);
-                                return new SupervisorBar(utc, r.open, r.high, r.low, r.close, r.jdiff_vol);
-                            })
-                            .ToArray();
-                        if (bars.Length >= 5)
-                            output[group.Key] = ("1d", bars);
-                    }
-                }
-            }
-            else if (market == "OFuture")
-            {
-                var recentCutoff = DateTime.UtcNow.AddDays(-7).ToString("yyyyMMdd", CultureInfo.InvariantCulture);
-                var tenMinRows = await db.OFutureMinuteBars.AsNoTracking()
-                    .Where(b => symbols.Contains(b.Symbol) && b.IntervalMinutes == 10 && string.Compare(b.TradeDate, recentCutoff) >= 0)
-                    .OrderBy(b => b.Symbol).ThenBy(b => b.TradeDate).ThenBy(b => b.TradeTime)
-                    .ToListAsync(token).ConfigureAwait(false);
-
-                foreach (var group in tenMinRows.GroupBy(b => b.Symbol, StringComparer.OrdinalIgnoreCase))
-                {
-                    var bars = group
-                        .Where(r => r.Close > 0 && r.High >= r.Low)
-                        .TakeLast(60)
-                        .Select(r => new SupervisorBar(
-                            new DateTimeOffset(DateTime.SpecifyKind(r.ReceivedAtUtc, DateTimeKind.Utc)),
-                            (decimal)r.Open, (decimal)r.High, (decimal)r.Low, (decimal)r.Close, r.Volume))
-                        .ToArray();
-                    if (bars.Length >= 5)
-                        output[group.Key] = ("10m", bars);
-                }
-
-                var missingDaily = symbols.Where(s => !output.ContainsKey(s)).ToArray();
-                if (missingDaily.Length > 0)
-                {
-                    var dailyCutoff = DateTime.UtcNow.AddDays(-120).ToString("yyyyMMdd", CultureInfo.InvariantCulture);
-                    var dailyRows = await db.OFutureDailyBars.AsNoTracking()
-                        .Where(b => missingDaily.Contains(b.Symbol) && string.Compare(b.TradeDate, dailyCutoff) >= 0)
-                        .OrderBy(b => b.Symbol).ThenBy(b => b.TradeDate)
-                        .ToListAsync(token).ConfigureAwait(false);
-
-                    foreach (var group in dailyRows.GroupBy(b => b.Symbol, StringComparer.OrdinalIgnoreCase))
-                    {
-                        var bars = group
-                            .Where(r => r.Close > 0 && r.High >= r.Low)
-                            .TakeLast(60)
-                            .Select(r => new SupervisorBar(
-                                new DateTimeOffset(DateTime.SpecifyKind(r.ReceivedAtUtc, DateTimeKind.Utc)),
-                                (decimal)r.Open, (decimal)r.High, (decimal)r.Low, (decimal)r.Close, r.Volume))
-                            .ToArray();
-                        if (bars.Length >= 5)
-                            output[group.Key] = ("1d", bars);
-                    }
-                }
-            }
-        }
-        catch
-        {
-            // 캐시 미준비 시 당일 시세 기반 국면 판정으로 폴백
-        }
-
-        return output;
-    }
-
-    private static SupervisorBar[] AggregateStockFiveMinuteBars(IEnumerable<StockMinuteBar> bars)
-    {
-        return bars
-            .Where(b => b.Close > 0 && b.High >= b.Low && b.TradeTime.Length >= 4)
-            .GroupBy(b =>
-            {
-                var hour = int.TryParse(b.TradeTime[..2], out var h) ? h : 9;
-                var min = int.TryParse(b.TradeTime.Substring(2, 2), out var m) ? m : 0;
-                var bucket = min / 5 * 5;
-                return $"{b.TradeDate}{hour:D2}{bucket:D2}";
-            }, StringComparer.Ordinal)
-            .OrderBy(g => g.Key, StringComparer.Ordinal)
-            .TakeLast(60)
-            .Select(g =>
-            {
-                var items = g.ToArray();
-                MarketTime.TryTime(g.Key[..8], g.Key.Substring(8, 4) + "00", out var local);
-                MarketTime.TryUtc(local.AddMinutes(5), MarketTime.Seoul, out var closedUtc);
-                return new SupervisorBar(
-                    closedUtc,
-                    items[0].Open,
-                    items.Max(x => x.High),
-                    items.Min(x => x.Low),
-                    items[^1].Close,
-                    items.Sum(x => x.Volume));
-            })
-            .ToArray();
-    }
 }

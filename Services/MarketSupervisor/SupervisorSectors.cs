@@ -31,7 +31,8 @@ internal sealed partial class CodexSupervisorAnalyst
             return cached.Sector;
         try
         {
-            var result = await catalog.RunAsync("stock.sector", BrokerQueryCatalog.Version, new(id, null, null, null), reserve, token, current);
+            if (_tools.Service is {BackfillEnabled:false}) return cached?.Sector;
+            var result = await _tools.SectorAsync(id,reserve,current,token);
             count?.Invoke(result);
             if (result.Status == "ok" && result.ReceivedAtUtc is { } seen && result.Rows.FirstOrDefault()?.GetValueOrDefault("sector")is string name && !string.IsNullOrWhiteSpace(name))
             {

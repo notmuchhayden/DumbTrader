@@ -72,6 +72,7 @@ namespace DumbTrader.Services
         public void EnsureCreatedAndExtended()
         {
             Database.EnsureCreated();
+            MarketDataStore.Extend(this);
             EnsureStockBarObservationColumns();
             Database.ExecuteSqlRaw("""
                 CREATE TABLE IF NOT EXISTS StockLiveOrders (

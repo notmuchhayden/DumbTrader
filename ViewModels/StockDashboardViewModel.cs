@@ -13,6 +13,7 @@ namespace DumbTrader.ViewModels
 {
     public class StockDashboardViewModel : ViewModelBase
     {
+        internal MarketDataService? MarketData { get; init; }
         private readonly StrategyService _strategyService;
         private readonly IDbContextFactory<DumbTraderDbContext> _dbFactory;
         private long _dailyLoadVersion;
@@ -501,9 +502,10 @@ namespace DumbTrader.ViewModels
                 var rows = await Task.Run(async () =>
                 {
                     await using var db = await _dbFactory.CreateDbContextAsync().ConfigureAwait(false);
-                    return await db.StockChartDatas.AsNoTracking()
-                        .Where(x => x.shcode == symbol && string.Compare(x.date, startDate) >= 0)
+                    var saved = await LocalMarketReader.StockDays(db,symbol).Where(x => string.Compare(x.date, startDate) >= 0)
                         .OrderBy(x => x.date).ToListAsync().ConfigureAwait(false);
+                    return MarketData == null ? saved : await MarketData.StockChartAsync(symbol,saved,
+                        DateTime.Today.AddYears(-8),DateTime.Today,CancellationToken.None).ConfigureAwait(false);
                 });
                 if (_shuttingDown || version != _dailyLoadVersion) return;
                 _selectedChartData = rows;
@@ -626,7 +628,13 @@ namespace DumbTrader.ViewModels
             if (symbol is null) return;
             try
             {
-                var bars = await _minuteStore.ReadAsync(symbol, StockMinuteBarStore.MarketNow.Date);
+                var day = StockMinuteBarStore.MarketNow.Date;
+                var bars = await Task.Run(async () =>
+                {
+                    var saved = await _minuteStore.ReadAsync(symbol,day).ConfigureAwait(false);
+                    return MarketData == null ? saved : await MarketData.StockMinutesAsync(symbol,saved,day,
+                        CancellationToken.None).ConfigureAwait(false);
+                });
                 if (version != _minuteLoadVersion) return;
                 _savedMinutes = bars;
                 if (ChartPeriod == "1분봉") _chartDirty = true;

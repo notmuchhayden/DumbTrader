@@ -6,12 +6,24 @@ internal sealed record MonitoringSample(DateTimeOffset At, decimal Value, string
     MonitoringCandle? Candle = null, decimal? Second = null);
 
 internal sealed record MonitoringSeries(string Name, string Unit, MonitoringSample[] Points, bool Bars = false,
-    string? FallbackFor = null);
+    string? FallbackFor = null, bool Historical = false);
 
 internal sealed record MonitoringPlot(MonitoringSeries[] Panels, MonitoringSample[] Price, MonitoringFrame Frame,
     MonitoringDecision[] Pins, EvidenceRow[] Evidence, DateTimeOffset Start, DateTimeOffset End, bool Future,
     int DisplayMinutes, string Notice, bool UsesStored)
 {
+    internal MonitoringDepth? HistoricalDepth { get; init; }
+    internal MonitoringVolume[] HistoricalProfile { get; init; } = [];
+    // A stored indicator may have stopped collecting before the main session.
+    // Keep its dates visible without linking it to a different day's cursor.
+    internal MonitoringPlot AxisFor(MonitoringSeries panel)
+    {
+        if (!panel.Historical || panel.Points.Length==0 ||
+            panel.Points.Any(p=>p.At>=Start && p.At<=End)) return this;
+        var margin=TimeSpan.FromMinutes(DisplayMinutes*.5);
+        return this with { Start=panel.Points[0].At-margin, End=panel.Points[^1].At+margin, Pins=[], Evidence=[] };
+    }
+
     internal static MonitoringPlot Create(MonitoringMarket board, MonitoringFrame frame, MonitoringDecision[] pins,
         MonitoringSnapshot? peer, StoredChart? stored = null, MonitoringFrame? published = null)
     {
@@ -81,6 +93,28 @@ internal sealed record MonitoringPlot(MonitoringSeries[] Panels, MonitoringSampl
             .OrderBy(o => o.AsOfUtc ?? o.ReceivedAtUtc)
             .Select(o => new MonitoringSample(o.AsOfUtc ?? o.ReceivedAtUtc, o.Value,
                 o.TrCode + (o.AsOfUtc == null ? " · 수신 기준" : ""), o.ReceivedAtUtc)).ToArray();
+        // Extend a short live series backwards only. Never replace a cited or
+        // current bucket, expose these display samples to Capture, or add volumes.
+        decimal? StoredVwap(DateTimeOffset end)
+        {
+            if (stored?.Minutes!=minutes || minutes==1440 || stored.Series==null ||
+                !stored.Series.TryGetValue("VWAP",out var values)) return null;
+            return values.LastOrDefault(p=>p.AtUtc>end.AddMinutes(-minutes) && p.AtUtc<=end)?.Value;
+        }
+        var extended = false;
+        if (board.Live && !fromPublication && candles.Count is > 0 and < 90 &&
+            stored is { Bars.Length: > 0 } && stored.Minutes == minutes)
+        {
+            var first = candles.Keys.First();
+            foreach (var b in stored.Bars)
+            {
+                var bucket = Bucket(b.AtUtc.AddTicks(-1));
+                if (bucket>=first || b.Volume is <0 or >long.MaxValue) continue;
+                candles[bucket] = new(b.AtUtc,b.Close,"저장 봉",null,
+                    new(b.AtUtc,default,b.Open,b.High,b.Low,b.Close,(long)b.Volume,StoredVwap(b.AtUtc),null,null,true));
+                extended = true;
+            }
+        }
         var price = candles.Count == 0 ? Cited("price") : candles.Values.TakeLast(90).ToArray();
         MonitoringSample[] Points(MonitoringPoint[]? values, string tr) =>
             values?.Select(p => new MonitoringSample(p.AtUtc, p.Value, tr, p.ReceivedAtUtc ?? Received(tr))).ToArray() ?? [];
@@ -118,11 +152,23 @@ internal sealed record MonitoringPlot(MonitoringSeries[] Panels, MonitoringSampl
         };
 
         MonitoringSeries[] panels = [Make(board.Main), Make(board.Lower), Make(board.Aux)];
+        if (board.Live && stored?.Minutes == minutes && stored.Series != null)
+        {
+            for (int i = 0; i < panels.Length; i++)
+            {
+                var p = panels[i];
+                if (!stored.Series.TryGetValue(p.Name,out var history) || history.Length == 0) continue;
+                var old = history.Select(v => new MonitoringSample(v.AtUtc,v.Value,"저장 " + v.Source,v.ReceivedUtc));
+                panels[i] = p with { Points = p.Points.Concat(old).DistinctBy(x => x.At).OrderBy(x => x.At)
+                    .TakeLast(90).ToArray(), Historical = p.Points.Length == 0 };
+            }
+        }
         if (board.Lower == "순체결 비율" && panels[1].Points.Length == 0 && r?.TradeFlow.Length > 0)
             panels[1] = Make("순체결 비율 · 조회");
 
         var displayMinutes = minutes;
-        var notice = fromPublication ? "발표 당시 시세" : "";
+        var notice = fromPublication ? "발표 당시 시세" : stored?.Reason == "StorageError" ? "저장 이력 조회 실패" :
+            extended ? "저장 이력 포함" : "";
         var usesStored = false;
         // Never put a daily candle on a minute time scale. A lone price quote is
         // useful in the decision card, but is not a replacement for price history.
@@ -137,7 +183,7 @@ internal sealed record MonitoringPlot(MonitoringSeries[] Panels, MonitoringSampl
             notice = (minutes != displayMinutes ? $"{minutes}분봉 없음 · " : "") +
                 source + (displayMinutes == 1440 ? $" · {last:yyyy-MM-dd}" : $" · {last:MM/dd HH:mm}");
             price = stored.Bars.Select(b => new MonitoringSample(b.AtUtc, b.Close, source, null,
-                new(b.AtUtc, default, b.Open, b.High, b.Low, b.Close, (long)b.Volume, null, null, null, true))).ToArray();
+                new(b.AtUtc, default, b.Open, b.High, b.Low, b.Close, (long)b.Volume, StoredVwap(b.AtUtc), null, null, true))).ToArray();
             if (board.Main == "가격 · VWAP") panels[0] = Make(board.Main);
         }
 
@@ -153,7 +199,7 @@ internal sealed record MonitoringPlot(MonitoringSeries[] Panels, MonitoringSampl
                     panels[1] = new("거래량", future ? "계약" : "주", price.Select(p =>
                         new MonitoringSample(p.At, p.Candle!.Volume, p.Source, p.Received)).ToArray(), true, board.Lower);
                 if (board.Aux == "프로그램" && panels[2].Points.Length == 0 ||
-                    board.Aux == "5단 잔량" && tape.Book == null)
+                    board.Aux == "5단 잔량" && tape.Book == null && stored?.Depth == null)
                 {
                     var changes = price.Zip(price.Skip(1)).Where(x => x.First.Value > 0)
                         .Select(x => new MonitoringSample(x.Second.At, 100 * (x.Second.Value / x.First.Value - 1),
@@ -168,7 +214,7 @@ internal sealed record MonitoringPlot(MonitoringSeries[] Panels, MonitoringSampl
         var series = panels.Select(p => p.Points).Where(p => p.Length > 0).ToArray();
         var anchor = series.FirstOrDefault(p => p.Length > 1) ?? series.FirstOrDefault() ?? price;
         var end = anchor.LastOrDefault()?.At ?? pins.FirstOrDefault()?.PublishedAtUtc ??
-            tape.Book?.ReceivedAtUtc ?? DateTimeOffset.UnixEpoch;
+            tape.Book?.ReceivedAtUtc ?? stored?.Depth?.ReceivedAtUtc ?? DateTimeOffset.UnixEpoch;
         if (displayMinutes != 1440)
         {
             var nearby = end.AddMinutes(3 * displayMinutes);
@@ -181,7 +227,11 @@ internal sealed record MonitoringPlot(MonitoringSeries[] Panels, MonitoringSampl
             start = end.AddMinutes(-120 * displayMinutes);
         if (start >= end) start = end.AddMinutes(-10 * displayMinutes);
         return new(panels, price, frame, pins, linked, start.AddMinutes(-displayMinutes * .5),
-            end.AddMinutes(displayMinutes * .5), future, displayMinutes, notice, usesStored);
+            end.AddMinutes(displayMinutes * .5), future, displayMinutes, notice, usesStored)
+            {
+                HistoricalDepth = board.Live && tape.Book == null ? stored?.Depth : null,
+                HistoricalProfile = board.Live && tape.Profile.Length == 0 ? stored?.Profile ?? [] : []
+            };
     }
 
     private static MonitoringSample[] Samples(MonitoringMetric[] values, string tr) =>

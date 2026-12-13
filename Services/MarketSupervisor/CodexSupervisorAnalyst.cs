@@ -7,10 +7,14 @@ using System.Text.Json;
 namespace DumbTrader.Services;
 
 internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator codex, StrategyCandidateRepository options,
-    BrokerQueryCatalog catalog, SupervisorCatalog strategies, ISupervisorNews news, TimeProvider clock,
+    MarketResearchTools tools, SupervisorCatalog strategies, ISupervisorNews news, TimeProvider clock,
     SupervisorStore store, MarketRegimeAnalyzer? regimeAnalyzer = null,
     ISupervisorReasoningSink? reasoningSink = null, SupervisorResearchData? data = null, MarketFeedCoordinator? feed = null, SupervisorLab? lab = null) : ISupervisorAnalyst
 {
+    private readonly MarketResearchTools _tools = tools;
+    internal static readonly string MarketSchema = Schema.Replace("\"search_tr\",\"describe_tr\",\"run_tr\"",MarketResearchTools.Actions)
+        .Replace("\"QueryId\":{\"type\":[\"string\",\"null\"]},\"Version\":{\"type\":[\"string\",\"null\"]},","")
+        .Replace("\"QueryId\",\"Version\",","");
     private sealed record ToolStep(string Action, string? Query, string? EvidenceId, string? QueryId,
         string? Version, string? InstrumentId, string? StartDate, string? EndDate, string? Category,
         SupervisorSelection[]? Selections, string[]? Ids = null, int? Offset = null, LabRequest? Experiment = null);
@@ -53,6 +57,8 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
         CancellationToken token)
     {
         var market = account.Account.Market;
+        var semantic = _tools.Service?.Mode(market,"AI") == MarketMode.Enabled;
+        var schema = semantic ? MarketSchema : Schema;
         var began = clock.GetUtcNow();
         var expires = began.AddMinutes(30);
         var configured = options.LoadOptions();
@@ -176,7 +182,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
             [],
             null));
 
-        bool StillSameSession() => catalog.SessionEpoch == account.Epoch;
+        bool StillSameSession() => _tools.Epoch == account.Epoch && clock.GetUtcNow() < expires;
         async Task<ResearchReading> HydrateAsync(string id,int interval,string tag)
         {
             var item=universe.Instruments[id]; wanted.Add(id);
@@ -268,7 +274,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                    - 보유분에는 보유분 관리를 지원하는 전략(HoldingSides)만 선택하고, watch는 StrategyId를 null로 둔다.
                    - 주문 가격·수량은 직접 지정하지 않는다(실행 엔진이 계좌 예산과 리스크 한도로 계산).
                 5. 도구 호출 및 토큰 효율:
-                   - Candidates에 Quote와 Regime이 이미 포함되어 있으므로, 유망 소수 종목의 분봉·수급 상세 확인이 꼭 필요할 때만 search_tr → describe_tr → run_tr을 순서대로 쓴다.
+                   - {MARKET_TOOLS}
                    - find_instruments는 Query에 상품·코드·이름, Category에 거래소, StartDate/EndDate에 계약월(yyyy-MM)을 받아 마스터에서 찾는다. screen_candidates는 Category=volume/surge/change/value로 관측 종목을 정렬한다. Offset으로 다음 페이지를 읽는다. 국내주식은 InstrumentId를 지정해 그 종목과 같은 업종에서 검색한다. 미분류 종목은 비교 조회하면 업종이 수집된다.
                    - compare_instruments는 Ids의 1~2개 표준 ID(목록 밖 마스터 종목 포함), Category에 1/5/10분, Query에 목적을 받는다. 누락·호가 시차·공통 완성봉을 확인한다.
                    - 재확인이 필요하면 watch 선택에 Recheck를 포함한다. 지정 주기(1/5/10분) 완성 시 거래량 하한 및/또는 5초 내 호가 스프레드 상한(틱)을 확인하고 1~120분 후 만료한다.
@@ -276,7 +282,8 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                    - search_news에는 짧은 검색어 Query를, open_source에는 기존 EvidenceId를 쓴다.
                    - 조회할 때 Selections는 null로 두고, finish에서는 Selections만 채운다.
                    - Reason은 한국어로 구체적인 국면 수치·수급·뉴스 근거와 선택한 전략의 적합성을 간결히 적는다.
-                """ + "\n" + JsonSerializer.Serialize(new
+                """.Replace("{MARKET_TOOLS}", semantic ? MarketResearchTools.Guide :
+                    "분봉·수급 상세 확인이 필요할 때만 search_tr → describe_tr → run_tr을 순서대로 쓴다.") + "\n" + JsonSerializer.Serialize(new
                 {
                     market, ReviewContext = universe.ReviewContext, ObservedAt = account.ObservedAt, LocalTimeKst = kstTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), AccountFunds = account.Funds,
                     Candidates = candidates, Universe = universe.Status, RecentExperiments = recentExperiments,
@@ -301,7 +308,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                     try
                     {
                         var result = await new CodexStrategyGenerator(options).ExecuteAsync<ToolStep>(Guid.NewGuid(),
-                            prompt + "\n기본 자료로 판단하고 지금 finish만 반환한다.", settings, preferences.Effort, Schema, 64 * 1024,
+                            prompt + "\n기본 자료로 판단하고 지금 finish만 반환한다.", settings, preferences.Effort, schema, 64 * 1024,
                             v => v.Action == "finish" && ValidSelections(v.Selections, account, universe, initialIds, initialEvidence, strategies), token);
                         return (clock.GetUtcNow(), result.Selections!);
                     }
@@ -311,7 +318,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
             }
             var input = round == 7 ? prompt + "\n마지막 호출이다. 확보한 정보로 finish만 반환한다." : prompt;
             var dataCutoff = clock.GetUtcNow();
-            var step = await codex.ExecuteAsync<ToolStep>(Guid.NewGuid(), input, settings, preferences.Effort, Schema, 64 * 1024,
+            var step = await codex.ExecuteAsync<ToolStep>(Guid.NewGuid(), input, settings, preferences.Effort, schema, 64 * 1024,
                 value => value.Action == "finish"
                     ? ValidSelections(value.Selections, account, universe, wanted, evidence, strategies)
                     : round < 7 && value.Selections is null, token).ConfigureAwait(false);
@@ -445,26 +452,42 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                         stepSummary = $"근거 열기 {key}";
                         stepDetail = opened.Title;
                         break;
-                    case "search_tr" when step.Query is { Length: > 0 and <= 100 } keyword &&
+                    case string action when semantic && action.StartsWith("get_", StringComparison.Ordinal) &&
+                        step.QueryId == null && step.Version == null && step.InstrumentId is { } target &&
+                        wanted.Contains(target) && universe.Instruments.TryGetValue(target,out var requested):
+                    {
+                        var keyId = $"market/data/{round}";
+                        var pairedInstrument = step.Ids is [var peerId] && wanted.Contains(peerId) ?
+                            universe.Instruments.GetValueOrDefault(peerId) : null;
+                        var reading = await _tools.ExecuteAsync(action,keyId,requested,pairedInstrument,step.Category,step.Query,
+                            step.StartDate,step.EndDate,new(MarketUse.Research,clock.GetUtcNow(),Reserve:Reserve,
+                                Authorized:StillSameSession,Lifetime:token),token).ConfigureAwait(false);
+                        evidence[keyId] = reading;
+                        trace.Add(new { action, evidenceId=keyId, instrumentId=target, reading.Data, reading.SupportsEntry });
+                        stepSummary = $"시장 자료 {action} · {target}";
+                        stepDetail = $"{keyId} · {reading.PublishedAt:O}";
+                        break;
+                    }
+                    case "search_tr" when !semantic && step.Query is { Length: > 0 and <= 100 } keyword &&
                         (step.InstrumentId is null || wanted.Contains(step.InstrumentId)):
-                        var trHits = catalog.Search(keyword, market, step.InstrumentId);
+                        var trHits = _tools.Search(keyword, market, step.InstrumentId);
                         trace.Add(new { action = "search_tr", query = keyword, results = trHits });
                         stepSummary = $"TR 검색 \"{keyword}\"";
                         stepDetail = JsonSerializer.Serialize(trHits, JsonSerializerOptions.Web);
                         if (stepDetail.Length > 1000) stepDetail = stepDetail[..1000] + "…";
                         break;
-                    case "describe_tr" when step.QueryId is { Length: > 0 and <= 64 } id:
-                        var trSchema = catalog.Describe(id);
+                    case "describe_tr" when !semantic && step.QueryId is { Length: > 0 and <= 64 } id:
+                        var trSchema = _tools.Describe(id);
                         trace.Add(new { action = "describe_tr", queryId = id, schema = trSchema });
                         usedTr.Add(id);
                         stepSummary = $"TR 스키마 확인 {id}";
                         stepDetail = JsonSerializer.Serialize(trSchema, JsonSerializerOptions.Web);
                         if (stepDetail.Length > 1000) stepDetail = stepDetail[..1000] + "…";
                         break;
-                    case "run_tr" when step.QueryId is { } id && usedTr.Contains(id) && step.Version is { } version &&
+                    case "run_tr" when !semantic && step.QueryId is { } id && usedTr.Contains(id) && step.Version is { } version &&
                         step.InstrumentId is { } instrument && wanted.Contains(instrument) :
-                        var result = await catalog.RunAsync(id, version, new(instrument, step.StartDate, step.EndDate, step.Category),
-                            Reserve, token, StillSameSession).ConfigureAwait(false);
+                        var result = await _tools.ReadAsync(id, new(instrument, step.StartDate, step.EndDate, step.Category),
+                            Reserve, token, StillSameSession, version).ConfigureAwait(false);
                         CountResult(result);
                         var data = JsonSerializer.Serialize(result, JsonSerializerOptions.Web);
                         var evidenceId = $"tr/{round.ToString(CultureInfo.InvariantCulture)}";

@@ -14,6 +14,8 @@ public sealed class SignalWindow
             && double.IsFinite(High) && Volume >= 0 && Time != default;
     }
 
+    internal const string WarmupKey = "DumbTrader.SignalWindow.Warmup";
+
     private sealed class History
     {
         public readonly List<Bar> Bars = [];
@@ -72,10 +74,11 @@ public sealed class SignalWindow
         var bar = Current(Stamp(date), data.open, data.high, data.low, data.price, data.volume);
         var state = Update(context, $"stock/{strategy}/{stock.shcode}/{simulation}", prior, bar, () =>
         {
+            if (simulation && context.GetValueOrDefault(WarmupKey) is Bar[] frozen)
+                return frozen.Where(x=>x.Time<bar.Time && x.Volume>0).TakeLast(prior).Reverse();
             if (db is null) return [];
             // Match BarExecution.Tradable so a cold start sees the same bars as a continuous replay.
-            return db.StockChartDatas
-                .Where(x => x.shcode == stock.shcode && x.jdiff_vol > 0 && string.Compare(x.date, date) < 0)
+            return LocalMarketReader.StockDays(db,stock.shcode).Where(x => x.jdiff_vol > 0 && string.Compare(x.date, date) < 0)
                 .OrderByDescending(x => x.date).Take(prior)
                 .Select(x => new { x.date, x.open, x.high, x.low, x.close, x.jdiff_vol }).ToList()
                 .Select(x => new Bar(Stamp(x.date), x.open, x.high, x.low, x.close, x.jdiff_vol));
@@ -100,16 +103,15 @@ public sealed class SignalWindow
             live ? data.TotalQuantity : data.TradeQuantity);
         var state = Update(context, $"future/{strategy}/{contract.Symbol}/{simulation}/{interval}", prior, bar, () =>
         {
+            if (simulation && context.GetValueOrDefault(WarmupKey) is Bar[] frozen)
+                return frozen.Where(x=>x.Time<bar.Time && x.Volume>0).TakeLast(prior).Reverse();
             if (db is null) return [];
             if (minutes == 0)
-                return db.OFutureDailyBars
-                    .Where(x => x.Symbol == contract.Symbol && x.SourceTrCode == "o3108" && x.QueryType == "0"
-                        && x.Volume > 0 && string.Compare(x.TradeDate, date) < 0)
+                return LocalMarketReader.FutureDays(db,contract.Symbol).Where(x => x.Volume > 0 && string.Compare(x.TradeDate, date) < 0)
                     .OrderByDescending(x => x.TradeDate).Take(prior)
                     .Select(x => new { x.TradeDate, x.Open, x.High, x.Low, x.Close, x.Volume }).ToList()
                     .Select(x => new Bar(Stamp(x.TradeDate), x.Open, x.High, x.Low, x.Close, x.Volume));
-            return db.OFutureMinuteBars
-                .Where(x => x.Symbol == contract.Symbol && x.IntervalMinutes == minutes && x.Volume > 0
+            return LocalMarketReader.FutureMinutes(db,contract.Symbol,minutes).Where(x => x.Volume > 0
                     && (string.Compare(x.TradeDate, date) < 0 ||
                         (x.TradeDate == date && string.Compare(x.TradeTime, time) < 0)))
                 .OrderByDescending(x => x.TradeDate).ThenByDescending(x => x.TradeTime).Take(prior)

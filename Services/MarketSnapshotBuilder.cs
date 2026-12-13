@@ -31,24 +31,20 @@ public sealed class MarketSnapshotBuilder(IDbContextFactory<DumbTraderDbContext>
         IEnumerable<StrategyBar?> data;
         if (instrument.Market == "Stock" && interval == 0)
         {
-            var rows = await db.StockChartDatas.AsNoTracking()
-                .Where(bar => bar.shcode == symbol && string.Compare(bar.date, from) >= 0)
+            var rows = await LocalMarketReader.StockDays(db,symbol).Where(bar => string.Compare(bar.date, from) >= 0)
                 .OrderByDescending(bar => bar.date).Take(limit).ToListAsync(token).ConfigureAwait(false);
             data = rows.Where(bar => bar.open > 0 && bar.low > 0 && bar.jdiff_vol > 0)
                 .Select(bar => Parse(bar.date, "000000", bar.open, bar.high, bar.low, bar.close, bar.jdiff_vol));
         }
         else if (instrument.Market == "OFuture" && interval == 0)
         {
-            var rows = await db.OFutureDailyBars.AsNoTracking()
-                .Where(bar => bar.Symbol == symbol && bar.SourceTrCode == "o3108" && bar.QueryType == "0"
-                    && string.Compare(bar.TradeDate, from) >= 0)
+            var rows = await LocalMarketReader.FutureDays(db,symbol).Where(bar => string.Compare(bar.TradeDate, from) >= 0)
                 .OrderByDescending(bar => bar.TradeDate).Take(limit).ToListAsync(token).ConfigureAwait(false);
             data = rows.Select(bar => Parse(bar.TradeDate, "000000", bar.Open, bar.High, bar.Low, bar.Close, bar.Volume));
         }
         else if (instrument.Market == "OFuture" && interval is 1 or 10)
         {
-            var rows = await db.OFutureMinuteBars.AsNoTracking()
-                .Where(bar => bar.Symbol == symbol && bar.IntervalMinutes == interval && string.Compare(bar.TradeDate, from) >= 0)
+            var rows = await LocalMarketReader.FutureMinutes(db,symbol,interval).Where(bar => string.Compare(bar.TradeDate, from) >= 0)
                 .OrderByDescending(bar => bar.TradeDate).ThenByDescending(bar => bar.TradeTime)
                 .Take(limit).ToListAsync(token).ConfigureAwait(false);
             data = rows.Select(bar => Parse(bar.TradeDate, bar.TradeTime, bar.Open, bar.High, bar.Low, bar.Close, bar.Volume));

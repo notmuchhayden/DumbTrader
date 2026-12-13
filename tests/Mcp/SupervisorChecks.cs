@@ -291,7 +291,8 @@ internal static class SupervisorChecks
         }
     }
 
-    internal static async Task CheckAnalystAsync(XingQueryExecutor executor, CancellationToken token)
+    internal static async Task CheckAnalystAsync(XingQueryExecutor executor, CancellationToken token, MarketDataService? history = null,
+        TimeProvider? marketClock = null)
     {
         var root = Directory.CreateTempSubdirectory("supervisor-analyst-").FullName;
         try
@@ -299,7 +300,7 @@ internal static class SupervisorChecks
             var options = new StrategyCandidateRepository(root);
             options.SaveOptions(new() { Model = "legacy-fixture", WorkRoot = Path.Combine(root, "jobs"),
                 CliPath = Path.Combine(AppContext.BaseDirectory, "MarketRead.Tests.exe"), TimeoutSeconds = 15 });
-            var clock = TimeProvider.System;
+            var clock = marketClock ?? TimeProvider.System;
             var catalog = new SupervisorCatalog(Path.Combine(AppContext.BaseDirectory, "strategy", "supervisor"));
             var storePath = Path.Combine(root, "supervisor.db");
             var store = new SupervisorStore(storePath);
@@ -309,7 +310,7 @@ internal static class SupervisorChecks
             var reopened = new SupervisorStore(storePath);
             Check(reopened.LoadCodexSettings() == saved, "model and effort survive reopening");
             var reasoningLog = new SupervisorReasoningLogBuffer(Path.Combine(root, "reasoning"));
-            var planner = new CodexSupervisorAnalyst(new(options), options, new(executor, clock), catalog, new NewsFixture(), clock, reopened, reasoningSink: reasoningLog);
+            var planner = new CodexSupervisorAnalyst(new(options), options, new(new(executor, clock),history), catalog, new NewsFixture(), clock, reopened, reasoningSink: reasoningLog);
             var position = new SupervisorPosition("111111", 3, 0, 3, 90);
             var held = new SupervisorInstrument("Stock/KOSPI/111111", "Stock", position.Symbol, "기존 보유", "KOSPI", null);
             var at = clock.GetUtcNow();
@@ -321,6 +322,13 @@ internal static class SupervisorChecks
                 [held.Id] = held,
                 [Broker.Equity.Id] = Broker.Equity
             }, [new(Broker.Equity, 125, 5, 1000)], "가상 시장");
+            if (history != null)
+            {
+                var key=MarketDataService.BarsKey(history.EnvironmentId,new(Broker.Equity,1));
+                var end=MarketSessionResolver.LastClose(new(Broker.Equity,1),at,[])!.Value;
+                await history.Store.SaveAsync(Enumerable.Range(1,2).Select(i=>MarketDataStore.Bar(key,new(
+                    end.AddMinutes(-i),end.AddMinutes(1-i),101,103,100,102,25,"t8412",end))),at,token);
+            }
             var result = await planner.PlanAsync(snapshot, universe, token);
             Check(result.Any(row => row.Selection is { StrategyId: "defensive", Direction: "sell" }), "model sees held quantity");
             var entry = result.Single(row => row.Selection.InstrumentId == Broker.Equity.Id);
@@ -328,7 +336,12 @@ internal static class SupervisorChecks
                 "Codex response uses catalog selection and fetched evidence");
             var (_, loggedSessions) = reasoningLog.Snapshot();
             Check(loggedSessions.Length == 1 && loggedSessions[0].Status == "완료", "reasoning log captures completed session");
-            Check(loggedSessions[0].Steps.Select(s => s.Action).SequenceEqual(["open_source", "search_tr", "describe_tr", "finish"]),
+            if (history!=null)
+                Check(entry.Evidence.Any(e=>e.Id=="market/data/2" && !e.SupportsEntry && e.Observations.Length==10),
+                    "semantic history retains samples without entry authority");
+            string[] expectedSteps=history==null ? ["open_source","search_tr","describe_tr","finish"] :
+                ["open_source","get_data_availability","get_market_bars","finish"];
+            Check(loggedSessions[0].Steps.Select(s => s.Action).SequenceEqual(expectedSteps),
                 "reasoning log records every tool round and finish in order");
             Check(loggedSessions[0].Steps[^1].Detail?.Contains("사유:", StringComparison.Ordinal) == true,
                 "reasoning log finish step includes selection reasons");
@@ -349,20 +362,28 @@ internal static class SupervisorChecks
         var opened = payload.GetProperty("sources").EnumerateArray().Any(item =>
             item.GetProperty("data").GetString() == "opened article");
         var tools = payload.GetProperty("toolResults").GetArrayLength();
-        var action = !opened ? "open_source" : tools == 0 ? "search_tr" : tools == 1 ? "describe_tr" : "finish";
+        var semantic=input.Contains("시장 자료 도구 v1",StringComparison.Ordinal);
+        var action = !opened ? "open_source" : tools == 0 ? semantic ? "get_data_availability" : "search_tr"
+            : tools == 1 ? semantic ? "get_market_bars" : "describe_tr" : "finish";
         var entry = Broker.Equity.Id;
         var result = new
         {
-            Action = action, Query = tools == 0 ? "ETF NAV" : null, EvidenceId = opened ? null : "source/fixture",
-            QueryId = tools == 1 ? "stock.etf_nav" : null, Version = (string?)null, InstrumentId = (string?)null,
+            Action = action, Query = semantic ? opened && tools<2 ? "2" : null : tools == 0 ? "ETF NAV" : null, EvidenceId = opened ? null : "source/fixture",
+            QueryId = tools == 1 ? "stock.etf_nav" : null, Version = (string?)null, InstrumentId = semantic && opened && tools<2 ? entry : null,
             StartDate = (string?)null, EndDate = (string?)null, Category = (string?)null,
             Selections = action == "finish" ? new SupervisorSelection[]
             {
-                new(entry, "buy", "trend-long", "가상 상승", [$"market/{entry}", "source/fixture"]),
+                new(entry, "buy", "trend-long", "가상 상승", semantic ? [$"market/{entry}", "source/fixture","market/data/2"] : [$"market/{entry}", "source/fixture"]),
                 new("Stock/KOSPI/111111", "sell", "defensive", "가상 약세", [])
             } : null
         };
-        await File.WriteAllTextAsync(args[Array.IndexOf(args, "--output-last-message") + 1], JsonSerializer.Serialize(result));
+        var response=JsonSerializer.SerializeToNode(result)!.AsObject();
+        if (semantic)
+        {
+            response.Remove("QueryId"); response.Remove("Version");
+            response["Ids"]=null; response["Offset"]=null; response["Experiment"]=null;
+        }
+        await File.WriteAllTextAsync(args[Array.IndexOf(args, "--output-last-message") + 1], response.ToJsonString());
     }
 
     private sealed class NewsFixture : ISupervisorNews

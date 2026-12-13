@@ -13,6 +13,7 @@ namespace DumbTrader.Services
             public DateTime Timestamp => DateTime.ParseExact(Date + Time, "yyyyMMddHHmmss", CultureInfo.InvariantCulture);
         }
 
+        internal MarketDataService? MarketData { get; init; }
         private readonly IDbContextFactory<DumbTraderDbContext> _dbFactory;
         private readonly OFutureStrategyService _strategyService;
         private readonly ExecutionLedgerArchive? _archive;
@@ -79,7 +80,35 @@ namespace DumbTrader.Services
 
             var scriptCode = await _strategyService.LoadMainScriptAsync(assignment, cancellationToken).ConfigureAwait(false);
             await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-            var bars = await LoadBarsAsync(db, contract.Symbol, intervalMinutes, cancellationToken).ConfigureAwait(false);
+            var mode=MarketData?.Mode("OFuture","SIM") ?? MarketMode.Legacy;
+            List<SimulationBar> bars=mode==MarketMode.Enabled ? [] :
+                await LoadBarsAsync(db, contract.Symbol, intervalMinutes, cancellationToken).ConfigureAwait(false);
+            if (mode!=MarketMode.Legacy)
+            {
+                try
+                {
+                    var item=XingSupervisorBroker.FutureInstrument(contract) ??
+                        throw new InvalidOperationException("해외선물 거래소·월물 확인이 필요합니다.");
+                    var width=intervalMinutes==0 ? 1440 : intervalMinutes;
+                    var rows=await MarketData!.SimulationBarsAsync(item,width,cancellationToken).ConfigureAwait(false);
+                    var exchange=MarketTime.FutureZone(item.Exchange)!;
+                    var verified=rows.Select(b=>
+                    {
+                        var local=TimeZoneInfo.ConvertTime(b.OpenUtc,exchange);
+                        return new SimulationBar(local.ToString("yyyyMMdd",CultureInfo.InvariantCulture),
+                            intervalMinutes==0 ? "000000" : local.ToString("HHmmss",CultureInfo.InvariantCulture),
+                            (double)b.Open,(double)b.High,(double)b.Low,(double)b.Close,b.Volume);
+                    }).Where(IsValid).ToList();
+                    if (mode==MarketMode.Compare) MarketData.CompareSimulation(item,width,bars.SequenceEqual(verified));
+                    else bars=verified;
+                }
+                catch (Exception ex) when (mode==MarketMode.Compare && ex is not OperationCanceledException)
+                {
+                    System.Diagnostics.Trace.TraceWarning("해외선물 시뮬레이션 입력 대조 실패 {0}",ex.GetType().Name);
+                }
+            }
+            if (mode==MarketMode.Enabled && bars.Count==0)
+                throw new InvalidOperationException("이 월물의 수신 시각과 거래소가 확인된 봉이 없습니다. 차트에서 먼저 조회하세요.");
             if (bars.Count == 0)
                 throw new InvalidOperationException(intervalMinutes == 0
                     ? "저장된 일봉이 없습니다. 먼저 해외선물 차트 데이터를 조회하세요."
@@ -90,6 +119,9 @@ namespace DumbTrader.Services
                 throw new InvalidOperationException("선택한 시작일 이후의 저장 데이터가 없습니다.");
 
             var context = new Dictionary<string, object>();
+            // The loop already processes every earlier bar for warm-up. Disallow
+            // a second symbol-only read from the legacy tables on the first signal.
+            if (mode==MarketMode.Enabled) context[SignalWindow.WarmupKey]=Array.Empty<SignalWindow.Bar>();
             var instrument = MarketSnapshotBuilder.Instrument(contract);
             var terms = _archive?.Terms(instrument) ?? [];
             var ledger = new StrategyLedger(instrument, costs, seedMoney, maxContracts);
@@ -311,8 +343,7 @@ namespace DumbTrader.Services
         {
             if (intervalMinutes == 0)
             {
-                var daily = await db.OFutureDailyBars.AsNoTracking()
-                    .Where(item => item.Symbol == symbol && item.SourceTrCode == "o3108" && item.QueryType == "0")
+                var daily = await LocalMarketReader.FutureDays(db,symbol)
                     .OrderBy(item => item.TradeDate)
                     .ToListAsync(cancellationToken).ConfigureAwait(false);
                 return daily.Select(item => new SimulationBar(item.TradeDate, "000000", item.Open,
@@ -320,14 +351,12 @@ namespace DumbTrader.Services
                     .Where(IsValid).ToList();
             }
 
-            var minute = await db.OFutureMinuteBars.AsNoTracking()
-                .Where(item => item.Symbol == symbol && item.IntervalMinutes == intervalMinutes)
+            var minute = await LocalMarketReader.FutureMinutes(db,symbol,intervalMinutes)
                 .OrderBy(item => item.TradeDate).ThenBy(item => item.TradeTime)
                 .ToListAsync(cancellationToken).ConfigureAwait(false);
             if (minute.Count == 0 && intervalMinutes == 5)
             {
-                var oneMinute = await db.OFutureMinuteBars.AsNoTracking()
-                    .Where(item => item.Symbol == symbol && item.IntervalMinutes == 1)
+                var oneMinute = await LocalMarketReader.FutureMinutes(db,symbol,1)
                     .OrderBy(item => item.TradeDate).ThenBy(item => item.TradeTime)
                     .ToListAsync(cancellationToken).ConfigureAwait(false);
                 return oneMinute

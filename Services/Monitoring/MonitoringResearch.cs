@@ -30,7 +30,7 @@ internal sealed class MonitoringBudget(TimeProvider clock)
 }
 
 internal sealed partial class MonitoringResearch(BrokerQueryCatalog catalog, TimeProvider clock,
-    OFutureDataService? futureMaster = null)
+    OFutureDataService? futureMaster = null, MarketDataService? marketData = null)
 {
     private readonly MonitoringBudget _budget = new(clock);
     internal long? SessionEpoch => catalog.SessionEpoch;
@@ -39,6 +39,9 @@ internal sealed partial class MonitoringResearch(BrokerQueryCatalog catalog, Tim
         IProgress<MonitoringResearchSnapshot>? progress, BrokerQueryCatalog queries, MonitoringBudget budget, DateOnly today)
     {
         internal MonitoringResearchSnapshot Frame = new(item.Id, minutes);
+        internal SupervisorInstrument Target => item;
+        internal CancellationToken Token => token;
+        internal MonitoringBar[]? Confirmed;
         internal readonly List<string> Notes = [];
         internal readonly List<MonitoringSource> Sources = [];
         internal long Epoch => epoch;
@@ -108,7 +111,8 @@ internal sealed partial class MonitoringResearch(BrokerQueryCatalog catalog, Tim
     }
 
     internal async Task<MonitoringResearchSnapshot> ReadAsync(SupervisorInstrument instrument, int intervalMinutes,
-        CancellationToken token, IProgress<MonitoringResearchSnapshot>? progress = null, string? sectorCode = null)
+        CancellationToken token, IProgress<MonitoringResearchSnapshot>? progress = null, string? sectorCode = null,
+        string[]? metrics = null)
     {
         token.ThrowIfCancellationRequested();
         var empty = new MonitoringResearchSnapshot(instrument.Id, intervalMinutes);
@@ -120,16 +124,51 @@ internal sealed partial class MonitoringResearch(BrokerQueryCatalog catalog, Tim
             return empty with { Status = "종목·주기 미확인" };
         var refresh = new Refresh(instrument, intervalMinutes, epoch, token, progress, catalog,
             _budget, MarketTime.KoreaDay(clock.GetUtcNow()));
+        if (marketData != null && marketData.Mode(instrument) == MarketMode.Enabled)
+        {
+            var now = clock.GetUtcNow();
+            if (!marketData.BackfillEnabled)
+                return empty with { Status="로컬 전용 · 보충 조회 중지" };
+            if (instrument.Market == "Stock" && await marketData.IsClosedAsync(instrument,now,token).ConfigureAwait(false))
+            {
+                return await ClosedStockAsync(refresh,instrument,intervalMinutes,now,metrics,token).ConfigureAwait(false);
+            }
+            if (instrument.Market == "OFuture" && await marketData.IsClosedAsync(instrument,now,token).ConfigureAwait(false) &&
+                (await marketData.GetBarsAsync(new(instrument,intervalMinutes),new(MarketUse.LocalOnly,now),token)
+                    .ConfigureAwait(false)).Status == MarketStatus.Complete)
+                return empty with { Status="저장 자료 · 확인된 세션",MarketSummary=instrument.Exchange };
+        }
+        var selected = marketData?.Mode(instrument)==MarketMode.Enabled ? metrics : null;
         if (instrument.Market == "OFuture")
-            await Future(refresh, instrument).ConfigureAwait(false);
+            await Future(refresh, instrument, selected).ConfigureAwait(false);
         else
-            await Stock(refresh, instrument, sectorCode).ConfigureAwait(false);
+            await Stock(refresh, instrument, sectorCode,selected).ConfigureAwait(false);
         return refresh.Snapshot();
     }
 
-    private static async Task ReadBars(Refresh refresh, bool future, TimeZoneInfo? zone)
+    private async Task ReadBars(Refresh refresh, bool future, TimeZoneInfo? zone)
     {
         var daily = refresh.Frame.IntervalMinutes == 1440;
+        if (marketData?.Mode(refresh.Target)==MarketMode.Enabled && zone!=null)
+        {
+            var result = await marketData.GetBarsAsync(new(refresh.Target,refresh.Frame.IntervalMinutes,40),
+                new(MarketUse.Chart,clock.GetUtcNow(),Reserve:_budget.Reserve,Authorized:refresh.Current,
+                    Lifetime:refresh.Token),refresh.Token).ConfigureAwait(false);
+            // Database-only prices have their own display path. They must never enter
+            // the supervisor's evidence snapshot as a newly received observation.
+            var code = future ? daily ? "o3108" : "o3103" : daily ? "t8410" : "t8412";
+            var verified = result.Items.Where(b=>b.Source==code && b.ReceivedUtc.HasValue).ToArray();
+            refresh.Confirmed = verified.Select(b=>b.ToChart()).ToArray();
+            refresh.Notes.Add($"봉 {result.Items.Length}개 · {result.Source} · {result.Status} {result.Reason}");
+            if (result.Source is "Xing" or "Mixed" && verified.Length>0)
+            {
+                var at=verified.Max(b=>b.ReceivedUtc);
+                refresh.Frame=refresh.Frame with { Bars=verified.Where(b=>b.ReceivedUtc==at).Select(b=>b.ToChart()).ToArray() };
+                refresh.Sources.Add(new(code,refresh.Target.Id,result.Status==MarketStatus.Complete ? "ok" : "partial",
+                    at,result.Status!=MarketStatus.Complete,result.Reason));
+            }
+            return;
+        }
         var history = await refresh.Read(future ? daily ? "o3108" : "o3103" : daily ? "t8410" : "t8412").ConfigureAwait(false);
         refresh.Frame = refresh.Frame with { Bars = Bars(history, zone, refresh.Frame.IntervalMinutes) };
     }
@@ -147,7 +186,7 @@ internal sealed partial class MonitoringResearch(BrokerQueryCatalog catalog, Tim
         refresh.Notes.Add($"최우선 호가 {Quote(bid)} / {Quote(ask)} · 조회값, 관측 일시 미확인");
     }
 
-    private async Task Future(Refresh refresh, SupervisorInstrument item)
+    private async Task Future(Refresh refresh, SupervisorInstrument item,string[]? metrics)
     {
         var master = futureMaster?.FindMasterOrWatchlistContract(item.Symbol);
         if (item.ContractMonth is null || item.Exchange == "UNKNOWN" || master != null &&
@@ -188,6 +227,7 @@ internal sealed partial class MonitoringResearch(BrokerQueryCatalog catalog, Tim
             "현지 거래 시각·세션 미확인");
         refresh.Report("월물 차트 조회 중");
         await ReadBars(refresh, true, valid ? zone : null).ConfigureAwait(false);
-        await ReadBook(refresh, true).ConfigureAwait(false);
+        if (metrics==null || metrics.Contains("5단 잔량") || metrics.Contains("월물 간 가격차"))
+            await ReadBook(refresh, true).ConfigureAwait(false);
     }
 }

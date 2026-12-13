@@ -4,13 +4,15 @@ using Microsoft.EntityFrameworkCore;
 
 namespace DumbTrader.Services;
 
-internal sealed record StoredChart(int Minutes, MonitoringBar[] Bars);
+internal sealed record StoredChart(int Minutes, MonitoringBar[] Bars,
+    IReadOnlyDictionary<string, MarketPoint[]>? Series = null, MonitoringDepth? Depth = null,
+    string? Reason = null, MonitoringVolume[]? Profile = null);
 internal sealed record MonitoringFrame(int Minutes, MonitoringSnapshot Tape, MonitoringResearchSnapshot? Research);
 
 // The analysis thread only sees immutable, already received data. Never start a TR or
 // reach into a view while the supervisor is committing a plan.
 internal sealed class MonitoringData(MonitoringTape tape, MonitoringResearch? research = null,
-    IDbContextFactory<DumbTraderDbContext>? factory = null)
+    IDbContextFactory<DumbTraderDbContext>? factory = null, MarketDataService? marketData = null)
 {
     private readonly ConcurrentDictionary<string, MonitoringResearchSnapshot> _latest = new();
     private readonly ConcurrentDictionary<string, MonitoringResearchSnapshot> _previous = new();
@@ -19,12 +21,73 @@ internal sealed class MonitoringData(MonitoringTape tape, MonitoringResearch? re
     private readonly ConcurrentDictionary<(string Id, int Minutes), (long? Epoch, MonitoringResearchSnapshot Snapshot)> _charts = new();
 
     internal MonitoringTape Tape => tape;
+    internal Task CollectIndicesAsync(SupervisorInstrument[] instruments,int minutes,CancellationToken token) =>
+        research?.CollectIndicesAsync(instruments,minutes,token) ?? Task.CompletedTask;
+    internal string Diagnostics => marketData?.Diagnostics ?? "";
+    internal async Task<string> ReportAsync(CancellationToken token)
+    {
+        if (marketData == null) return "저장소 미연결";
+        return Diagnostics + "\n\n" + await Task.Run(() => marketData.Store.ReportAsync(marketData.EnvironmentId,token),token);
+    }
+
+    internal async Task PrefetchAsync(SupervisorInstrument[] upcoming, int minutes, DateTimeOffset now, CancellationToken token)
+    {
+        if (marketData == null) return;
+        try
+        {
+            foreach (var item in upcoming)
+                if (marketData.Mode(item) == MarketMode.Enabled)
+                    await marketData.GetBarsAsync(new(item,minutes),new(MarketUse.Preview,now),token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception e) { System.Diagnostics.Trace.TraceWarning("차트 사전 조회 실패 {0}",e.GetType().Name); }
+    }
 
     internal async Task<StoredChart?> StoredChartAsync(SupervisorInstrument item, int minutes, DateTimeOffset now,
-        CancellationToken token)
+        CancellationToken token, string[]? metrics = null, string? sector = null)
     {
         if (factory == null) return null;
+        if (marketData != null && marketData.Mode(item) == MarketMode.Enabled)
+        {
+            var context = new MarketReadContext(MarketUse.Preview,now);
+            var result = await marketData.GetBarsAsync(new(item,minutes),context,token).ConfigureAwait(false);
+            var selected = new Dictionary<string, MarketPoint[]>();
+            MonitoringDepth? depth = null;
+            MonitoringVolume[]? profile = null;
+            foreach (var name in (metrics ?? []).Distinct())
+            {
+                if (name == "가격 · VWAP")
+                {
+                    if (minutes!=1440 && result.Items.Length>0)
+                    {
+                        var vwap=await marketData.GetSeriesAsync(new(item,"VWAP",minutes),context,token).ConfigureAwait(false);
+                        if (vwap.Items.Length>0) selected["VWAP"]=vwap.Items;
+                    }
+                    continue;
+                }
+                if (name == "가격대별 거래량")
+                {
+                    profile = await marketData.ReadProfileAsync(item,minutes,context,token).ConfigureAwait(false);
+                    continue;
+                }
+                if (name is "5단 잔량" or "10단 잔량")
+                {
+                    depth = (await marketData.GetOrderBookAsync(item,context,token).ConfigureAwait(false)).Items.LastOrDefault();
+                    continue;
+                }
+                var series = await marketData.GetSeriesAsync(new(item,name,minutes,Sector:sector),context,token).ConfigureAwait(false);
+                if (series.Items.Length > 0) selected[name] = series.Items;
+            }
+            if (result.Items.Length == 0 && minutes != 1440 && selected.Count == 0 && depth == null && result.Reason != "StorageError")
+            {
+                var dailyResult = await marketData.GetBarsAsync(new(item,1440),context,token).ConfigureAwait(false);
+                if (dailyResult.Items.Length > 0) return new(1440,dailyResult.Items.Select(b => b.ToChart()).ToArray());
+            }
+            return new(minutes,result.Items.Select(b => b.ToChart()).ToArray(),selected,depth,result.Reason,profile);
+        }
         var bars = await MonitoringHistory.ReadAsync(factory, item, minutes, now, token).ConfigureAwait(false);
+        if (marketData?.Mode(item) == MarketMode.Compare)
+            await marketData.CompareAsync(item,minutes,now,bars,token).ConfigureAwait(false);
         if (bars.Length > 0) return new(minutes, bars);
         if (minutes == 1440) return null;
         var daily = await MonitoringHistory.ReadAsync(factory, item, 1440, now, token).ConfigureAwait(false);
@@ -56,7 +119,8 @@ internal sealed class MonitoringData(MonitoringTape tape, MonitoringResearch? re
         public void Report(MonitoringResearchSnapshot value) => report(value);
     }
 
-    internal async Task QueryAsync(SupervisorInstrument item, int minutes, CancellationToken token, string? sectorCode = null)
+    internal async Task QueryAsync(SupervisorInstrument item, int minutes, CancellationToken token, string? sectorCode = null,
+        string[]? metrics = null)
     {
         if (research is null) return;
         var epoch = research.SessionEpoch;
@@ -79,8 +143,11 @@ internal sealed class MonitoringData(MonitoringTape tape, MonitoringResearch? re
             }
             if (!token.IsCancellationRequested) _latest[item.Id] = snapshot;
         }
-        var result = await research.ReadAsync(item, minutes, token, new ProgressSink(Apply), sectorCode);
+        var result = await research.ReadAsync(item, minutes, token, new ProgressSink(Apply), sectorCode, metrics);
         Apply(result);
+        if (marketData != null && research.SessionEpoch == epoch && !token.IsCancellationRequested)
+            await Task.Run(() => marketData.RecordResearchAsync(item,result,sectorCode,() => research.SessionEpoch == epoch,token),token)
+                .ConfigureAwait(false);
     }
 
     // A new refresh reports progressively. A quote or a quota warning must not erase
@@ -128,7 +195,9 @@ internal sealed class MonitoringData(MonitoringTape tape, MonitoringResearch? re
         {
             var chart = _charts.TryGetValue((item.Id, minutes), out var cached) && cached.Epoch == research?.SessionEpoch
                 ? cached.Snapshot : null;
-            return new(minutes, tape.Read(item, minutes), chart);
+            var observed = tape.Read(item, minutes);
+            marketData?.Observe(item,minutes,observed);
+            return new(minutes, observed, chart);
         }
         _latest.TryGetValue(item.Id, out var snapshot);
         if (snapshot?.ReceivedAtUtc > cutoff)

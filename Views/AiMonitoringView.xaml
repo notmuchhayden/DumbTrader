@@ -140,6 +140,9 @@
                             </ToggleButton.Template>
                         </ToggleButton>
                         <Button Content="실시간 복귀" Command="{Binding ReturnLive}" Visibility="{Binding IsReplay, Converter={StaticResource Visible}}"/>
+                        <Button Content="데이터 현황" Margin="8,0" AutomationProperties.Name="시장 데이터 조회 및 TR 사용량"
+                                ToolTipService.ShowDuration="30000" ToolTip="{Binding DataDiagnostics}"
+                                Click="ShowMarketData"/>
                         <TextBlock Text="{Binding Header}" HorizontalAlignment="Right" Style="{StaticResource Line}" Foreground="#DBEAF6"/>
                     </DockPanel>
                 </Border>
@@ -256,7 +259,11 @@
                                         <TextBlock Text="{Binding Decision.StrategyId}" Style="{StaticResource Note}"/>
                                         <TextBlock Text="{Binding ReadStatus}" Foreground="{DynamicResource Perf.Gold}" TextWrapping="Wrap"/>
                                         <Expander Header="조회 출처 · 규격 · 품질">
-                                            <TextBlock Text="{Binding Details}" TextWrapping="Wrap" Margin="0,4"/>
+                                            <StackPanel>
+                                                <Button Content="보조 지표 전체 조회" Click="ReadIndicatorDetails"
+                                                        Visibility="{Binding CanRequestDetails, Converter={StaticResource Visible}}"/>
+                                                <TextBlock Text="{Binding Details}" TextWrapping="Wrap" Margin="0,4"/>
+                                            </StackPanel>
                                         </Expander>
                                         <Expander Header="장전 · 동시호가" Visibility="{Binding CanReadAuction, Converter={StaticResource Visible}}">
                                             <StackPanel>

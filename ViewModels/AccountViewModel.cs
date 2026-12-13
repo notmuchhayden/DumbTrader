@@ -179,6 +179,7 @@ namespace DumbTrader.ViewModels
     {
         private readonly AccountService _accountService;
         private readonly AccountBalanceService? _balanceService;
+        private readonly AccountQuerySession? _login;
         private readonly StockRealDataService? _realDataService;
         private readonly OFutureRealDataService? _oFutureRealDataService;
         private readonly OFutureDataService? _oFutureDataService;
@@ -198,7 +199,55 @@ namespace DumbTrader.ViewModels
             set
             {
                 if (SetProperty(ref _selectedAccount, value))
+                {
+                    UpdatePasswordStatus();
                     _ = RefreshHoldingsAsync();
+                }
+            }
+        }
+
+        private string _passwordStatus = "계좌를 선택하세요.";
+        public string PasswordStatus
+        {
+            get => _passwordStatus;
+            private set => SetProperty(ref _passwordStatus, value);
+        }
+
+        public bool CanEditPassword => SelectedAccount is not null && _login?.IsAuthenticated == true;
+
+        private void UpdatePasswordStatus()
+        {
+            OnPropertyChanged(nameof(CanEditPassword));
+            if (_login is null || SelectedAccount is null)
+            {
+                PasswordStatus = "계좌를 선택하세요.";
+                return;
+            }
+            try
+            {
+                _login.RequirePassword(SelectedAccount.AccountNumber);
+                PasswordStatus = "저장됨 · 로그인 후 자동 적용";
+            }
+            catch (XingQueryException error)
+            {
+                PasswordStatus = error.Code == "credential_missing" ? "미등록 · 조회와 AI 운용에 필요합니다." : error.Message;
+            }
+        }
+
+        internal bool SetAccountPassword(string? password)
+        {
+            if (_login is null || SelectedAccount is null) return false;
+            try
+            {
+                _login.SetPassword(SelectedAccount.AccountNumber, password);
+                PasswordStatus = password is null ? "저장된 비밀번호를 삭제했습니다." : "저장됨 · 로그인 후 자동 적용";
+                _ = RefreshHoldingsAsync();
+                return true;
+            }
+            catch (XingQueryException error)
+            {
+                PasswordStatus = error.Message;
+                return false;
             }
         }
 
@@ -294,10 +343,11 @@ namespace DumbTrader.ViewModels
         internal AccountViewModel(AccountService accountService, AccountBalanceService? balanceService,
             StockRealDataService? realDataService = null,
             OFutureRealDataService? oFutureRealDataService = null,
-            OFutureDataService? oFutureDataService = null)
+            OFutureDataService? oFutureDataService = null, AccountQuerySession? login = null)
         {
             _accountService = accountService;
             _balanceService = balanceService;
+            _login = login;
             _realDataService = realDataService;
             _oFutureRealDataService = oFutureRealDataService;
             _oFutureDataService = oFutureDataService;

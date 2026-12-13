@@ -61,9 +61,7 @@ internal sealed class OFutureCompletedBarStrategy(
         var bars = new List<StrategyBar>();
         if (interval == 0)
         {
-            var rows = await db.OFutureDailyBars.AsNoTracking().Where(row => row.Symbol == symbol
-                && row.SourceTrCode == "o3108" && row.QueryType == "0"
-                && string.Compare(row.TradeDate, start) >= 0 && string.Compare(row.TradeDate, end) < 0)
+            var rows = await LocalMarketReader.FutureDays(db,symbol).Where(row => string.Compare(row.TradeDate, start) >= 0 && string.Compare(row.TradeDate, end) < 0)
                 .OrderBy(row => row.TradeDate).ToListAsync(cancellationToken).ConfigureAwait(false);
             foreach (var row in rows)
             {
@@ -74,9 +72,7 @@ internal sealed class OFutureCompletedBarStrategy(
         }
         else
         {
-            var rows = await db.OFutureMinuteBars.AsNoTracking().Where(row => row.Symbol == symbol
-                && row.IntervalMinutes == interval
-                && string.Compare(row.TradeDate, start) >= 0 && string.Compare(row.TradeDate, end) <= 0)
+            var rows = await LocalMarketReader.FutureMinutes(db,symbol,interval).Where(row => string.Compare(row.TradeDate, start) >= 0 && string.Compare(row.TradeDate, end) <= 0)
                 .OrderBy(row => row.TradeDate).ThenBy(row => row.TradeTime)
                 .ToListAsync(cancellationToken).ConfigureAwait(false);
             foreach (var row in rows)

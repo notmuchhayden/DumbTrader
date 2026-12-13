@@ -36,6 +36,7 @@ public sealed class SummaryViewModel : ViewModelBase, IDisposable
         _login = login;
         RefreshCommand = new AsyncRelayCommand(_ => RefreshAsync());
         _login.Ended += OnSessionEnded;
+        _login.PasswordChanged += OnPasswordChanged;
         _accounts.StockBalanceRefreshRequested += RefreshTradedAccount;
         _accounts.CurrentAccountUpdated += RefreshAccount;
         _accounts.AccountListRefreshed += OnAccountListRefreshed;
@@ -48,7 +49,7 @@ public sealed class SummaryViewModel : ViewModelBase, IDisposable
     private async Task LoadAccountsAsync(IReadOnlyList<AccountInfo>? accounts = null)
     {
         var token = _sessionLifetime.Token;
-        if (_login.Password is null)
+        if (!_login.IsAuthenticated)
         {
             Status = "DumbTrader 로그인 후 계좌 정보가 표시됩니다.";
             return;
@@ -71,6 +72,12 @@ public sealed class SummaryViewModel : ViewModelBase, IDisposable
         {
             if (!token.IsCancellationRequested) Status = "계좌 목록을 읽지 못했습니다.";
         }
+    }
+
+    private async void OnPasswordChanged(object? sender, string number)
+    {
+        var row = Rows.FirstOrDefault(item => XingAccountAccess.Matches(item.Account.AccountNumber, number));
+        if (row is not null) await row.ReloadAsync();
     }
 
     private async void RefreshAccount(object? sender, AccountInfo account)
@@ -110,6 +117,7 @@ public sealed class SummaryViewModel : ViewModelBase, IDisposable
     public void Dispose()
     {
         _login.Ended -= OnSessionEnded;
+        _login.PasswordChanged -= OnPasswordChanged;
         _accounts.StockBalanceRefreshRequested -= RefreshTradedAccount;
         _accounts.CurrentAccountUpdated -= RefreshAccount;
         _accounts.AccountListRefreshed -= OnAccountListRefreshed;
@@ -183,6 +191,16 @@ public sealed class AccountSummaryRow : ViewModelBase
         && Account.AccountNickname == account.AccountNickname;
 
     internal Task RefreshAsync() => _refresh is { IsCompleted: false } ? _refresh : _refresh = RefreshBalanceAsync();
+
+    internal async Task ReloadAsync()
+    {
+        if (_refresh is { IsCompleted: false } pending) await pending;
+        if (_returnQuery is { IsCompleted: false } previous) await previous;
+        Sections = [];
+        _lastUpdate = null;
+        await RefreshAsync();
+        await RefreshConfiguredReturnAsync();
+    }
 
     private async Task RefreshBalanceAsync()
     {

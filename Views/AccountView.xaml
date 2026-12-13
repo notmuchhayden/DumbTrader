@@ -70,10 +70,11 @@
             <Setter Property="VerticalAlignment" Value="Center"/>
         </Style>
     </UserControl.Resources>
-    <Grid Margin="16">
+    <ScrollViewer x:Name="AccountScroll" Margin="16" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <Grid Height="{Binding ViewportHeight, ElementName=AccountScroll}" MinHeight="610">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="148"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*" MinHeight="150"/>
             <RowDefinition Height="8"/>
             <RowDefinition Height="*" MinHeight="150"/>
@@ -89,7 +90,9 @@
         </StackPanel>
 
         <GroupBox Grid.Row="1" Header="계좌 정보" Margin="0,0,0,8">
-            <DataGrid ItemsSource="{Binding Accounts}" SelectedItem="{Binding SelectedAccount, Mode=TwoWay}"
+            <StackPanel>
+            <DataGrid x:Name="AccountGrid" Height="110" MinColumnWidth="132" ItemsSource="{Binding Accounts}" SelectedItem="{Binding SelectedAccount, Mode=TwoWay}"
+                      SelectionChanged="AccountGrid_SelectionChanged"
                       IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False" SelectionMode="Single" Margin="6">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="계좌번호" Binding="{Binding AccountNumber}" Width="*"/>
@@ -98,6 +101,19 @@
                     <DataGridTextColumn Header="별명" Binding="{Binding AccountNickname}" Width="*"/>
                 </DataGrid.Columns>
             </DataGrid>
+            <WrapPanel Margin="6,0,6,6">
+                <Label Content="계좌 비밀번호" Target="{Binding ElementName=AccountPassword}" VerticalAlignment="Center" Padding="0,0,8,0"/>
+                <PasswordBox x:Name="AccountPassword" MaxLength="8" Width="114" Height="30" Padding="6,3"
+                             IsEnabled="{Binding CanEditPassword}" VerticalAlignment="Center" KeyDown="AccountPassword_KeyDown"
+                             AutomationProperties.Name="계좌 비밀번호" ToolTip="선택한 계좌의 비밀번호를 입력하세요. 현재 Windows 사용자용으로 암호화해 저장합니다."/>
+                <Button x:Name="SaveAccountPassword" Style="{StaticResource ActionButton}" Content="저장" Click="SavePassword_Click"
+                        IsEnabled="{Binding CanEditPassword}" Margin="8,0,6,0"/>
+                <Button Style="{StaticResource ActionButton}" Content="삭제" Click="DeletePassword_Click"
+                        IsEnabled="{Binding CanEditPassword}" Margin="0,0,12,0"/>
+                <TextBlock Text="{Binding PasswordStatus}" Foreground="{DynamicResource Brush.TextSecondary}"
+                           VerticalAlignment="Center" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+            </WrapPanel>
+            </StackPanel>
         </GroupBox>
 
         <GroupBox Grid.Row="2" Header="{Binding StockHoldingsHeader}">
@@ -130,7 +146,7 @@
                     </WrapPanel>
                 </Border>
 
-                <DataGrid x:Name="HoldingsGrid" Grid.Row="1" ItemsSource="{Binding Holdings}"
+                <DataGrid x:Name="HoldingsGrid" Grid.Row="1" MinColumnWidth="84" ItemsSource="{Binding Holdings}"
                           IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False" SelectionMode="Single"
                           MouseDoubleClick="HoldingsGrid_MouseDoubleClick"
                           AutomationProperties.Name="보유 주식 현황">
@@ -182,7 +198,7 @@
                     </WrapPanel>
                 </Border>
 
-                <DataGrid x:Name="OFutureHoldingsGrid" Grid.Row="1" ItemsSource="{Binding OFutureHoldings}"
+                <DataGrid x:Name="OFutureHoldingsGrid" Grid.Row="1" MinColumnWidth="84" ItemsSource="{Binding OFutureHoldings}"
                           IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False" SelectionMode="Single"
                           MouseDoubleClick="OFutureHoldingsGrid_MouseDoubleClick"
                           AutomationProperties.Name="보유 해외선물 현황">
@@ -205,4 +221,5 @@
             </Grid>
         </GroupBox>
     </Grid>
+    </ScrollViewer>
 </UserControl>
