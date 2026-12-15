@@ -169,16 +169,16 @@ internal sealed partial class SupervisorStore
     internal SupervisorPlan[] Plans(string account) => Read<SupervisorPlan>("SupervisorPlans", account);
     internal SupervisorAssignment[] Assignments(string account) => Read<SupervisorAssignment>("SupervisorAssignments", account);
 
-    internal void SavePlans(string account, IEnumerable<SupervisorPlan> plans)
+    internal void SavePlans(string account, IEnumerable<SupervisorPlan> plans, bool replaceAll = true)
     {
         using var db = Open();
         using var transaction = db.BeginTransaction();
         using var clear = Sql(db, "DELETE FROM SupervisorPlans WHERE Account=$a", ("$a", account));
         clear.Transaction = transaction;
-        clear.ExecuteNonQuery();
+        if (replaceAll) clear.ExecuteNonQuery();
         foreach (var plan in plans)
         {
-            using var write = Sql(db, "INSERT INTO SupervisorPlans VALUES ($a,$i,$b)", ("$a", account),
+            using var write = Sql(db, "INSERT INTO SupervisorPlans VALUES ($a,$i,$b) ON CONFLICT(Account,Instrument) DO UPDATE SET Body=excluded.Body", ("$a", account),
                 ("$i", plan.Selection.InstrumentId), ("$b", JsonSerializer.Serialize(plan)));
             write.Transaction = transaction;
             write.ExecuteNonQuery();

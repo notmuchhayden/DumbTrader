@@ -514,6 +514,7 @@ internal sealed partial class MarketSupervisor : IDisposable
     {
         _analyzed[account.Key] = _clock.GetUtcNow();
         _analyzingAccounts[account.Key] = 1;
+        var applied = new HashSet<string>(StringComparer.Ordinal);
         try
         {
             var state = await _broker.ReadAccountAsync(account, token).ConfigureAwait(false);
@@ -526,50 +527,69 @@ internal sealed partial class MarketSupervisor : IDisposable
             }
             NotifyStateChanged();
 
-            var input = universe with { CompareResearch = !config.Auto, ReadMonitoring = Monitoring.Context };
-            var values = await _analyst.PlanAsync(state, input, token).ConfigureAwait(false);
-            if (!IsAnalysisCurrent(config)) return;
-            var publications = Monitoring.Prepare(state, universe, values);
-            lock (_settingsGate)
+            void Apply(SupervisorPlan[] values, bool final)
             {
-                if (!IsAnalysisCurrent(config)) return;
-                if (values.Any(p => p.AccountKey != account.Key || p.ExpiresAt <= _clock.GetUtcNow()
-                    || p.IssuedAt < config.Analysis!.StartedAt))
+                lock (_settingsGate)
                 {
-                    Monitoring.UpdateStage(account.Market, "만료된 응답 제외");
-                    return;
+                    if (token.IsCancellationRequested || !IsAnalysisCurrent(config) || state.Epoch != config.Epoch) return;
+                    var now = _clock.GetUtcNow();
+                    var existing = _store.Plans(account.Key).ToDictionary(p => p.Selection.InstrumentId);
+                    var fresh = values.Where(p => !applied.Contains(p.Selection.InstrumentId)).ToArray();
+                    if (fresh.Any(p => p.AccountKey != account.Key || p.ExpiresAt <= now ||
+                        p.IssuedAt < config.Analysis!.StartedAt ||
+                        !universe.Instruments.TryGetValue(p.Selection.InstrumentId, out var item) || item.Market != account.Market ||
+                        existing.TryGetValue(p.Selection.InstrumentId, out var prior) && prior.IssuedAt > p.IssuedAt))
+                        throw new InvalidOperationException("만료되거나 현재 계좌·종목 상태와 맞지 않는 분석 응답 제외");
+
+                    var publications = Monitoring.Prepare(state, universe, fresh);
+                    var planned = fresh.ToDictionary(p => p.Selection.InstrumentId, StringComparer.Ordinal);
+                    if (final)
+                    {
+                        // Keep the latest stored version of streamed decisions, including subsequent reviews.
+                        foreach (var (id, prior) in existing)
+                            if (applied.Contains(id) || HasRecheck(config, account, prior) && universe.Instruments.ContainsKey(id))
+                                planned.TryAdd(id, prior);
+                    }
+                    if (token.IsCancellationRequested || !IsAnalysisCurrent(config)) return;
+                    _store.SavePlans(account.Key, planned.Values, replaceAll: final);
+                    foreach (var p in fresh)
+                    {
+                        applied.Add(p.Selection.InstrumentId);
+                        UpdateRecheck(config, account, p, universe);
+                        Monitoring.SetActive(account, p);
+                    }
+                    if (final)
+                    {
+                        foreach (var key in _conditions.Keys.Where(k => k.Account == account.Key && !planned.ContainsKey(k.Id)))
+                            _conditions.TryRemove(key, out _);
+                        Monitoring.ReplaceActive(account, planned.Values);
+                    }
+                    if (fresh.Length > 0) Monitoring.Publish(account.Market, publications);
+                    Monitoring.UpdateStage(account.Market, final ? "분석 완료" : $"분석 중 · {applied.Count}건 반영");
+                    SetMessage(final
+                        ? $"{universe.Status} · {account.Market} 선정 {values.Count(v => v.Selection.Direction != "watch")}건 (전체 검토 {values.Length}건)"
+                        : $"{universe.Status} · {account.Market} 분석 중 · {applied.Count}건 반영");
                 }
-                var planned = values.ToDictionary(p => p.Selection.InstrumentId, StringComparer.Ordinal);
-                var existing = _store.Plans(account.Key);
-                if (existing.Any(p => planned.TryGetValue(p.Selection.InstrumentId, out var next) && next.IssuedAt < p.IssuedAt))
-                {
-                    Monitoring.UpdateStage(account.Market, "이전 분석 응답 제외");
-                    return;
-                }
-                foreach (var prior in existing.Where(p => HasRecheck(config, account, p)
-                    && universe.Instruments.ContainsKey(p.Selection.InstrumentId)))
-                {
-                    if (!planned.TryGetValue(prior.Selection.InstrumentId, out var updated) ||
-                        updated.Selection is { Direction: "watch", Recheck: null } && updated.Selection.Reason == "AI 미선정")
-                        planned[prior.Selection.InstrumentId] = prior;
-                }
-                _store.SavePlans(account.Key, planned.Values);
-                foreach (var key in _conditions.Keys.Where(k => k.Account == account.Key && !planned.ContainsKey(k.Id)))
-                    _conditions.TryRemove(key, out _);
-                foreach (var p in planned.Values) UpdateRecheck(config, account, p, universe);
-                Monitoring.ReplaceActive(account, planned.Values);
-                Monitoring.Publish(account.Market, publications);
-                var actionable = values.Count(v => v.Selection.Direction != "watch");
-                SetMessage($"{universe.Status} · {account.Market} 선정 {actionable}건 (전체 검토 {values.Length}건)");
+                WakeExecution();
+                NotifyStateChanged();
             }
+
+            var input = universe with
+            {
+                CompareResearch = !config.Auto, ReadMonitoring = Monitoring.Context,
+                OnPlansReady = batch => Apply(batch, final: false)
+            };
+            var values = await _analyst.PlanAsync(state, input, token).ConfigureAwait(false);
+            Apply(values, final: true);
         }
         catch (Exception ex) when (!token.IsCancellationRequested)
         {
             lock (_settingsGate)
                 if (IsAnalysisCurrent(config))
                 {
-                    Monitoring.UpdateStage(account.Market, "분석 실패");
-                    Monitoring.Record(account, "", "분석 실패", "직전 발표 유지");
+                    var status = applied.Count == 0 ? "분석 실패" : $"부분 완료 · {applied.Count}건 반영";
+                    Monitoring.UpdateStage(account.Market, status);
+                    Monitoring.Record(account, "", status, "미완료 종목은 직전 발표 유지");
                     Report($"{account.Market} 운용안 분석", ex);
                 }
         }

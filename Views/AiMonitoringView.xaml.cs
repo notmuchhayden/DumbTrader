@@ -195,8 +195,8 @@ public partial class AiMonitoringView : UserControl
                 localTime.ToString("HH:mm:ss", CultureInfo.InvariantCulture),
                 step.Action,
                 step.ElapsedMs,
-                step.Summary,
-                step.Detail);
+                Model.DisplayStocks(step.Summary),
+                step.Detail is null ? null : Model.DisplayStocks(step.Detail));
         }).ToArray();
         ReasoningStepsGrid.ItemsSource = stepRows;
         if (stepRows.Length > 0)

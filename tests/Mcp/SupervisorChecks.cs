@@ -232,11 +232,15 @@ internal static class SupervisorChecks
 
     private sealed class WatchAnalyst : ISupervisorAnalyst
     {
-        public Task<SupervisorPlan[]> PlanAsync(SupervisorAccountState account, SupervisorUniverse universe, CancellationToken token)
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async Task<SupervisorPlan[]> PlanAsync(SupervisorAccountState account, SupervisorUniverse universe, CancellationToken token)
         {
             var now = DateTimeOffset.UtcNow;
-            return Task.FromResult<SupervisorPlan[]>([new(account.Account.Key, new(Broker.Equity.Id, "watch", null, "관망", []),
-                now, now.AddMinutes(30), []) { RuleStrategyId = "trend-long" }]);
+            SupervisorPlan[] plans = [new(account.Account.Key, new(Broker.Equity.Id, "watch", null, "관망", []),
+                now, now.AddMinutes(30), []) { RuleStrategyId = "trend-long", AnalysisSessionId = Guid.NewGuid() }];
+            universe.OnPlansReady!(plans);
+            await Release.Task.WaitAsync(token);
+            return plans;
         }
     }
 
@@ -244,12 +248,19 @@ internal static class SupervisorChecks
     {
         var store = new SupervisorStore(Path.Combine(folder, "shadow-watch.db"));
         var broker = new Broker();
-        using var supervisor = new MarketSupervisor(broker, new WatchAnalyst(), store, catalog, TimeProvider.System, new LoggingService());
+        var analyst = new WatchAnalyst();
+        using var supervisor = new MarketSupervisor(broker, analyst, store, catalog, TimeProvider.System, new LoggingService());
+        var at = DateTimeOffset.UtcNow;
+        store.SavePlans(Broker.Stock.Key, [new(Broker.Stock.Key, new("Stock/KOSPI/000001", "watch", null, "기존", []), at, at.AddMinutes(10), [])]);
         supervisor.Configure([Broker.Stock], auto: false);
         supervisor.Start();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         while (store.OpenShadowPairs(Broker.Stock.Key).FirstOrDefault() is not { State: "open", Rule.Direction: 1, Ai.Direction: 0 })
             await Task.Delay(100, timeout.Token);
+        Check(store.Plans(Broker.Stock.Key).Length == 2, "streaming preserves pending plans while execution is active");
+        analyst.Release.TrySetResult();
+        while (store.Plans(Broker.Stock.Key).Length != 1) await Task.Delay(50, timeout.Token);
+        Check(supervisor.Monitoring.History("Stock").Length == 1, "final commit does not publish twice");
         Check(broker.Submissions.IsEmpty && store.LastOrder(Broker.Stock.Key, Broker.Equity.Id) is null,
             "analysis-only evaluates a watch against the independent rule without touching the order ledger");
     }
@@ -345,6 +356,49 @@ internal static class SupervisorChecks
                 "reasoning log records every tool round and finish in order");
             Check(loggedSessions[0].Steps[^1].Detail?.Contains("사유:", StringComparison.Ordinal) == true,
                 "reasoning log finish step includes selection reasons");
+            var expanded = universe.Instruments.ToDictionary(p => p.Key, p => p.Value);
+            for (var n = 0; n < 6; n++)
+            {
+                var item = held with { Id = $"Stock/KOSPI/22222{n}", Symbol = $"22222{n}" };
+                expanded.Add(item.Id, item);
+            }
+            var streamed = new ConcurrentQueue<int>();
+            var all = await planner.PlanAsync(snapshot, universe with
+            {
+                Instruments = expanded, ReviewContext = "batch",
+                OnPlansReady = plans =>
+                {
+                    streamed.Enqueue(plans.Length);
+                    if (plans.Length == 2) File.WriteAllText(Path.Combine(root, "jobs", "second-ready"), "ok");
+                }
+            }, token);
+            Check(streamed.SequenceEqual([2, 5, 1]), "later group publishes while first group is blocked, then only missing ID");
+            var batchLog = reasoningLog.Snapshot().Sessions.Single(s => s.CandidateCount == expanded.Count);
+            Check(all.Length == 8 && all.All(p => !p.Omitted && p.Selection.Reason == p.Selection.InstrumentId + " 관망 근거") &&
+                batchLog.Steps.Count(s => s.Action == "batch") == 3 &&
+                batchLog.Steps.Last().Detail?.Contains("관망(null)") == false, "split analysis retries only missing candidates");
+            foreach (var (scenario, expected) in new[]
+            {
+                ("bad-evidence", $"Selections[0] InstrumentId={Broker.Equity.Id} Direction=buy · 미등록 EvidenceIds[0]=market/missing"),
+                ("bad-tool", "Action=open_source] 도구 조회 시 Selections는 null"),
+                ("empty-recheck", "Recheck 범위 오류")
+            })
+            {
+                try
+                {
+                    await planner.PlanAsync(snapshot, universe with { ReviewContext = scenario }, token);
+                    throw new Exception("Invalid fixture was accepted");
+                }
+                catch (InvalidOperationException ex)
+                {
+                    var failed = reasoningLog.Snapshot().Sessions.Single(s => s.FinalSummary == ex.Message);
+                    Check(failed.Status == "실패" && failed.Steps[^1].Detail == ex.Message &&
+                        ex.Message.Contains(expected) && !ex.Message.Contains("PRIVATE_REASON"), "validation detail in UI");
+                    var runId = Guid.ParseExact(ex.Message[^33..^1], "N");
+                    using var log = JsonDocument.Parse(options.ReadArtifact(runId, "codex-run.json"));
+                    Check(log.RootElement.GetProperty("Outcome").GetString() == ex.Message, "matching CLI failure log");
+                }
+            }
         }
         finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); Directory.Delete(root, recursive: true); }
     }
@@ -356,6 +410,22 @@ internal static class SupervisorChecks
         var body = input.Split('\n', StringSplitOptions.RemoveEmptyEntries).Last(line => line.StartsWith('{'));
         using var json = JsonDocument.Parse(body);
         var payload = json.RootElement;
+        if (payload.GetProperty("reviewContext").GetString() == "batch")
+        {
+            var ids = payload.GetProperty("candidates").EnumerateArray().Select(c => c.GetProperty("id").GetString()!).ToArray();
+            Check(ids.Length is 6 or 1 or 2, "bounded batch size");
+            if (ids.Length == 6)
+            {
+                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(9));
+                while (!File.Exists(Path.Combine(Environment.CurrentDirectory, "..", "second-ready")))
+                    await Task.Delay(25, limit.Token);
+            }
+            var picks = ids.Take(ids.Length == 6 ? 5 : ids.Length)
+                .Select(id => new SupervisorSelection(id, "watch", null, id + " 관망 근거", []));
+            await File.WriteAllTextAsync(args[Array.IndexOf(args, "--output-last-message") + 1],
+                JsonSerializer.Serialize(new { Action = "finish", Selections = picks }));
+            return;
+        }
         var held = payload.GetProperty("candidates").EnumerateArray().Single(item =>
             item.GetProperty("id").GetString() == "Stock/KOSPI/111111");
         Check(held.GetProperty("position").GetProperty("longQuantity").GetInt64() == 3, "model prompt contains current holding");
@@ -378,6 +448,25 @@ internal static class SupervisorChecks
             } : null
         };
         var response=JsonSerializer.SerializeToNode(result)!.AsObject();
+        if (payload.GetProperty("reviewContext").GetString() == "empty-recheck")
+        {
+            response["Action"] = "finish";
+            response["Selections"] = JsonSerializer.SerializeToNode(new[]
+            {
+                new SupervisorSelection(entry, "watch", null, "PRIVATE_REASON", [$"market/{entry}"])
+                    { Recheck = new(5, null, null, 30) }
+            });
+        }
+        if (payload.GetProperty("reviewContext").GetString() == "bad-evidence")
+        {
+            response["Action"] = "finish";
+            response["Selections"] = JsonSerializer.SerializeToNode(new[]
+            {
+                new SupervisorSelection(entry, "buy", "trend-long", "PRIVATE_REASON", ["market/missing"])
+            });
+        }
+        if (payload.GetProperty("reviewContext").GetString() == "bad-tool")
+            response["Selections"] = new System.Text.Json.Nodes.JsonArray();
         if (semantic)
         {
             response.Remove("QueryId"); response.Remove("Version");

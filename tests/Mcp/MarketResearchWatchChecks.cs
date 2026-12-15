@@ -61,6 +61,7 @@ internal static class MarketResearchWatchChecks
             Action = "finish",
             Selections = new[]
             {
+                new SupervisorSelection(First.Id, "watch", null, "비교 계약 대기", []),
                 new SupervisorSelection(Next.Id, "watch", null, "스프레드 축소 대기", ["market/research/1/" + Next.Id])
                 {
                     Recheck = new(1, 2, null, 15)

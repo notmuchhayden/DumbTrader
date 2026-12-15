@@ -12,6 +12,7 @@ internal sealed record SupervisorInstrument(string Id, string Market, string Sym
     string Exchange, string? ContractMonth)
 {
     public decimal MasterTick { get; init; }
+    internal string DisplayLabel => string.IsNullOrWhiteSpace(Name) || Name == Symbol ? Symbol : $"{Name}({Symbol})";
     public decimal TickValue { get; init; }
     public decimal Margin { get; init; }
     public string Currency { get; init; } = "";
@@ -54,6 +55,7 @@ internal sealed record SupervisorUniverse(IReadOnlyDictionary<string, Supervisor
     internal bool CompareResearch { get; init; }
     internal Func<SupervisorInstrument, DateTimeOffset, SupervisorEvidence[]>? ReadMonitoring { get; init; }
     internal string? ReviewContext { get; init; }
+    internal Action<SupervisorPlan[]>? OnPlansReady { get; init; }
     internal int RawScannedCount { get; init; }
 }
 

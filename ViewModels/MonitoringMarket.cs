@@ -626,10 +626,10 @@ internal sealed class MonitoringMarket : ViewModelBase
     }
 
     internal IEnumerable<MonitoringEvent> Timeline => _history.Select(x => new MonitoringEvent(x.PublishedAtUtc,
-        Market, $"{x.Instrument.Symbol} {x.ContractMonth} · {x.AccountAlias}", "AI 발표", $"{x.DirectionLabel}  {x.Summary}", x))
+        Market, $"{x.Instrument.DisplayLabel} {x.ContractMonth} · {x.AccountAlias}", "AI 발표", $"{x.DirectionLabel}  {x.Summary}", x))
         .Concat(_changes)
         .Concat(Frozen ? [] : _journal.Events(Market).Select(x => new MonitoringEvent(x.AtUtc, Market,
             x.InstrumentId + (x.AccountKey.Length >= 6 ? " · 계좌 " + x.AccountKey[..6] : ""), x.Kind, x.Text)))
         .Concat(_history.Where(x => x.ExpiresAtUtc <= _now).Select(x => new MonitoringEvent(x.ExpiresAtUtc,
-            Market, $"{x.Instrument.Symbol} · {x.AccountAlias}", "만료", x.DirectionLabel, x)));
+            Market, $"{x.Instrument.DisplayLabel} · {x.AccountAlias}", "만료", x.DirectionLabel, x)));
 }

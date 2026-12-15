@@ -311,7 +311,7 @@
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Text="{Binding Time}" Style="{StaticResource Note}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding Label}" Style="{StaticResource Line}"/>
-                                    <TextBlock Grid.Column="2" Text="{Binding Target}" Style="{StaticResource Line}"/>
+                                    <TextBlock Grid.Column="2" Text="{Binding Target}" ToolTip="{Binding Target}" Style="{StaticResource Line}"/>
                                     <TextBlock Grid.Column="3" Text="{Binding Kind}" Foreground="{DynamicResource Brush.Accent}"/>
                                     <TextBlock Grid.Column="4" Text="{Binding Text}" Style="{StaticResource Line}"/>
                                 </Grid>

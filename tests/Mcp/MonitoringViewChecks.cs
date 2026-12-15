@@ -115,6 +115,9 @@ internal static class MonitoringViewChecks
         model.Refresh();
         Require(model.Notice.Length == 0 && model.Stock.Direction == "관망" && model.Future.Direction == "숏 진입 검토" &&
             model.Events.Length == 3, "independent publication");
+        Require(model.Events.Any(e => e.Target.Contains("가상전자(123456)")) &&
+            model.DisplayStocks(stock.Id + " · 재분석") == "가상전자(123456) · 재분석" &&
+            model.DisplayStocks("Stock/KOSDAQ/0091L0") == "Stock/KOSDAQ/0091L0", "stock names and unknown ID fallback");
         Require(model.Future.PriceTitle == "판단 자료 가격", "saved price distinguished from a live price");
         Require(model.Stock.Plot is { Price.Length: 32, Frame.Tape.Candles.Length: 0, Notice: "발표 당시 시세" },
             "published candles visible before the first tick and separate from the live tape");

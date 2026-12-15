@@ -25,6 +25,10 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
     private MonitoringEvent[] _events = [];
     private string _header = "", _notice = "", _comparison = "";
     private SupervisorInstrument[] _catalog = [];
+    private readonly Dictionary<string, string> _stockNames = new(StringComparer.Ordinal);
+
+    internal string DisplayStocks(string text) => System.Text.RegularExpressions.Regex.Replace(
+        text, @"Stock/[A-Za-z0-9_-]+/[A-Za-z0-9]+", match => _stockNames.GetValueOrDefault(match.Value, match.Value));
     private bool _refreshing;
     private readonly MonitoringMarket _stockPreview, _futurePreview;
     private bool _autoRoll, _marketTabSelected = true;
@@ -120,7 +124,7 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
         var now = _clock.GetUtcNow();
         var items = _supervisor.Accounts.SelectMany(account =>
             _store.ResearchStatus(account.Key, now).Concat(_store.LabStatus(account.Key))).ToArray();
-        return items.Length == 0 ? "재확인 조건 및 조사 결과 대기" : string.Join("\n", items);
+        return items.Length == 0 ? "재확인 조건 및 조사 결과 대기" : DisplayStocks(string.Join("\n", items));
     }
 
     internal string ShadowStatus()
@@ -128,7 +132,7 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
         var results = _supervisor.Accounts.SelectMany(account =>
             _store.ShadowSummary(account.Key).Concat(_store.OpportunityStatus(account.Key))).ToArray();
         var bars = _supervisor.BarChecks;
-        return (results.Length == 0 ? "선택한 계좌의 비교 신호를 기다리는 중입니다." : string.Join("\n\n", results)) +
+        return (results.Length == 0 ? "선택한 계좌의 비교 신호를 기다리는 중입니다." : DisplayStocks(string.Join("\n\n", results))) +
             $"\n\n이번 실행의 서버 봉 대조 {bars.Checked}건 · OHLCV 수정 {bars.Corrected}건";
     }
 
@@ -267,6 +271,8 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
             if (historyChanged)
             {
                 Stock.Load(journal.History("Stock"), _catalog);
+                foreach (var target in Stock.Instruments)
+                    _stockNames[target.Instrument.Id] = target.Instrument.DisplayLabel;
                 Future.Load(journal.History("OFuture"), _catalog);
                 _version = version;
             }
@@ -302,7 +308,9 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
                 (AutoRoll && detail is { IsPreview: false } ? "후보 대기    ·    " : "") +
                 $"{Mode}    ·    {TimeZoneInfo.ConvertTime(now, MarketTime.Seoul):HH:mm:ss} KST";
             var events = (Detail?.Timeline ?? Stock.Timeline.Concat(Future.Timeline))
-                .OrderByDescending(e => e.At).Take(240).ToArray();
+                .OrderByDescending(e => e.At).Take(240)
+                .Select(e => e.Market == "Stock" ? e with { Target = DisplayStocks(e.Target), Text = DisplayStocks(e.Text) } : e)
+                .ToArray();
             if (!Events.SequenceEqual(events)) Events = events;
         }
         catch (Exception ex)
