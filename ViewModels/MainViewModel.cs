@@ -12,6 +12,10 @@ namespace DumbTrader.ViewModels
     public class MainViewModel : ViewModelBase
     {
         private readonly IServiceProvider _serviceProvider;
+        // DashboardAutoRoll keeps the toggle and manual selection on the view.
+        // Unloading pauses its timer until the same dashboard is visible again.
+        private StockDashboardView? _stockDashboard;
+        private OFutureDashboardView? _futureDashboard;
 
         public ICommand ExitCommand { get; }
 
@@ -57,10 +61,10 @@ namespace DumbTrader.ViewModels
             UserControl? view = index switch
             {
                 0 => new AccountView { DataContext = _serviceProvider.GetRequiredService<AccountViewModel>() },
-                1 => new StockDashboardView { DataContext = _serviceProvider.GetRequiredService<StockDashboardViewModel>() },
+                1 => _stockDashboard ??= new StockDashboardView { DataContext = _serviceProvider.GetRequiredService<StockDashboardViewModel>() },
                 2 => new StockWatchlistView { DataContext = _serviceProvider.GetRequiredService<StockWatchlistViewModel>() },
                 3 => new StockDetailView { DataContext = _serviceProvider.GetRequiredService<StockDetailViewModel>() },
-                4 => new OFutureDashboardView { DataContext = _serviceProvider.GetRequiredService<OFutureDashboardViewModel>() },
+                4 => _futureDashboard ??= new OFutureDashboardView { DataContext = _serviceProvider.GetRequiredService<OFutureDashboardViewModel>() },
                 5 => new OFutureWatchlistView { DataContext = _serviceProvider.GetRequiredService<OFutureWatchlistViewModel>() },
                 6 => new OFutureDetailView { DataContext = _serviceProvider.GetRequiredService<OFutureDetailViewModel>() },
                 7 => new MarketSupervisorView(_serviceProvider),

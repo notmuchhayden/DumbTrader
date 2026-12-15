@@ -363,6 +363,7 @@ internal static class MonitoringViewChecks
         model.ActivateAsync().GetAwaiter().GetResult();
         model.Deactivate();
         Require(tape.Read(stock).Status == "미구독" && tape.Read(future).Status == "미구독", "repeated subscribe/unsubscribe");
+        model.AutoRoll = true;
         store.SaveCodexSettings(SupervisorCodexSettings.FromInput("test-model", null));
         nav.SelectedIndex = 7;
         var operation = (MarketSupervisorView)main.CurrentView!;
@@ -387,6 +388,8 @@ internal static class MonitoringViewChecks
         Require(new[] { "PipelineSummaryText", "Status", "ResearchResult", "ShadowResult", "ReasoningLogTab", "CatalogGrid" }
             .All(name => operation.FindName(name) == null), "operation settings exclude monitoring outputs");
         nav.SelectedIndex = 8;
+        Render((AiMonitoringView)main.CurrentView!, "");
+        Require(((AiMonitoringView)main.CurrentView!).AutoRollButton.IsChecked == true, "AI rolling survives navigation");
         Require(main.CurrentView is AiMonitoringView && !supervisor.Automatic && !supervisor.AnalysisEnabled,
             "read-only navigation");
         Console.WriteLine("Monitoring: WPF navigation, automatic rotation, manual restore, two themes, replay and live return passed.");
@@ -573,15 +576,34 @@ internal static class MonitoringViewChecks
                 "manual stop remains effective while adding a stock");
             vm.StartReceivingCommand.Execute(null);
             Require(real.Subscriptions.Count == 4, "restart reconciles the updated list");
-            var dashboard = new StockDashboardView { DataContext = vm };
-            Render(dashboard, "");
+            using var pages = new ServiceCollection().AddSingleton(vm)
+                .AddSingleton(new StockWatchlistViewModel(data, strategies)).BuildServiceProvider();
+            var main = new MainViewModel(pages, 1);
+            var host = new MainView { DataContext = main };
+            var dashboard = (StockDashboardView)main.CurrentView!;
+            Render(host, "");
             var original = vm.SelectedStockCard;
             dashboard.AutoRollButton.IsChecked = true;
             dashboard.AutoRoll.Advance();
             Require(vm.SelectedStockCard == vm.StockCards[1] && vm.SelectedStockCard != original,
                 "stock rolling updates the chart selection");
+            main.SidebarViewModel.SelectedIndex = 2;
+            Render(host, "");
+            main.SidebarViewModel.SelectedIndex = 1;
+            Render(host, "");
+            dashboard = (StockDashboardView)main.CurrentView!;
+            Require(dashboard.AutoRollButton.IsChecked == true && vm.SelectedStockCard == vm.StockCards[1],
+                "stock rolling survives navigation at the current preview");
+            dashboard.AutoRoll.Advance();
+            Require(vm.SelectedStockCard == vm.StockCards[2], "rolling continues at the next item");
             dashboard.AutoRollButton.IsChecked = false;
-            Require(vm.SelectedStockCard == original, "stock rolling restores manual selection");
+            Require(vm.SelectedStockCard == original, "stock rolling restores manual selection after navigation");
+            main.SidebarViewModel.SelectedIndex = 2;
+            Render(host, "");
+            main.SidebarViewModel.SelectedIndex = 1;
+            Render(host, "");
+            Require(((StockDashboardView)main.CurrentView!).AutoRollButton.IsChecked == false,
+                "manual off remains off after navigation");
         }
         finally { vm.StopBackgroundStrategyWork(); }
         Console.WriteLine("Stock dashboard startup, burst changes, partial failure, shared feeds and reconnect passed.");
