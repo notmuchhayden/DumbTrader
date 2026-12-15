@@ -6,9 +6,12 @@ namespace DumbTrader.Views
 {
     public partial class StockDashboardView : UserControl
     {
+        internal DashboardAutoRoll AutoRoll { get; }
+
         public StockDashboardView()
         {
             InitializeComponent();
+            AutoRoll = new DashboardAutoRoll(AutoRollButton, DashboardStocks);
             DashboardChart.HeaderStateChanged += OnChartHeaderStateChanged;
             SyncChartHeader();
         }

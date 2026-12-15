@@ -115,30 +115,8 @@
                         <ToggleButton x:Name="AutoRollButton" IsChecked="{Binding AutoRoll, Mode=TwoWay}"
                                       Visibility="{Binding CanRoll, Converter={StaticResource Visible}}"
                                       AutomationProperties.Name="자동 롤링" Margin="10,0,6,0" VerticalAlignment="Center"
-                                      ToolTip="국내주식과 해외선물 후보를 5초마다 순서대로 표시합니다. 끄면 수동 선택으로 돌아갑니다.">
-                            <ToggleButton.Template>
-                                <ControlTemplate TargetType="ToggleButton">
-                                    <Border x:Name="Surface" CornerRadius="5" BorderThickness="1" BorderBrush="#506881"
-                                            Background="#20364D" Padding="9,4" TextElement.Foreground="#DBEAF6">
-                                        <StackPanel Orientation="Horizontal">
-                                            <TextBlock Text="자동 롤링 · 5초" FontWeight="SemiBold"/>
-                                            <TextBlock x:Name="State" Text="OFF" Width="27" TextAlignment="Right" Margin="5,0,0,0" FontWeight="Bold"/>
-                                        </StackPanel>
-                                    </Border>
-                                    <ControlTemplate.Triggers>
-                                        <Trigger Property="IsChecked" Value="True">
-                                            <Setter TargetName="Surface" Property="Background" Value="#105558"/>
-                                            <Setter TargetName="Surface" Property="BorderBrush" Value="#65E4D6"/>
-                                            <Setter TargetName="State" Property="Text" Value="ON"/>
-                                            <Setter TargetName="State" Property="Foreground" Value="#7DF6E7"/>
-                                        </Trigger>
-                                        <Trigger Property="IsMouseOver" Value="True">
-                                            <Setter TargetName="Surface" Property="BorderBrush" Value="White"/>
-                                        </Trigger>
-                                    </ControlTemplate.Triggers>
-                                </ControlTemplate>
-                            </ToggleButton.Template>
-                        </ToggleButton>
+                                      ToolTip="국내주식과 해외선물 후보를 5초마다 순서대로 표시합니다. 끄면 수동 선택으로 돌아갑니다."
+                                      Template="{StaticResource AutoRollTemplate}"/>
                         <Button Content="실시간 복귀" Command="{Binding ReturnLive}" Visibility="{Binding IsReplay, Converter={StaticResource Visible}}"/>
                         <Button Content="데이터 현황" Margin="8,0" AutomationProperties.Name="시장 데이터 조회 및 TR 사용량"
                                 ToolTipService.ShowDuration="30000" ToolTip="{Binding DataDiagnostics}"

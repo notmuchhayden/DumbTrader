@@ -64,6 +64,17 @@ internal static class MonitoringViewChecks
         dashboard.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
         Require(contracts.Items.Count == 2 && futureList.SelectedOFutureCard == temp &&
             temp.ListName == "[AI 임시] 차근월" && saved.ListName == "저장 계약", $"AI future is selectable beside saved contracts ({contracts.Items.Count}, {futureList.SelectedOFutureCard?.Symbol}, {temp.ListName})");
+        Require(dashboard.AutoRollButton.IsChecked == false, "future rolling defaults to off");
+        dashboard.AutoRollButton.IsChecked = true;
+        dashboard.AutoRoll.Advance();
+        Require(futureList.SelectedOFutureCard == saved, "future rolling wraps to first contract");
+        dashboard.AutoRollButton.IsChecked = false;
+        Require(futureList.SelectedOFutureCard == temp, "future rolling restores manual selection");
+        dashboard.AutoRollButton.IsChecked = true;
+        dashboard.AutoRoll.Advance();
+        contracts.SelectedIndex = 1;
+        Require(dashboard.AutoRollButton.IsChecked == false && futureList.SelectedOFutureCard == temp,
+            "manual contract selection stops rolling");
         futureList.OFutureCards.Remove(temp);
         Require(contracts.Items.Count == 1 && contracts.Items[0] == saved, "AI future removed independently");
         var clock = new Clock();
@@ -549,6 +560,15 @@ internal static class MonitoringViewChecks
                 "manual stop remains effective while adding a stock");
             vm.StartReceivingCommand.Execute(null);
             Require(real.Subscriptions.Count == 4, "restart reconciles the updated list");
+            var dashboard = new StockDashboardView { DataContext = vm };
+            Render(dashboard, "");
+            var original = vm.SelectedStockCard;
+            dashboard.AutoRollButton.IsChecked = true;
+            dashboard.AutoRoll.Advance();
+            Require(vm.SelectedStockCard == vm.StockCards[1] && vm.SelectedStockCard != original,
+                "stock rolling updates the chart selection");
+            dashboard.AutoRollButton.IsChecked = false;
+            Require(vm.SelectedStockCard == original, "stock rolling restores manual selection");
         }
         finally { vm.StopBackgroundStrategyWork(); }
         Console.WriteLine("Stock dashboard startup, burst changes, partial failure, shared feeds and reconnect passed.");

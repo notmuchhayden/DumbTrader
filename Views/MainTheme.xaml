@@ -1,6 +1,26 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:charts="clr-namespace:DumbTrader.Charts;assembly=DumbTrader.Charts">
+    <ControlTemplate x:Key="AutoRollTemplate" TargetType="ToggleButton">
+        <Border x:Name="Surface" CornerRadius="5" BorderThickness="1" BorderBrush="#506881"
+                Background="#20364D" Padding="9,4" TextElement.Foreground="#DBEAF6">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock Text="자동 롤링 · 5초" FontWeight="SemiBold"/>
+                <TextBlock x:Name="State" Text="OFF" Width="27" TextAlignment="Right" Margin="5,0,0,0" FontWeight="Bold"/>
+            </StackPanel>
+        </Border>
+        <ControlTemplate.Triggers>
+            <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Surface" Property="Background" Value="#105558"/>
+                <Setter TargetName="Surface" Property="BorderBrush" Value="#65E4D6"/>
+                <Setter TargetName="State" Property="Text" Value="ON"/>
+                <Setter TargetName="State" Property="Foreground" Value="#7DF6E7"/>
+            </Trigger>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Surface" Property="BorderBrush" Value="White"/>
+            </Trigger>
+        </ControlTemplate.Triggers>
+    </ControlTemplate>
     <FontFamily x:Key="AppFont">Segoe UI, Malgun Gothic</FontFamily>
     <Style x:Key="PriceDirectionLine" TargetType="Polyline">
         <Setter Property="Stroke" Value="{DynamicResource Brush.Down}"/>
