@@ -88,35 +88,49 @@ internal sealed partial class XingSupervisorBroker
 
         var rawReadings = new List<SupervisorCandidate>();
         var failures = new List<string>();
+        var live = (feeds?.FreshMovers(epoch,clock.GetUtcNow()) ?? []).Where(q => market.ContainsKey(q.Instrument.Id)).ToArray();
+        rawReadings.AddRange(live);
+        var freshIds = live.Select(q=>q.Instrument.Id).ToHashSet();
 
+        var fullRanking = false;
         var stockMap = market.Values.Where(item => item.Market == "Stock")
             .ToDictionary(item => item.Symbol, StringComparer.OrdinalIgnoreCase);
         if (stockMap.Count > 0)
         {
             var stockScanCount = 0;
-            foreach (var venue in new[] { "1", "2" })
+            if (feeds?.CanUseStockRanking(clock.GetUtcNow(),live.Count(q=>q.Instrument.Market=="Stock")) == true)
             {
-                if (await TryScanAsync(() => StockTradingValueMoversAsync(venue, stockMap, epoch, token), token).ConfigureAwait(false) is { } byValue)
-                {
-                    rawReadings.AddRange(byValue);
-                    stockScanCount++;
-                }
-                if (await TryScanAsync(() => StockChangeRateMoversAsync(venue, stockMap, epoch, token), token).ConfigureAwait(false) is { } byRate)
-                {
-                    rawReadings.AddRange(byRate);
-                    stockScanCount++;
-                }
-                if (await TryScanAsync(() => StockMoversAsync(venue, stockMap, epoch, token), token).ConfigureAwait(false) is { } byVolume)
-                {
-                    rawReadings.AddRange(byVolume);
-                    stockScanCount++;
-                }
+                failures.Add("국내 구독 종목 실시간 순위");
+                stockScanCount = 1;
             }
-
-            if (await TryScanAsync(() => StockVolumeSurgeMoversAsync(stockMap, epoch, token), token).ConfigureAwait(false) is { } surge)
+            else
             {
-                rawReadings.AddRange(surge);
-                stockScanCount++;
+                foreach (var venue in new[] { "1", "2" })
+                {
+                    if (await TryScanAsync(() => StockTradingValueMoversAsync(venue, stockMap, epoch, token), token).ConfigureAwait(false) is { } byValue)
+                    {
+                        rawReadings.AddRange(byValue);
+                        stockScanCount++;
+                    }
+                    if (await TryScanAsync(() => StockChangeRateMoversAsync(venue, stockMap, epoch, token), token).ConfigureAwait(false) is { } byRate)
+                    {
+                        rawReadings.AddRange(byRate);
+                        stockScanCount++;
+                    }
+                    if (await TryScanAsync(() => StockMoversAsync(venue, stockMap, epoch, token), token).ConfigureAwait(false) is { } byVolume)
+                    {
+                        rawReadings.AddRange(byVolume);
+                        stockScanCount++;
+                    }
+                }
+
+                if (await TryScanAsync(() => StockVolumeSurgeMoversAsync(stockMap, epoch, token), token).ConfigureAwait(false) is { } surge)
+                {
+                    rawReadings.AddRange(surge);
+                    stockScanCount++;
+                }
+
+                fullRanking = stockScanCount == 7;
             }
 
             var unscannedWatchlist = stockMap.Values
@@ -149,6 +163,7 @@ internal sealed partial class XingSupervisorBroker
 
                 var prioritySymbols = activeFutures.Values.Where(row => row.IsWatchlist)
                     .Concat(frontMonths)
+                    .Where(row => !freshIds.Contains(row.Id))
                     .DistinctBy(row => row.Symbol, StringComparer.OrdinalIgnoreCase)
                     .Take(40)
                     .ToArray();
@@ -158,7 +173,7 @@ internal sealed partial class XingSupervisorBroker
 
                 // 2순위: 나머지 활성 계약 순환 탐색
                 var remaining = activeFutures.Values
-                    .Where(row => prioritySymbols.All(p => !string.Equals(p.Symbol, row.Symbol, StringComparison.OrdinalIgnoreCase)))
+                    .Where(row => !freshIds.Contains(row.Id) && prioritySymbols.All(p => !string.Equals(p.Symbol, row.Symbol, StringComparison.OrdinalIgnoreCase)))
                     .OrderBy(row => row.ContractMonth, StringComparer.Ordinal)
                     .ThenBy(row => row.Exchange, StringComparer.Ordinal)
                     .ThenBy(row => row.Symbol, StringComparer.Ordinal)
@@ -180,6 +195,20 @@ internal sealed partial class XingSupervisorBroker
 
         CheckEpoch(epoch);
 
+        if (feeds != null)
+        {
+            // Batch queries can take longer than a scout quote's lifetime.
+            var finished = clock.GetUtcNow();
+            rawReadings.RemoveRange(0,live.Length);
+            var fresh = feeds.FreshMovers(epoch,finished).Where(q=>market.ContainsKey(q.Instrument.Id)).ToArray();
+            if (fullRanking)
+            {
+                feeds.Scanned(finished);
+                feeds.CompareCoverage("Stock",finished,rawReadings,fresh);
+            }
+            feeds.CompareCoverage("OFuture",finished,rawReadings,fresh);
+            rawReadings.InsertRange(0,fresh);
+        }
         var mergedCandidates = MergeCandidates(rawReadings);
         var tradableCandidates = mergedCandidates.Where(IsTradableCandidate).ToArray();
         var status = failures.Count == 0
@@ -219,6 +248,7 @@ internal sealed partial class XingSupervisorBroker
                     DayLow = group.Select(x => x.DayLow).FirstOrDefault(v => v is > 0),
                     BestBid = group.Select(x => x.BestBid).FirstOrDefault(v => v is > 0),
                     BestAsk = group.Select(x => x.BestAsk).FirstOrDefault(v => v is > 0),
+                    ObservedUtc = first.ObservedUtc,
                     Sources = sources,
                     IsWatchlist = group.Any(x => x.IsWatchlist || x.Instrument.IsWatchlist)
                 };
@@ -531,6 +561,7 @@ internal sealed partial class XingSupervisorBroker
                 tick, Field("CrncyCd").ToUpperInvariant(), 0, 0, bars)
             {
                 Tradable = at is not null && opened <= now && now < closed && day < lastDay && day < expiry,
+                FinalTradeDay = expiry < lastDay ? expiry : lastDay,
                 EntryMargin = Math.Max(Decimal(q, block, "OpngMgn"), Decimal(q, block, "MntncMgn")),
                 TickValue = SafeDecimal(q, block, "MnChgAmt") ?? 0m
             };

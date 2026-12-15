@@ -114,9 +114,10 @@ internal sealed class MonitoringDecisionJournal(MarketSupervisor supervisor, Sup
     {
         var stage = Stage(market);
         if (decision is null) return $"{stage} · 아직 발표된 판단 없음";
-        if (decision.ExpiresAtUtc <= clock.GetUtcNow()) return $"{stage} · 판단 만료";
-        if (!supervisor.IsMonitoringCurrent(decision)) return $"{stage} · 이전 판단";
-        return $"{stage} · 판단 유효";
+        var state = decision.ExpiresAtUtc <= clock.GetUtcNow() ? "판단 만료" :
+            supervisor.IsMonitoringCurrent(decision) ? "판단 유효" : "이전 판단";
+        var period = supervisor.PeriodStatus(decision.Instrument);
+        return $"{stage} · {state}" + (period.Length == 0 ? "" : $" · {period}");
     }
 
     internal string RecheckStatus(MonitoringDecision decision)
@@ -184,7 +185,7 @@ internal sealed class MonitoringDecisionJournal(MarketSupervisor supervisor, Sup
             var decision = new MonitoringDecision(id, (plan.AnalysisSessionId ?? fallbackSession).ToString("N"),
                 accountKey, alias, item, plan.IssuedAt.ToUniversalTime(), cutoff.ToUniversalTime(),
                 default, plan.ExpiresAt.ToUniversalTime(), selection.Direction, selection.StrategyId,
-                redact(Scrub(selection.Reason, account)), holding, "", selection.Recheck, invalidation, evidence);
+                redact(Scrub(selection.Reason, account)), holding, "", selection.Recheck, invalidation, evidence) { Profile = plan.Profile };
             byte[]? snapshot = null;
             try { snapshot = SupervisorStore.CompressMonitoringSnapshot(Capture?.Invoke(item, cutoff)); }
             catch (Exception ex) { Trace.TraceWarning("판단 시세 고정 실패: {0}", ex.GetType().Name); }

@@ -22,6 +22,7 @@ internal sealed record MonitoringDecision(
     string Direction, string? StrategyId, string Summary, string Holding, string Change,
     RecheckCondition? Recheck, string Invalidation, MonitoringEvidence[] Evidence)
 {
+    public TradingProfile? Profile { get; init; }
     public string Market => Instrument.Market;
     public string InstrumentId => Instrument.Id;
     public string? ContractMonth => Instrument.ContractMonth;

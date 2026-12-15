@@ -352,7 +352,8 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
             var schema = XingTrResource.Load(item.Code);
             return XingTrInventory.MatchesInstalled(schema, item.Code + ".res") &&
                 schema.Blocks.Any(block => block.Input && block.Name == item.Input &&
-                    item.Bindings.All(binding => block.Fields.Any(field => field.Name == binding.Field)) &&
+                    item.Bindings.All(binding => block.Fields.Any(field => field.Name == binding.Field) ||
+                        XingTrInput.LegacyMinuteField(block.Name,binding.Field,schema)) &&
                     (item.ContinuationBlock is null || block.Fields.Any(field => field.Name == "cts_shcode"))) &&
                 schema.Blocks.Any(block => !block.Input && block.Name == item.Output &&
                     item.Columns.All(column => block.Fields.Any(field => field.Name == column.Field))) &&

@@ -27,6 +27,7 @@ internal sealed record AiReasoningSessionLog(
 {
     public string AnalysisKind { get; init; } = "정기 분석";
     public long WaitMs { get; init; }
+    public string InvestmentHorizon { get; init; } = "기존 방식";
     public string TradingStyle { get; init; } = SupervisorCodexSettings.Balanced;
 }
 

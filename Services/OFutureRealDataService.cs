@@ -21,8 +21,8 @@ namespace DumbTrader.Services
 
         public OFutureRealDataService()
         {
-            LoadFeed(_tradeFeed, "Res\\OVC.res", ReceiveTradeData);
-            LoadFeed(_orderBookFeed, "Res\\OVH.res", ReceiveOrderBookData);
+            LoadFeed(_tradeFeed, XingTrInventory.FeedPath("OVC", "symbol", "curpr", "trdq", "totq", "kortm"), ReceiveTradeData);
+            LoadFeed(_orderBookFeed, XingTrInventory.FeedPath("OVH", "symbol", "hotime", "offerrem5", "bidho1"), ReceiveOrderBookData);
         }
 
         public bool Subscribe(string symbol)

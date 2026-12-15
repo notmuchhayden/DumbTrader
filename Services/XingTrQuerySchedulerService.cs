@@ -72,6 +72,7 @@ namespace DumbTrader.Services
         }
 
         private long _transmissions;
+        private readonly Dictionary<string,long> _marketReads = new();
         private readonly Dictionary<string,(long Total,Queue<double> Delays)> _traffic = new();
         private long _refused;
         internal string TransmissionReport
@@ -81,6 +82,8 @@ namespace DumbTrader.Services
                 lock (_stateLock)
                 {
                     var lines = new List<string> { $"\n전송 대기열 거절 {Interlocked.Read(ref _refused)} · 최근 256건 대기 시간" };
+                    if (_marketReads.Count > 0)
+                        lines.Add("시세·순위 실제 전송  " + string.Join(" · ",_marketReads.OrderBy(p=>p.Key).Select(p=>$"{p.Key} {p.Value}회")));
                     foreach (var (name,traffic) in _traffic)
                     {
                         var sorted = traffic.Delays.Order().ToArray();
@@ -522,6 +525,9 @@ namespace DumbTrader.Services
             var name=request.Owner?.Purpose.ToString() ?? request.Priority.ToString();
             lock (_stateLock)
             {
+                if (trCode is "t1463" or "t1441" or "t1452" or "t1466" or "t8407" or "o3107" or
+                    "t1101" or "o3105" or "t8412" or "o3103")
+                    _marketReads[trCode] = _marketReads.GetValueOrDefault(trCode) + 1;
                 if (!_traffic.TryGetValue(name,out var traffic)) traffic=(0,new());
                 if (traffic.Delays.Count>=256) traffic.Delays.Dequeue();
                 traffic.Delays.Enqueue(_clock.GetElapsedTime(request.EnqueuedAt,sentTimestamp).TotalMilliseconds);

@@ -167,7 +167,7 @@ internal sealed class SupervisorOrderManager(SupervisorStore store, LoggingServi
         SupervisorRiskSettings rawSettings,
         DateTimeOffset now,
         Func<bool> stillCurrent,
-        CancellationToken token)
+        CancellationToken token, bool deadline = false)
     {
         if (storedOrder is null || symbolOrders.Length == 0)
             return (storedOrder, null);
@@ -179,11 +179,11 @@ internal sealed class SupervisorOrderManager(SupervisorStore store, LoggingServi
 
         var settings = rawSettings.Normalize();
         var ageSeconds = (now - (matched.SubmittedAt ?? storedOrder.At)).TotalSeconds;
-        var isEntry = position.LongQuantity == 0 && position.ShortQuantity == 0;
+        var isEntry = storedOrder.Opening || position.LongQuantity == 0 && position.ShortQuantity == 0;
 
         if (isEntry)
         {
-            if (ageSeconds < settings.UnfilledEntryCancelSeconds)
+            if (!deadline && ageSeconds < settings.UnfilledEntryCancelSeconds)
                 return (storedOrder, null);
 
             var cancelled = await broker.CancelAsync(account, instrument, matched, stillCurrent, token).ConfigureAwait(false);

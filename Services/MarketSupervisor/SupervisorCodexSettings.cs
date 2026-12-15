@@ -10,6 +10,30 @@ internal sealed record SupervisorCodexSettings(string? Model, string? Effort)
     public string StockStyle { get; init; } = Balanced;
     public string FutureStyle { get; init; } = Balanced;
 
+    internal static readonly Dictionary<string, string> Horizons = new()
+    {
+        ["Auto"] = "자동", ["Scalp"] = "단타", ["Day"] = "데이트레이딩", ["Swing"] = "스윙"
+    };
+    public string StockHorizon { get; init; } = "Auto";
+    public string FutureHorizon { get; init; } = "Auto";
+    public Guid StockRevision { get; init; }
+    public Guid FutureRevision { get; init; }
+
+    internal TradingProfile Profile(string market) => market switch
+    {
+        "Stock" => new(StockStyle, StockHorizon, StockRevision),
+        "OFuture" => new(FutureStyle, FutureHorizon, FutureRevision),
+        _ => throw new ArgumentException("지원하지 않는 시장입니다.")
+    };
+
+    internal SupervisorCodexSettings Revise(SupervisorCodexSettings previous) => this with
+    {
+        StockRevision = (StockStyle, StockHorizon) == (previous.StockStyle, previous.StockHorizon)
+            ? previous.StockRevision : Guid.NewGuid(),
+        FutureRevision = (FutureStyle, FutureHorizon) == (previous.FutureStyle, previous.FutureHorizon)
+            ? previous.FutureRevision : Guid.NewGuid()
+    };
+
     internal string StyleFor(string market) => (market == "Stock" ? StockStyle : FutureStyle) switch
     {
         "공격적" => "공격적",
@@ -26,7 +50,8 @@ internal sealed record SupervisorCodexSettings(string? Model, string? Effort)
     private static readonly string[] KnownEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
     internal static SupervisorCodexSettings FromInput(string? model, string? effort,
-        string stockStyle = Balanced, string futureStyle = Balanced)
+        string stockStyle = Balanced, string futureStyle = Balanced,
+        string stockHorizon = "Auto", string futureHorizon = "Auto")
     {
         model = string.IsNullOrWhiteSpace(model) ? null : model.Trim();
         effort = string.IsNullOrWhiteSpace(effort) ? null : effort.Trim();
@@ -37,7 +62,10 @@ internal sealed record SupervisorCodexSettings(string? Model, string? Effort)
             throw new ArgumentException("지원하는 추론 강도를 선택하세요.");
         if (!Styles.Contains(stockStyle) || !Styles.Contains(futureStyle))
             throw new ArgumentException("시장별 매매 성향을 선택하세요.");
-        return new(model, effort) { StockStyle = stockStyle, FutureStyle = futureStyle };
+        if (!Horizons.ContainsKey(stockHorizon) || !Horizons.ContainsKey(futureHorizon))
+            throw new ArgumentException("시장별 투자 기간을 선택하세요.");
+        return new(model, effort) { StockStyle = stockStyle, FutureStyle = futureStyle,
+            StockHorizon = stockHorizon, FutureHorizon = futureHorizon };
     }
 
     internal static IReadOnlyDictionary<string, string[]> CachedModels()

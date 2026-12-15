@@ -32,7 +32,19 @@ public partial class AiMonitoringView : UserControl
         try
         {
             var report = await Model.DataReportAsync();
-            if (IsLoaded) MessageBox.Show(report, "시장 데이터 현황");
+            if (IsLoaded)
+                new Window
+                {
+                    Title = "시장 데이터 현황", Owner = Window.GetWindow(this),
+                    WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                    Width = Math.Min(820,SystemParameters.WorkArea.Width),
+                    Height = Math.Min(650,SystemParameters.WorkArea.Height),
+                    Content = new TextBox
+                    {
+                        Text = report, IsReadOnly = true, Padding = new Thickness(16),
+                        TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+                    }
+                }.ShowDialog();
         }
         catch (OperationCanceledException) { }
         catch (Exception error) { MessageBox.Show($"저장소 조회 실패 · {error.GetType().Name}", "시장 데이터 현황"); }
@@ -187,7 +199,7 @@ public partial class AiMonitoringView : UserControl
     private void RenderSelectedReasoningSession(AiReasoningSessionLog session)
     {
         _selectedReasoningSessionId = session.SessionId;
-        ReasoningWarningsText.Text = $"매매 성향 {session.TradingStyle} · " + (session.Warnings.Count > 0
+        ReasoningWarningsText.Text = $"매매 성향 {session.TradingStyle} · 투자 기간 {session.InvestmentHorizon} · " + (session.Warnings.Count > 0
             ? $"경고: {string.Join(" | ", session.Warnings)}"
             : "경고 없음");
 

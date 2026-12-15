@@ -149,7 +149,7 @@ internal sealed class MonitoringMarket : ViewModelBase
     public string Aux { get => _aux; set { if (AuxOptions.Contains(value) && SetProperty(ref _aux, value)) PanelChanged(); } }
     public string Target => Selected?.Label ?? "종목·월물 선택";
     public string Published => Time(Decision?.PublishedAtUtc);
-    public string Summary => Decision?.Summary ?? "아직 발표된 판단 없음";
+    public string Summary => Decision is { } d ? $"[{d.Profile?.Description ?? "기존 방식"}] {d.Summary}" : "아직 발표된 판단 없음";
     public string Direction => Decision?.DirectionLabel ?? "대기";
     public string Elapsed { get => _elapsed; private set => SetProperty(ref _elapsed, value); }
     public string Status { get => _status; private set => SetProperty(ref _status, value); }

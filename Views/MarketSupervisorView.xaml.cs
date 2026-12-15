@@ -25,6 +25,8 @@ public partial class MarketSupervisorView : UserControl
         _accountService = provider.GetService<AccountService>();
         _codexModels = SupervisorCodexSettings.CachedModels();
         CodexModel.ItemsSource = _codexModels.Keys.ToArray();
+        StockHorizon.ItemsSource = FutureHorizon.ItemsSource = SupervisorCodexSettings.Horizons;
+        StockHorizon.SelectedValue = FutureHorizon.SelectedValue = "Auto";
         StockStyle.ItemsSource = FutureStyle.ItemsSource = SupervisorCodexSettings.Styles;
         StockStyle.SelectedItem = FutureStyle.SelectedItem = SupervisorCodexSettings.Balanced;
         try
@@ -34,6 +36,8 @@ public partial class MarketSupervisorView : UserControl
             CodexModel.Text = preferences.Model ?? "";
             StockStyle.SelectedItem = preferences.StyleFor("Stock");
             FutureStyle.SelectedItem = preferences.StyleFor("OFuture");
+            StockHorizon.SelectedValue = preferences.StockHorizon;
+            FutureHorizon.SelectedValue = preferences.FutureHorizon;
             SetEfforts(preferences.Effort);
         }
         catch (Exception ex)
@@ -84,11 +88,12 @@ public partial class MarketSupervisorView : UserControl
         try
         {
             var preferences = SupervisorCodexSettings.FromInput(CodexModel.Text, CodexEffort.SelectedValue as string,
-                StockStyle.SelectedItem as string ?? "", FutureStyle.SelectedItem as string ?? "");
+                StockStyle.SelectedItem as string ?? "", FutureStyle.SelectedItem as string ?? "",
+                StockHorizon.SelectedValue as string ?? "", FutureHorizon.SelectedValue as string ?? "");
             if (preferences is { Model: { } model, Effort: { } effort } && _codexModels.TryGetValue(model, out var valid) &&
                 !valid.Contains(effort, StringComparer.Ordinal))
                 throw new ArgumentException("선택한 모델이 지원하는 추론 강도를 선택하세요.");
-            _store.SaveCodexSettings(preferences);
+            _supervisor.UpdatePreferences(preferences);
             CodexSettingsStatus.Text = "저장했습니다. 다음 AI 분석부터 적용됩니다.";
         }
         catch (Exception ex) { CodexSettingsStatus.Text = ex.Message; }
@@ -260,6 +265,7 @@ public partial class MarketSupervisorView : UserControl
 
     private void RefreshControls()
     {
+        AppliedProfiles.Text = _supervisor.ProfileStatus;
         var running = _supervisor.AnalysisEnabled;
         Analysis.Tag = running ? "Running" : null;
         Auto.Content = _supervisor.Automatic ? "AI 자동매매 중지" : "AI 자동매매 시작";

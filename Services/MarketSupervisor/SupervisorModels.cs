@@ -37,6 +37,7 @@ internal sealed record SupervisorAccountState(SupervisorAccount Account, long Ep
 internal sealed record SupervisorCandidate(SupervisorInstrument Instrument, decimal? LastPrice,
     decimal? ChangePercent, long? Volume)
 {
+    public DateTimeOffset? ObservedUtc { get; init; }
     public decimal? TradingValue { get; init; }
     public decimal? VolumeSurgePercent { get; init; }
     public decimal? DayOpen { get; init; }
@@ -54,6 +55,7 @@ internal sealed record SupervisorUniverse(IReadOnlyDictionary<string, Supervisor
     internal DateTimeOffset ScannedAt { get; init; }
     internal bool CompareResearch { get; init; }
     internal Func<SupervisorInstrument, DateTimeOffset, SupervisorEvidence[]>? ReadMonitoring { get; init; }
+    internal Func<SupervisorInstrument,DateTimeOffset,FeedContext[]>? FeedContextFor { get; init; }
     internal string? ReviewContext { get; init; }
     internal string AnalysisKind { get; init; } = "정기 분석";
     internal DateTimeOffset? RequestedAt { get; init; }
@@ -66,6 +68,7 @@ internal sealed record SupervisorQuote(SupervisorInstrument Instrument, DateTime
 {
     internal bool Tradable { get; init; }
     internal bool IsFund { get; init; }
+    internal DateOnly? FinalTradeDay { get; init; }
     internal decimal EntryMargin { get; init; }
     internal decimal TickValue { get; init; }
     internal DateTimeOffset? BookObservedAt { get; init; }
@@ -77,7 +80,14 @@ internal sealed record SupervisorDispatch(bool Attempted, string? BrokerNumber);
 
 internal sealed record SupervisorStrategy(string Id, string File, string Label, string Regime, string[] Markets,
     int IntervalMinutes, string[] Directions, string[] HoldingSides,
-    string? EntryRule = null, string? ExitRule = null, string? BestFor = null, string? AvoidWhen = null);
+    string? EntryRule = null, string? ExitRule = null, string? BestFor = null, string? AvoidWhen = null)
+{
+    public string[] AllowedHorizons { get; init; } = ["Auto"];
+    public string Trigger { get; init; } = "ClosedBar";
+    public string? EvaluatorId { get; init; }
+    public string[] RequiredFeeds { get; init; } = [];
+    public string[] OptionalFeeds { get; init; } = [];
+}
 
 internal sealed record SupervisorSelection(string InstrumentId, string Direction, string? StrategyId,
     string Reason, string[] EvidenceIds)
@@ -98,6 +108,9 @@ internal sealed record RecheckCondition(int IntervalMinutes, decimal? MaxSpreadT
 internal sealed record SupervisorPlan(string AccountKey, SupervisorSelection Selection, DateTimeOffset IssuedAt,
     DateTimeOffset ExpiresAt, SupervisorEvidence[] Evidence)
 {
+    public TradingProfile? Profile { get; init; }
+    public string? RealtimeSource { get; init; }
+    public string? PolicyHash { get; init; }
     public string? RuleStrategyId { get; init; }
     // Only the validated analyst response is eligible for publication, never a restored execution plan.
     internal Guid? AnalysisSessionId { get; init; }
@@ -106,7 +119,15 @@ internal sealed record SupervisorPlan(string AccountKey, SupervisorSelection Sel
 }
 
 internal sealed record SupervisorAssignment(string AccountKey, string InstrumentId, string StrategyId,
-    string Source, string SourceHash, DateTimeOffset AppliedAt);
+    string Source, string SourceHash, DateTimeOffset AppliedAt)
+{
+    public TradingProfile? Profile { get; init; }
+    public string? PolicyHash { get; init; }
+    public decimal? EntryLevel { get; init; }
+    public DateTimeOffset? FirstFill { get; init; }
+    public DateTimeOffset? ExitBy { get; init; }
+    public string? SessionId { get; init; }
+}
 
 internal sealed record SupervisorEvidence(string Id, string Title, string? Url, DateTimeOffset? PublishedAt,
     DateTimeOffset ReceivedAt, string Data)
@@ -146,6 +167,12 @@ internal sealed record SupervisorPipelineSummary(
     int PendingOrders,
     bool KillSwitchActive,
     DateTimeOffset? NextAnalysisUtc);
+
+// Live adapters remain observation-only until broker-specific latency and status mappings are validated.
+internal interface IRealtimeSimulation
+{
+    TradingWindow? WindowFor(SupervisorInstrument item, DateTimeOffset now);
+}
 
 internal interface ISupervisorBroker
 {

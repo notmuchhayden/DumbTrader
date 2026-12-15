@@ -88,10 +88,20 @@
                                     <ComboBox x:Name="StockStyle" AutomationProperties.Name="국내주식 매매 성향"/>
                                 </StackPanel>
                                 <StackPanel Margin="6,0,0,0">
+                                    <Label Content="국내주식 투자 기간" Target="{Binding ElementName=StockHorizon}" Padding="0,0,0,5"/>
+                                    <ComboBox x:Name="StockHorizon" DisplayMemberPath="Value" SelectedValuePath="Key" AutomationProperties.Name="국내주식 투자 기간"/>
+                                </StackPanel>
+                                <StackPanel Margin="0,8,6,0">
                                     <Label Content="해외선물 매매 성향" Target="{Binding ElementName=FutureStyle}" Padding="0,0,0,5"/>
                                     <ComboBox x:Name="FutureStyle" AutomationProperties.Name="해외선물 매매 성향"/>
                                 </StackPanel>
+                                <StackPanel Margin="6,8,0,0">
+                                    <Label Content="해외선물 투자 기간" Target="{Binding ElementName=FutureHorizon}" Padding="0,0,0,5"/>
+                                    <ComboBox x:Name="FutureHorizon" DisplayMemberPath="Value" SelectedValuePath="Key" AutomationProperties.Name="해외선물 투자 기간"/>
+                                </StackPanel>
                             </UniformGrid>
+                            <TextBlock x:Name="AppliedProfiles" TextWrapping="Wrap" Margin="0,8,0,0" Foreground="{DynamicResource Brush.TextPrimary}"/>
+                            <TextBlock Text="자동은 기존 봉 전략을 유지합니다. 단타는 돌파·눌림목·호가 불균형 중 AI가 전략을 고르고 실시간 스크립트로 관찰합니다. 단타 실주문은 꺼져 있습니다. 데이트레이딩은 세션 내 종료, 스윙은 이월 가능 여부를 확인합니다." TextWrapping="Wrap" Margin="0,6,0,0"/>
                             <TextBlock Text="균형형은 기존 기준을 유지합니다. 보수적이면 추가 근거를 기다리고, 공격적이면 진입 신호가 나오기 전에 전략을 배정할 수 있습니다. 주문 조건과 리스크 한도는 그대로 유지됩니다."
                                        Foreground="{DynamicResource Brush.TextSecondary}" TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0"/>
                             <Button Style="{StaticResource ActionButton}" Content="AI 설정 저장" Click="SaveCodexSettings_Click"

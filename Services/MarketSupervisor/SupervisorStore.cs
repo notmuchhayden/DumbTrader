@@ -11,6 +11,12 @@ internal sealed record SupervisorSubmission(string AccountKey, string Instrument
     public string? StrategyId { get; init; }
     public string? SourceHash { get; init; }
     public DateTimeOffset? PlanIssuedAt { get; init; }
+    public string? SignalId { get; init; }
+    public bool Opening { get; init; }
+    public string? TradingDay { get; init; }
+    public string[] PriorNumbers { get; init; } = [];
+    public long Filled { get; init; }
+    public DateTimeOffset? FirstFill { get; init; }
     public int ReplaceAttempts { get; init; }
 }
 
@@ -69,6 +75,12 @@ internal sealed partial class SupervisorStore
             CREATE TABLE IF NOT EXISTS SupervisorLabWindows(Id TEXT PRIMARY KEY,Instrument TEXT,Start INTEGER,End INTEGER);
             CREATE TABLE IF NOT EXISTS SupervisorSectors(Instrument TEXT, Seen INTEGER, Sector TEXT, PRIMARY KEY(Instrument,Seen));
             CREATE TABLE IF NOT EXISTS SupervisorReviewLog(Account TEXT,Instrument TEXT,Issued INTEGER,Event INTEGER,Body TEXT,PRIMARY KEY(Account,Instrument,Issued,Event));
+            CREATE TABLE IF NOT EXISTS SupervisorSignalChecks (Seq INTEGER PRIMARY KEY AUTOINCREMENT, Body TEXT);
+            CREATE TABLE IF NOT EXISTS SupervisorTapeRules (Hash TEXT PRIMARY KEY, Source TEXT);
+            CREATE TABLE IF NOT EXISTS SupervisorTape (Seq INTEGER PRIMARY KEY AUTOINCREMENT, Instrument TEXT, Body TEXT);
+            CREATE TABLE IF NOT EXISTS SupervisorSignals (Id TEXT PRIMARY KEY, Reserved INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS SupervisorExecutions (Account TEXT, Instrument TEXT, Execution TEXT,
+                PRIMARY KEY(Account, Instrument, Execution));
             CREATE TABLE IF NOT EXISTS SupervisorOrders (
                 Account TEXT NOT NULL, Instrument TEXT NOT NULL, Bar INTEGER NOT NULL, At INTEGER NOT NULL,
                 Body TEXT NOT NULL, PRIMARY KEY (Account, Instrument, Bar));
@@ -222,6 +234,33 @@ internal sealed partial class SupervisorStore
             SELECT Body FROM SupervisorOrders WHERE Account=$a AND Instrument=$i ORDER BY Bar DESC LIMIT 1
             """, ("$a", account), ("$i", instrument));
         return command.ExecuteScalar() is string data ? JsonSerializer.Deserialize<SupervisorSubmission>(data) : null;
+    }
+
+    internal SupervisorSubmission? ReserveSignal(SupervisorSubmission value)
+    {
+        if (string.IsNullOrEmpty(value.SignalId)) throw new ArgumentException("신호 키가 없습니다.");
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        using var take = Sql(db, "INSERT OR IGNORE INTO SupervisorSignals VALUES($id,$at)",
+            ("$id", value.SignalId), ("$at", value.At.UtcTicks));
+        take.Transaction = tx;
+        if (take.ExecuteNonQuery() == 0) return null;
+        using var latest = Sql(db, """
+            SELECT COALESCE(MAX(Bar),0) FROM SupervisorOrders WHERE Account=$a AND Instrument=$i
+            """, ("$a",value.AccountKey), ("$i",value.InstrumentId));
+        latest.Transaction = tx;
+        var bar = Math.Max(checked((long)latest.ExecuteScalar()! + 1), value.At.UtcTicks);
+        value = value with { Bar = bar };
+        using var insert = Sql(db, """
+            INSERT INTO SupervisorOrders SELECT $a,$i,$bar,$at,$body WHERE NOT EXISTS
+              (SELECT 1 FROM SupervisorOrders WHERE Account=$a AND Instrument=$i
+               AND json_extract(Body,'$.State') IN ('pending','accepted','unknown'))
+            """, ("$a",value.AccountKey), ("$i",value.InstrumentId), ("$bar",bar),
+            ("$at",value.At.UtcTicks), ("$body",JsonSerializer.Serialize(value)));
+        insert.Transaction = tx;
+        if (insert.ExecuteNonQuery() != 1) return null;
+        tx.Commit();
+        return value;
     }
 
     internal bool Reserve(SupervisorSubmission value)

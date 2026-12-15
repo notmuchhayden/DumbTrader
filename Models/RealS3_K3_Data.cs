@@ -3,6 +3,8 @@ namespace DumbTrader.Models
     // 실시간 체결 데이터 - S3_ (KOSPI), K3_ (KOSDAQ) 공통 필드
     public class RealS3_K3_Data
     {
+        internal string FeedCode { get; init; } = "";
+        internal bool InvalidCounters { get; init; }
         public string chetime { get; set; } = string.Empty; // 체결시간
         public string sign { get; set; } = string.Empty; // 전일대비구분
         public long change { get; set; } = 0; // 전일대비

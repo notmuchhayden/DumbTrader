@@ -9,7 +9,7 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
     AccountQuerySession login, XingQueryExecutor queries, StockOrderService stocks, OFutureOrderService futures,
     IDbContextFactory<DumbTraderDbContext> factory, TimeProvider clock,
     StockDataService? stockMaster = null, OFutureDataService? futureMaster = null,
-    StrategyService? stockWatchlist = null, MarketDataService? marketData = null) : ISupervisorBroker
+    StrategyService? stockWatchlist = null, MarketDataService? marketData = null, MarketFeedCoordinator? feeds = null) : ISupervisorBroker
 {
     public long? Epoch => queries.SessionEpoch;
 

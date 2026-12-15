@@ -54,7 +54,7 @@ internal sealed partial class MarketSupervisor
     private readonly ConcurrentDictionary<(string Account, string Id), DateTimeOffset> _reviewTimes = new();
     private readonly ConcurrentDictionary<(string Account, string Id), DateTimeOffset> _requestedBars = new();
     private bool HasRecheck(Settings config, SupervisorAccount account, SupervisorPlan plan) =>
-        config.Analysis is { } run && plan.IssuedAt >= run.StartedAt && plan.AccountKey == account.Key &&
+        config.Analysis is { } run && plan.IssuedAt >= run.StartedAt && plan.AccountKey == account.Key && CurrentProfile(plan,account.Market) &&
         plan.Selection.Recheck is { Valid: true } && SupervisorStore.ReviewExpiry(plan) > _clock.GetUtcNow();
     private void UpdateRecheck(Settings config, SupervisorAccount account, SupervisorPlan plan, SupervisorUniverse universe)
     {
@@ -160,6 +160,7 @@ internal sealed partial class MarketSupervisor
     private async Task RunReviewAsync(Settings config, SupervisorUniverse universe, Review[] batch, CancellationToken token)
     {
         var account = batch[0].Account;
+        var profile = Profile(account.Market);
         var kind = batch[0].Conditional ? "재확인 조건 충족" : "가격 급변";
         using var run = CancellationTokenSource.CreateLinkedTokenSource(token, config.Analysis!.Token);
         try
@@ -168,6 +169,7 @@ internal sealed partial class MarketSupervisor
             var previous = _store.Plans(account.Key).ToDictionary(p => p.Selection.InstrumentId);
             bool Valid(Review work) => !work.Conditional ||
                 previous.GetValueOrDefault(work.Instrument.Id)?.IssuedAt == work.Previous!.IssuedAt &&
+                CurrentProfile(work.Previous,account.Market) &&
                 SupervisorStore.ReviewExpiry(work.Previous) > _clock.GetUtcNow();
             var jobs = batch.Where(Valid).ToArray();
             if (jobs.Length == 0) return;
@@ -195,6 +197,7 @@ internal sealed partial class MarketSupervisor
                 RequestedAt = active.Values.Min(j => j.EventAt),
                 ScannedAt = refreshed,
                 ReadMonitoring = Monitoring.Context,
+                FeedContextFor = _controls.Context,
                 ReviewContext = string.Join("\n", active.Select(p =>
                     $"{p.Key} 재확인 · {p.Value.Cause} (발생 {p.Value.EventAt:O}) · 갱신 현재가 {prices[p.Key].LastPrice} ({refreshed:O}) · 직전 판단 {previous.GetValueOrDefault(p.Key)?.Selection.Reason}"))
             };
@@ -202,12 +205,12 @@ internal sealed partial class MarketSupervisor
             var changed = false;
             lock (_settingsGate)
             {
-                if (!IsAnalysisCurrent(config) || run.IsCancellationRequested) return;
+                if (!IsAnalysisCurrent(config) || run.IsCancellationRequested || profile != Profile(account.Market)) return;
                 var current = _store.Plans(account.Key).ToDictionary(p => p.Selection.InstrumentId);
                 foreach (var plan in result)
                 {
                     var id = plan.Selection.InstrumentId;
-                    if (!active.TryGetValue(id, out var work) || plan.AccountKey != account.Key ||
+                    if (!CurrentProfile(plan, account.Market) || !active.TryGetValue(id, out var work) || plan.AccountKey != account.Key ||
                         plan.ExpiresAt <= _clock.GetUtcNow() || plan.IssuedAt < config.Analysis.StartedAt) continue;
                     var prior = current.GetValueOrDefault(id);
                     if (prior?.IssuedAt > plan.IssuedAt || work.Conditional &&

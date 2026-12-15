@@ -59,8 +59,10 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
     }
 
     public MonitoringMarket Stock { get; }
-    public string DataDiagnostics => _data.Diagnostics;
-    internal Task<string> DataReportAsync() => _data.ReportAsync(_active?.Token ?? CancellationToken.None);
+    public string DataDiagnostics => _data.Diagnostics + "\n" + _supervisor.RealtimeDiagnostics;
+    internal async Task<string> DataReportAsync() =>
+        await _data.ReportAsync(_active?.Token ?? CancellationToken.None) + "\n\n" +
+        await Task.Run(_supervisor.RealtimeReport, _active?.Token ?? CancellationToken.None);
     public MonitoringMarket Future { get; }
     public MonitoringMarket OverviewStock => _nextRoll.HasValue && _stockPreview.Item != null ? _stockPreview : Stock;
     public MonitoringMarket OverviewFuture => _nextRoll.HasValue && _futurePreview.Item != null ? _futurePreview : Future;
@@ -85,14 +87,14 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
     public ICommand PinCurrent { get; }
     public ICommand ReturnLive { get; }
 
-    public sealed record CatalogRow(string Id, string Label, string Regime, int IntervalMinutes, string File,
+    public sealed record CatalogRow(string Id, string Label, string Regime, string Trigger, string File,
         string Markets, string Directions, string EntryRule, string ExitRule, string BestFor, string AvoidWhen);
 
     public CatalogRow[] Strategies => _supervisor.Strategies.Select(row => new CatalogRow(
         row.Id,
         row.Label,
         row.Regime,
-        row.IntervalMinutes,
+        row.Trigger == "Realtime" ? "실시간" : $"{row.IntervalMinutes}분봉",
         row.File,
         string.Join(", ", row.Markets.Select(market => market == "Stock" ? "국내주식" : "해외선물")),
         string.Join(", ", row.Directions),

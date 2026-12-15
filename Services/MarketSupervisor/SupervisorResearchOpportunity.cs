@@ -5,6 +5,7 @@ namespace DumbTrader.Services;
 internal sealed record ResearchArm(string Direction, string? Strategy, string Reason, string[] Evidence, DateTimeOffset Available, decimal? Entry = null, decimal? Exit = null, decimal? Net = null, string? Outcome = null);
 internal sealed record ResearchOpportunity(string Id, string Account, SupervisorInstrument Instrument, DateTimeOffset Started, string Session, string? Model, string? Effort, int Rounds, int Sends, int Hits, StrategyCosts Costs, ResearchArm Basic, ResearchArm Research)
 {
+    public string InvestmentHorizon { get; init; } = "기존 방식";
     public string TradingStyle { get; init; } = "기존 기록";
     public string BookQuality { get; init; } = "미기록";
 
@@ -100,7 +101,7 @@ internal sealed partial class SupervisorStore
 
     internal static string[] SummarizeOpportunities(IEnumerable<ResearchOpportunity> list) =>
         list.GroupBy(i => (i.Instrument.Market, i.Instrument.Currency, Month: MarketTime.KoreaDay(i.Started).ToString("yyyy-MM"),
-            i.Session, i.TradingStyle, i.BookQuality)).Select(g =>
+            i.Session, i.TradingStyle, i.InvestmentHorizon, i.BookQuality)).Select(g =>
         {
             var runs = g.DistinctBy(i => i.Id.Split('/')[0]).ToArray();
             var valid = g.Where(i => i.Basic.Net.HasValue && i.Research.Net.HasValue).ToArray();
@@ -121,7 +122,7 @@ internal sealed partial class SupervisorStore
             }
 
             var delta = valid.Length == 0 ? "—" : valid.Sum(i => i.Research.Net!.Value - i.Basic.Net!.Value).ToString("N2");
-            return $"{g.Key.Month} {g.Key.Market} {g.Key.Currency} {g.Key.Session} · {g.Key.TradingStyle} · 사전 호가 {g.Key.BookQuality}\n" +
+            return $"{g.Key.Month} {g.Key.Market} {g.Key.Currency} {g.Key.Session} · {g.Key.TradingStyle} · {g.Key.InvestmentHorizon} · 사전 호가 {g.Key.BookQuality}\n" +
                 $"기본 / 추가 조사 유효 {valid.Length}, 누락 {g.Count() - valid.Length} · 순손익 차이(조사 − 기본) {delta}\n" +
                 $"기본 {Metrics(valid.Select(i => i.Basic))}\n조사 {Metrics(valid.Select(i => i.Research))}\n" +
                 $"판단 변경 {valid.Count(i => i.Basic.Direction != i.Research.Direction)} · 피한 손실 {valid.Count(i => i.Basic.Net < 0 && i.Research.Outcome == "관망")} · 놓친 이익 {valid.Count(i => i.Basic.Net > 0 && i.Research.Outcome == "관망")} · 평균 모델 {runs.Average(i => i.Rounds):F1}라운드 · TR 전송 {runs.Sum(i => i.Sends)} · 캐시 {runs.Sum(i => i.Hits)} · 평균 조사 지연 {g.Average(i => (i.Research.Available - i.Started).TotalSeconds):F1}초";

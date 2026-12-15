@@ -13,10 +13,11 @@ internal static class SupervisorChecks
         var store = new SupervisorStore(storePath);
         await CheckAccountReadsAsync();
         await CheckSignalQualityAsync(catalog, store);
-        var broker = new Broker();
-        var analyst = new Analyst();
-        using var supervisor = new MarketSupervisor(broker, analyst, store, catalog, TimeProvider.System, new LoggingService());
-        var now = DateTimeOffset.UtcNow;
+        var clock = new TradingHoursClock();
+        var broker = new Broker { AccountClock = clock };
+        var analyst = new Analyst(clock);
+        await using var supervisor = new MarketSupervisor(broker, analyst, store, catalog, clock, new LoggingService());
+        var now = clock.GetUtcNow();
         var rising = Series(now, true);
         // Some strategies require more than the broker fixture's 25 bars to initialize.
         var warm = Enumerable.Range(0, 100).Select(i =>
@@ -232,12 +233,20 @@ internal static class SupervisorChecks
         Check(await AtHour(9) is not null && await AtHour(13) is null,"opening breakout stock entry window");
     }
 
-    private sealed class WatchAnalyst : ISupervisorAnalyst
+    // TrendLong explicitly rejects 15:10–15:35 KST. Anchor the positive fixture in the regular session.
+    private sealed class TradingHoursClock : TimeProvider
+    {
+        private readonly long _start = TimeProvider.System.GetTimestamp();
+        public override DateTimeOffset GetUtcNow() =>
+            new DateTimeOffset(2026,12,15,4,0,0,TimeSpan.Zero) + TimeProvider.System.GetElapsedTime(_start);
+    }
+
+    private sealed class WatchAnalyst(TimeProvider clock) : ISupervisorAnalyst
     {
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public async Task<SupervisorPlan[]> PlanAsync(SupervisorAccountState account, SupervisorUniverse universe, CancellationToken token)
         {
-            var now = DateTimeOffset.UtcNow;
+            var now = clock.GetUtcNow();
             SupervisorPlan[] plans = [new(account.Account.Key, new(Broker.Equity.Id, "watch", null, "관망", []),
                 now, now.AddMinutes(30), []) { RuleStrategyId = "trend-long", AnalysisSessionId = Guid.NewGuid() }];
             universe.OnPlansReady!(plans);
@@ -249,10 +258,11 @@ internal static class SupervisorChecks
     private static async Task VerifyShadowWatchAsync(string folder, SupervisorCatalog catalog)
     {
         var store = new SupervisorStore(Path.Combine(folder, "shadow-watch.db"));
-        var broker = new Broker();
-        var analyst = new WatchAnalyst();
-        using var supervisor = new MarketSupervisor(broker, analyst, store, catalog, TimeProvider.System, new LoggingService());
-        var at = DateTimeOffset.UtcNow;
+        var clock = new TradingHoursClock();
+        var broker = new Broker { AccountClock = clock };
+        var analyst = new WatchAnalyst(clock);
+        await using var supervisor = new MarketSupervisor(broker, analyst, store, catalog, clock, new LoggingService());
+        var at = clock.GetUtcNow();
         store.SavePlans(Broker.Stock.Key, [new(Broker.Stock.Key, new("Stock/KOSPI/000001", "watch", null, "기존", []), at, at.AddMinutes(10), [])]);
         supervisor.Configure([Broker.Stock], auto: false);
         supervisor.Start();
@@ -743,7 +753,7 @@ internal static class SupervisorChecks
             Task.FromResult(item with { Data = "opened article" });
     }
 
-    private sealed class Analyst : ISupervisorAnalyst
+    private sealed class Analyst(TimeProvider clock) : ISupervisorAnalyst
     {
         internal bool SawHeldContract { get; private set; }
         internal bool SawOutsideCandidate { get; private set; }
@@ -754,7 +764,7 @@ internal static class SupervisorChecks
             SawHeldContract |= account.Positions.ContainsKey(Broker.Contract.Symbol);
             SawOutsideCandidate |= universe.Candidates.Any(row => row.Instrument.Id == Broker.Equity.Id);
             var holding = account.Positions.ContainsKey(instrument.Symbol);
-            var at = DateTimeOffset.UtcNow;
+            var at = clock.GetUtcNow();
             return Task.FromResult<SupervisorPlan[]>([new(account.Account.Key,
                 new(instrument.Id, holding ? "sell" : "buy", holding ? "defensive" : "trend-long", "가상 운용안", []),
                 at, at.AddMinutes(15), [])]);
@@ -789,7 +799,7 @@ internal static class SupervisorChecks
             var positions = new Dictionary<string, SupervisorPosition>();
             if (account == Future) positions[Contract.Symbol] = new(Contract.Symbol, 0, 2, 0, 100);
             SupervisorBrokerOrder[] pending = account == Future && Volatile.Read(ref _pendingFuture) != 0
-                ? [new(Contract.Symbol, "42", SupervisorOrderSide.Buy, 1, 125, 1, DateTimeOffset.UtcNow)] : [];
+                ? [new(Contract.Symbol, "42", SupervisorOrderSide.Buy, 1, 125, 1, AccountClock.GetUtcNow())] : [];
             return Task.FromResult(new SupervisorAccountState(account, Session, AccountClock.GetUtcNow(), positions, pending)
             { Funds = new Dictionary<string, decimal> { ["KRW"] = 1000, ["USD"] = 1000 } });
         }
@@ -813,7 +823,7 @@ internal static class SupervisorChecks
         {
             Interlocked.Increment(ref BookReads);
             await BookWait.WaitAsync(token);
-            var now = DateTimeOffset.UtcNow;
+            var now = AccountClock.GetUtcNow();
             return new SupervisorQuote(instrument, now, 125, 1,
                 instrument.Market == "Stock" ? "KRW" : "USD", 0, 0, Series(now, true))
             { Tradable = true, EntryMargin = 1, BestBid = 125, BestAsk = 125, BookObservedAt = now };

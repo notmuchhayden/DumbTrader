@@ -367,6 +367,17 @@ internal static class MonitoringViewChecks
         nav.SelectedIndex = 7;
         var operation = (MarketSupervisorView)main.CurrentView!;
         Render(operation, "settings");
+        Require(operation.StockHorizon.SelectedValue as string == "Auto" &&
+            operation.FutureHorizon.SelectedValue as string == "Auto", "legacy horizon defaults");
+        foreach (var style in SupervisorCodexSettings.Styles)
+        foreach (var horizon in SupervisorCodexSettings.Horizons.Keys)
+        {
+            operation.StockStyle.SelectedItem = operation.FutureStyle.SelectedItem = style;
+            operation.StockHorizon.SelectedValue = operation.FutureHorizon.SelectedValue = horizon;
+            Require((string)operation.StockStyle.SelectedItem == style && (string)operation.FutureStyle.SelectedItem == style &&
+                (string)operation.StockHorizon.SelectedValue == horizon && (string)operation.FutureHorizon.SelectedValue == horizon,
+                "investment period and trading style independent");
+        }
         Require(operation.FindName("StockPassword") == null && operation.FindName("FuturePassword") == null,
             "account passwords are managed outside AI settings");
         Require(operation.StockAccount != null && operation.FutureAccount != null && operation.CodexModel.Text == "test-model" &&
@@ -482,6 +493,7 @@ internal static class MonitoringViewChecks
         internal string Code = "";
         internal List<string> Starts = [], Stops = [];
         internal string? Fail;
+        internal Dictionary<string,string> Values = new();
         internal Delegate? Tick;
         protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args)
         {
@@ -495,6 +507,7 @@ internal static class MonitoringViewChecks
                     Starts.Add(Code);
                     break;
                 case "UnadviseRealDataWithKey": Stops.Add((string)args![0]!); break;
+                case "GetFieldData" when Values.TryGetValue((string)args![1]!,out var stored): return stored;
                 case "GetFieldData": return args![1] switch
                 {
                     "shcode" => Code, "price" => "123", "chetime" => "090101", _ => ""

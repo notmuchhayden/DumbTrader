@@ -8,7 +8,7 @@ internal interface ISupervisorAnalyst
     Task<SupervisorPlan[]> PlanAsync(SupervisorAccountState account, SupervisorUniverse universe, CancellationToken token);
 }
 
-internal sealed partial class MarketSupervisor : IDisposable
+internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
 {
     private sealed class AnalysisRun
     {
@@ -58,7 +58,11 @@ internal sealed partial class MarketSupervisor : IDisposable
     private SupervisorRiskSettings _riskSettings;
     private int _runAnalysis;
     private int _started;
+    private int _disposed;
+    private Task[] _workers = [];
+    private readonly ConcurrentDictionary<Task,byte> _signalJobs = new();
 
+    private readonly ConcurrentDictionary<(string Account,string Instrument),DateTimeOffset> _deadlines = new();
     private long _lastTickWakeTicks;
     private string _message = "운용할 계좌를 선택하세요.";
 
@@ -76,9 +80,19 @@ internal sealed partial class MarketSupervisor : IDisposable
         SupervisorOrderManager? orderManager = null,
         AccountService? accountService = null,
         SupervisorReasoningLogBuffer? reasoningLogs = null,
-        StrategyCandidateRepository? costOptions = null, ResearchStore? research = null, SupervisorLab? lab = null)
+        StrategyCandidateRepository? costOptions = null, ResearchStore? research = null, SupervisorLab? lab = null, MarketDataService? calendar = null)
     {
         _broker = broker;
+        _calendar = calendar;
+        _controls = new(clock, () => new XARealService());
+        _controls.Notice += EnqueueNotice;
+        _controls.Fault += MarkLost;
+        _controls.Reset += Invalidate;
+        _controls.LimitChanged += (symbol, entering) =>
+        {
+            if (entering) _limitCandidates[symbol] = clock.GetUtcNow().AddMinutes(5);
+            else _limitCandidates.TryRemove(symbol,out _);
+        };
         _accounts = new(broker, clock);
         _analyst = analyst;
         _store = store;
@@ -95,9 +109,44 @@ internal sealed partial class MarketSupervisor : IDisposable
         _accountService = accountService;
         _reasoningLogs = reasoningLogs;
         _riskSettings = store.LoadRiskSettings();
+        try { _preferences = store.LoadCodexSettings() ?? new(null, null); }
+        catch (System.Text.Json.JsonException)
+        {
+            _preferences = new(null,null) { StockHorizon = "", FutureHorizon = "" };
+            _message = "매매 성향·기간 설정 오류 · 다시 저장할 때까지 신규 진입 보류";
+        }
     }
 
-    internal IReadOnlyCollection<SupervisorStrategy> Strategies => _catalog.Strategies.Values.ToArray();
+    private SupervisorCodexSettings _preferences;
+    private readonly ConcurrentDictionary<string, TradingProfile> _appliedProfiles = new();
+    internal TradingProfile Profile(string market) => Volatile.Read(ref _preferences).Profile(market);
+    internal string ProfileStatus => string.Join("\n", new[] { "Stock", "OFuture" }.Select(m =>
+    {
+        var current = _appliedProfiles.GetValueOrDefault(m);
+        var next = Profile(m);
+        return (m == "Stock" ? "국내주식" : "해외선물") + $" 적용 {current?.Description ?? "대기"}" +
+            (current == next ? "" : $" → 다음 분석 {next.Description}");
+    }));
+
+    internal void UpdatePreferences(SupervisorCodexSettings next)
+    {
+        lock (_settingsGate)
+        {
+            var revised = next.Revise(_preferences);
+            _store.SaveCodexSettings(revised);
+            Volatile.Write(ref _preferences, revised);
+            _feedCoordinator?.RestrictExploration(Accounts.Where(a=>Profile(a.Market).Horizon=="Scalp")
+                .Select(a=>a.Market).ToArray());
+            foreach (var (key,w) in _watches)
+                if (!w.Protecting && !CurrentProfile(w.Plan,key.Market)) _watches.TryRemove(key,out _);
+        }
+        WakeExecution();
+    }
+
+    private bool CurrentProfile(SupervisorPlan plan, string market) =>
+        Profile(market) is { Valid: true } profile && (plan.Profile ?? TradingProfile.Default) == profile;
+
+    internal IReadOnlyCollection<SupervisorStrategy> Strategies => _catalog.Strategies.Values.Concat(RealtimeStrategies.All).ToArray();
     internal SupervisorAccount[] Accounts => Volatile.Read(ref _settings).Accounts;
     internal bool AnalysisEnabled => Volatile.Read(ref _settings) is { Analysis: not null } options && IsCurrent(options);
     internal MonitoringDecisionJournal Monitoring { get; }
@@ -106,7 +155,7 @@ internal sealed partial class MarketSupervisor : IDisposable
     internal bool IsMonitoringCurrent(MonitoringDecision decision)
     {
         var config = Volatile.Read(ref _settings);
-        return config.Analysis is { } analysis && analysis.StartedAt <= decision.StartedAtUtc && IsAnalysisCurrent(config)
+        return (decision.Profile == null || decision.Profile == Profile(decision.Market)) && config.Analysis is { } analysis && analysis.StartedAt <= decision.StartedAtUtc && IsAnalysisCurrent(config)
             && config.Accounts.Any(a => a.Market == decision.Market && MonitoringDecisionJournal.Key(a) == decision.AccountKey)
             && Monitoring.IsActive(decision);
     }
@@ -291,7 +340,12 @@ internal sealed partial class MarketSupervisor : IDisposable
             if (!ReferenceEquals(previous.Analysis, analysis))
             {
                 if (previous.Analysis != null) Monitoring.Interrupted(previous.Accounts);
+                _controls.Sync(-1,[],false);
+                _limitCandidates.Clear();
                 Monitoring.Reset();
+                _appliedProfiles.Clear();
+                _deadlines.Clear();
+                _watches.Clear();
                 previous.Analysis?.Cancellation.Cancel();
                 previous.Analysis?.Cancellation.Dispose();
                 _conditions.Clear();
@@ -320,6 +374,8 @@ internal sealed partial class MarketSupervisor : IDisposable
             SetMessage("AI 분석 중지");
             if (previous.Analysis != null) Monitoring.Interrupted(previous.Accounts);
             Monitoring.Reset();
+            _watches.Clear();
+            _controls.Sync(-1,[],false);
             _conditions.Clear();
             _reviewQueue.Clear();
             _reviewTimes.Clear();
@@ -358,16 +414,24 @@ internal sealed partial class MarketSupervisor : IDisposable
         {
             _feedCoordinator.BarCompleted += OnCompletedBar;
             _feedCoordinator.LiveTickObserved += OnLiveTick;
+            _feedCoordinator.Sample += OnSample;
         }
         if (_accountService is not null)
         {
             _accountService.StockBrokerEventObserved += OnStockBrokerEvent;
             _accountService.StockBalanceRefreshRequested += OnBalanceRefresh;
         }
-        if (_lab is not null) _ = Task.Run(() => LabLoopAsync(_stop.Token));
-        _ = Task.Run(() => AnalysisLoopAsync(_stop.Token));
-        _ = Task.Run(() => ReviewLoopAsync(_stop.Token));
-        _ = Task.Run(() => ExecutionLoopAsync(_stop.Token));
+        _workers =
+        [
+            _lab == null ? Task.CompletedTask : Task.Run(() => LabLoopAsync(_stop.Token)),
+            Task.Run(() => ConsumeProtectionAsync(_stop.Token)),
+            Task.Run(() => ConsumeSamplesAsync(_stop.Token)),
+            Task.Run(() => ConsumeNoticesAsync(_stop.Token)),
+            Task.Run(() => SaveTapeAsync(_stop.Token)),
+            Task.Run(() => AnalysisLoopAsync(_stop.Token)),
+            Task.Run(() => ReviewLoopAsync(_stop.Token)),
+            Task.Run(() => ExecutionLoopAsync(_stop.Token))
+        ];
     }
 
     private void OnCompletedBar(string market, string symbol, int intervalMinutes, SupervisorBar completed)
@@ -383,6 +447,22 @@ internal sealed partial class MarketSupervisor : IDisposable
         var options = Volatile.Read(ref _settings);
         if (!options.Auto || !IsCurrent(options)) return;
 
+        if (!_protectionTicks.Writer.TryWrite((options,market,symbol,price,observedAt)))
+            MarkLost(market);
+    }
+
+    private async Task ConsumeProtectionAsync(CancellationToken token)
+    {
+        await foreach (var (options,market,symbol,price,observedAt) in _protectionTicks.Reader.ReadAllAsync(token))
+        {
+            if (!IsCurrent(options)) continue;
+            try { CheckProtectionTick(market,symbol,price,observedAt); }
+            catch (Exception error) { MarkLost(market); Report("보호 시세 처리",error); }
+        }
+    }
+
+    private void CheckProtectionTick(string market, string symbol, decimal price, DateTimeOffset observedAt)
+    {
         foreach (var ((accountKey, instId), snapshot) in _positionSnapshots)
         {
             if (!_activeInstruments.TryGetValue((accountKey, instId), out var inst) ||
@@ -391,11 +471,14 @@ internal sealed partial class MarketSupervisor : IDisposable
             if (snapshot.Position.LongQuantity <= 0 && snapshot.Position.ShortQuantity <= 0)
                 continue;
 
+            if (!Accounts.Any(a=>a.Key==accountKey)) continue;
             var updatedProt = _orderManager.UpdateAndGetProtection(accountKey, instId, snapshot.Position, price, observedAt);
-            _positionSnapshots[(accountKey, instId)] = (snapshot.Position, updatedProt);
-            var tickSize = market == "Stock" ? SupervisorOrderRules.StockTick(price, inst.IsEtf) : 0.01m;
+            _positionSnapshots.TryUpdate((accountKey, instId),(snapshot.Position,updatedProt),snapshot);
+            var tickSize = market == "Stock" ? SupervisorOrderRules.StockTick(price, inst.IsEtf) :
+                inst.MasterTick > 0 ? inst.MasterTick : 0.01m;
             if (_orderManager.CheckProtectiveStop(snapshot.Position, updatedProt, price, tickSize) is not null)
             {
+                _urgentProtection.TryAdd(accountKey,observedAt);
                 var prev = Volatile.Read(ref _lastTickWakeTicks);
                 if (observedAt.UtcTicks - prev >= TimeSpan.FromSeconds(2).Ticks &&
                     Interlocked.CompareExchange(ref _lastTickWakeTicks, observedAt.UtcTicks, prev) == prev)
@@ -418,45 +501,10 @@ internal sealed partial class MarketSupervisor : IDisposable
 
     private void OnStockBrokerEvent(object? sender, StockBrokerOrderEvent update)
     {
-        var options = Volatile.Read(ref _settings);
-        if (!IsCurrent(options)) return;
-        var matchedAccount = options.Accounts.FirstOrDefault(a =>
-            a.Market == "Stock" &&
-            string.Equals(a.Number.Replace("-", ""), update.Account.Replace("-", ""), StringComparison.Ordinal));
-        if (matchedAccount is null) return;
-        _accounts.Invalidate(matchedAccount.Key);
-
         var symbol = update.Symbol.Length == 7 && update.Symbol[0] == 'A' ? update.Symbol[1..] : update.Symbol;
-        foreach (var (key, inst) in _activeInstruments)
-        {
-            if (key.Account != matchedAccount.Key || !string.Equals(inst.Symbol, symbol, StringComparison.OrdinalIgnoreCase))
-                continue;
-            var stored = _store.LastOrder(key.Account, key.Instrument);
-            if (stored is null) continue;
-            var ordNo = update.OrderNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            var orgNo = update.OriginalOrderNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            if (stored.BrokerNumber == ordNo || stored.BrokerNumber == orgNo)
-            {
-                var nextState = update.Code switch
-                {
-                    "SC1" => "reconciled",
-                    "SC3" => "cancelled",
-                    "SC4" => "rejected",
-                    _ => stored.State
-                };
-                if (nextState != stored.State)
-                    _store.RecordOrder(stored with { State = nextState, BrokerNumber = ordNo });
-                if (update.Code == "SC1" && update.Price > 0 && update.Quantity > 0)
-                {
-                    Monitoring.Record(matchedAccount, inst.Id, "체결", update.Side == "2" ? "매수 체결" : "매도 체결");
-                    RecordChartEvent("Stock", symbol, update.Price, update.Quantity,
-                        update.Side == "2" ? "BUY" : "SELL",
-                        OFutureChartEventKind.Entry, stored.StrategyId ?? "AI", $"실체결 #{update.ExecutionNumber}");
-                }
-            }
-        }
-
-        WakeExecution();
+        EnqueueNotice(new("Stock",update.Account,symbol,update.TradeDate,update.Code,
+            update.OrderNumber.ToString(),update.OriginalOrderNumber.ToString(),update.ExecutionNumber.ToString(),
+            update.Quantity,update.Price,update.Side,update.Code == "SC4",_clock.GetUtcNow()));
     }
 
     private void OnTrade(OperationTrade trade)
@@ -492,65 +540,80 @@ internal sealed partial class MarketSupervisor : IDisposable
             catch (Exception ex) { Report($"{account.Market} 정기 분석", ex); }
         }
 
-        while (!token.IsCancellationRequested)
+        try { await RunLoopAsync().ConfigureAwait(false); }
+        finally { await Task.WhenAll(running.Values).ConfigureAwait(false); }
+
+        async Task RunLoopAsync()
         {
-            try
+            while (!token.IsCancellationRequested)
             {
-                var config = Volatile.Read(ref _settings);
-                if (config.Analysis is { } analysis && IsAnalysisCurrent(config))
+                try
                 {
-                    var now = _clock.GetUtcNow();
-                    var requested = Interlocked.Exchange(ref _runAnalysis, 0) != 0;
-                    if (requested)
+                    var config = Volatile.Read(ref _settings);
+                    if (config.Analysis is { } analysis && IsAnalysisCurrent(config))
                     {
-                        pending.Clear();
-                        foreach (var account in config.Accounts) pending[account.Key] = now;
-                    }
-                    var due = config.Accounts.Where(account =>
-                        running.GetValueOrDefault(account.Key)?.IsCompleted != false &&
-                        (pending.ContainsKey(account.Key) || now - _analyzed.GetValueOrDefault(account.Key) >= TimeSpan.FromMinutes(5))).ToArray();
-                    if (due.Length > 0)
-                    {
-                        using var run = CancellationTokenSource.CreateLinkedTokenSource(token, analysis.Token);
-                        try
+                        var now = _clock.GetUtcNow();
+                        var requested = Interlocked.Exchange(ref _runAnalysis, 0) != 0;
+                        if (requested)
                         {
-                            foreach (var account in due) Monitoring.UpdateStage(account.Market, "시장 탐색 중");
-                            var universe = await _broker.ReadUniverseAsync(run.Token).ConfigureAwait(false);
-                            if (!IsAnalysisCurrent(config)) continue;
-                            Volatile.Write(ref _universe, universe);
-                            foreach (var account in due)
+                            pending.Clear();
+                            foreach (var account in config.Accounts) pending[account.Key] = now;
+                        }
+                        var due = config.Accounts.Where(account =>
+                            running.GetValueOrDefault(account.Key)?.IsCompleted != false &&
+                            (pending.ContainsKey(account.Key) || now - _analyzed.GetValueOrDefault(account.Key) >= TimeSpan.FromMinutes(5))).ToArray();
+                        if (due.Length > 0)
+                        {
+                            using var run = CancellationTokenSource.CreateLinkedTokenSource(token, analysis.Token);
+                            try
                             {
-                                if (!IsAnalysisCurrent(config)) break;
-                                var queuedAt = pending.Remove(account.Key, out var at) ? at :
-                                    _analyzed.TryGetValue(account.Key, out var previous) ? previous.AddMinutes(5) : now;
-                                running[account.Key] = RunAccountAsync(config, account, universe with { RequestedAt = queuedAt });
+                                foreach (var account in due) Monitoring.UpdateStage(account.Market, "시장 탐색 중");
+                                var universe = await _broker.ReadUniverseAsync(run.Token).ConfigureAwait(false);
+                                if (!IsAnalysisCurrent(config)) continue;
+                                Volatile.Write(ref _universe, universe);
+                                var scalpMarkets = config.Accounts.Select(a => a.Market)
+                                    .Where(m => Profile(m).Horizon == "Scalp").ToArray();
+                                foreach (var key in _limitCandidates.Where(p=>p.Value<=now).Select(p=>p.Key))
+                                    _limitCandidates.TryRemove(key,out _);
+                                var nearLimit = universe.Instruments.Values.Where(i=>i.Market=="Stock" &&
+                                    _limitCandidates.ContainsKey(i.Symbol)).Take(5);
+                                _feedCoordinator?.Explore(scalpMarkets,nearLimit.Concat(universe.Candidates
+                                    .OrderByDescending(c=>c.IsWatchlist).ThenByDescending(c=>c.ChangePercent).Select(c=>c.Instrument)));
+                                foreach (var account in due)
+                                {
+                                    if (!IsAnalysisCurrent(config)) break;
+                                    var queuedAt = pending.Remove(account.Key, out var at) ? at :
+                                        _analyzed.TryGetValue(account.Key, out var previous) ? previous.AddMinutes(5) : now;
+                                    running[account.Key] = RunAccountAsync(config, account, universe with { RequestedAt = queuedAt });
+                                }
+                                WakeExecution();
+                                NotifyStateChanged();
                             }
-                            WakeExecution();
-                            NotifyStateChanged();
-                        }
-                        catch (OperationCanceledException) when (!token.IsCancellationRequested && run.IsCancellationRequested) { }
-                        catch (Exception) when (!IsAnalysisCurrent(config)) { }
-                        catch
-                        {
-                            foreach (var account in due) Monitoring.UpdateStage(account.Market, "시장 탐색 실패");
-                            throw;
+                            catch (OperationCanceledException) when (!token.IsCancellationRequested && run.IsCancellationRequested) { }
+                            catch (Exception) when (!IsAnalysisCurrent(config)) { }
+                            catch
+                            {
+                                foreach (var account in due) Monitoring.UpdateStage(account.Market, "시장 탐색 실패");
+                                throw;
+                            }
                         }
                     }
+                    await Task.Delay(TimeSpan.FromSeconds(2), _clock, token).ConfigureAwait(false);
                 }
-                await Task.Delay(TimeSpan.FromSeconds(2), _clock, token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
-            catch (Exception ex)
-            {
-                Report("시장 탐색", ex);
-                try { await Task.Delay(TimeSpan.FromSeconds(20), _clock, token).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+                catch (Exception ex)
+                {
+                    Report("시장 탐색", ex);
+                    try { await Task.Delay(TimeSpan.FromSeconds(20), _clock, token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+                }
             }
         }
     }
 
     private async Task AnalyzeAsync(Settings config, SupervisorAccount account, SupervisorUniverse universe, CancellationToken token)
     {
+        var profile = Profile(account.Market);
         var started = _clock.GetUtcNow();
         _analyzed[account.Key] = started;
         _analyzingAccounts[account.Key] = 1;
@@ -572,6 +635,7 @@ internal sealed partial class MarketSupervisor : IDisposable
                 lock (_settingsGate)
                 {
                     if (token.IsCancellationRequested || !IsAnalysisCurrent(config) || state.Epoch != config.Epoch) return;
+                    if (Profile(account.Market) != profile || values.Any(p => !CurrentProfile(p, account.Market))) return;
                     var now = _clock.GetUtcNow();
                     var existing = _store.Plans(account.Key).ToDictionary(p => p.Selection.InstrumentId);
                     // A newer event review wins only for its own instrument.
@@ -588,12 +652,13 @@ internal sealed partial class MarketSupervisor : IDisposable
                     {
                         // Keep the latest stored version of streamed decisions, including subsequent reviews.
                         foreach (var (id, prior) in existing)
-                            if (applied.Contains(id) || prior.IssuedAt >= started ||
-                                HasRecheck(config, account, prior) && universe.Instruments.ContainsKey(id))
+                            if (CurrentProfile(prior,account.Market) && (applied.Contains(id) || prior.IssuedAt >= started ||
+                                HasRecheck(config, account, prior) && universe.Instruments.ContainsKey(id)))
                                 planned.TryAdd(id, prior);
                     }
                     if (token.IsCancellationRequested || !IsAnalysisCurrent(config)) return;
                     _store.SavePlans(account.Key, planned.Values, replaceAll: final);
+                    _appliedProfiles[account.Market] = profile;
                     foreach (var p in fresh)
                     {
                         applied.Add(p.Selection.InstrumentId);
@@ -619,6 +684,7 @@ internal sealed partial class MarketSupervisor : IDisposable
             var input = universe with
             {
                 CompareResearch = !config.Auto, ReadMonitoring = Monitoring.Context,
+                FeedContextFor = _controls.Context,
                 OnPlansReady = batch => Apply(batch, final: false)
             };
             var values = await _analyst.PlanAsync(state, input, token).ConfigureAwait(false);
@@ -657,9 +723,13 @@ internal sealed partial class MarketSupervisor : IDisposable
                         prior.Orders.Any(o => o.Remaining > 0) || _store.HasUnresolvedOrder(a.Key)))
                     {
                         if (!IsCurrent(config)) break;
-                        var active = await ProcessAccountAsync(config, universe, account, token).ConfigureAwait(false);
-                        feedTargets.AddRange(active);
+                        var gate = AccountLock(account.Key);
+                        await gate.WaitAsync(token).ConfigureAwait(false);
+                        try { feedTargets.AddRange(await ProcessAccountAsync(config, universe, account, token).ConfigureAwait(false)); }
+                        finally { gate.Release(); }
                     }
+                    if (!IsCurrent(config)) continue;
+                    SyncWatches(config,feedTargets);
                     _feedCoordinator?.SyncActiveInstruments(feedTargets);
                     NotifyStateChanged();
                 }
@@ -670,13 +740,16 @@ internal sealed partial class MarketSupervisor : IDisposable
                         if (!ReferenceEquals(config,_settings)) continue;
                         if (config.Analysis is not null) StopAnalysis();
                         _feedCoordinator?.ClearResearch();
+                        _controls.Sync(-1,[],false);
                         _feedCoordinator?.SyncActiveInstruments([]);
                         SetMessage("Xing 연결이 변경되었습니다. 계좌를 다시 선택하세요.");
                     }
                     NotifyStateChanged();
                 }
 
-                await WaitExecutionCycleAsync(TimeSpan.FromSeconds(10), token).ConfigureAwait(false);
+                var now = _clock.GetUtcNow();
+                var wake = _deadlines.Values.Where(t=>t>now).Append(now.AddSeconds(10)).Min();
+                await WaitExecutionCycleAsync(wake-now, token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
             catch (Exception ex) { Report("전략 실행", ex); }
@@ -699,9 +772,13 @@ internal sealed partial class MarketSupervisor : IDisposable
         var activeForFeed = new List<SupervisorInstrument>();
         try
         {
+            var urgent = _urgentProtection.GetValueOrDefault(account.Key);
+            if (urgent != default) RecordProtectionWait(account.Market,urgent);
+            var loss = _reconcile.GetValueOrDefault(account.Key);
             var state = await _accounts.ReadAsync(account, token, execution: true,
                 unresolved: _store.HasUnresolvedOrder(account.Key)).ConfigureAwait(false);
             _lastAccountStates[account.Key] = state;
+            _reconcile.TryRemove(new KeyValuePair<string,long>(account.Key,loss));
             var risk = RiskSettings;
             var killSwitch = _orderManager.IsKillSwitchActive(state, risk);
 
@@ -712,13 +789,16 @@ internal sealed partial class MarketSupervisor : IDisposable
                 state.Positions.ContainsKey(row.Symbol)).Select(row => row.Id);
             var observing = !config.Auto && config.Analysis is not null;
             var shadow = observing ? _store.OpenShadowPairs(account.Key).ToDictionary(p => p.Instrument) : [];
-            var ids = shadow.Keys.Concat(plans.Keys).Concat(assignments.Keys).Concat(positions).Distinct().ToArray();
+            var exposed = universe.Instruments.Values.Where(i=>i.Market==account.Market &&
+                state.Orders.Any(o=>o.Symbol==i.Symbol && o.Remaining>0)).Select(i=>i.Id);
+            var ids = positions.Concat(exposed).Concat(shadow.Keys).Concat(plans.Keys).Concat(assignments.Keys).Distinct().ToArray();
 
             foreach (var old in _rows.Keys.Where(row => row.Account == account.Key && !ids.Contains(row.Instrument)).ToArray())
             {
                 _rows.TryRemove(old, out _);
                 _activeInstruments.TryRemove(old, out _);
                 _positionSnapshots.TryRemove(old, out _);
+                _deadlines.TryRemove(old,out _);
             }
 
             foreach (var id in ids)
@@ -735,8 +815,10 @@ internal sealed partial class MarketSupervisor : IDisposable
                 var plan = plans.GetValueOrDefault(id);
                 var assignment = assignments.GetValueOrDefault(id);
                 if (pendingPair is not null || plan is not null && HasRecheck(config,account,plan) || observing && plan?.RuleStrategyId is not null ||
-                    state.Positions.ContainsKey(item.Symbol) || assignment is not null ||
-                    plan?.Selection.Direction is "buy" or "short" or "sell" or "hold")
+                    state.Positions.ContainsKey(item.Symbol) || state.Orders.Any(o=>o.Symbol==item.Symbol && o.Remaining>0) ||
+                    assignment != null && RealtimeStrategies.Find(assignment.StrategyId) == null && Profile(item.Market).Horizon == "Auto" ||
+                    plan != null && CurrentProfile(plan,item.Market) && plan.ExpiresAt > _clock.GetUtcNow() &&
+                    plan.Selection.Direction is "buy" or "short" or "sell" or "hold")
                 {
                     activeForFeed.Add(item);
                 }
@@ -744,7 +826,7 @@ internal sealed partial class MarketSupervisor : IDisposable
                 try
                 {
                     await ProcessInstrumentAsync(config, state, item, plan, assignment, risk, killSwitch, token).ConfigureAwait(false);
-                    if (observing && IsCurrent(config))
+                    if (observing && IsCurrent(config) && (pendingPair != null || plan?.Profile?.Horizon != "Scalp"))
                         await ObserveShadowAsync(config, state, item, plan, pendingPair, token).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (!token.IsCancellationRequested)
@@ -754,6 +836,8 @@ internal sealed partial class MarketSupervisor : IDisposable
                         position, null, null, $"실행 대기 · {ex.Message}", _store.LastOrder(account.Key, id));
                 }
             }
+            if (urgent != default)
+                _urgentProtection.TryRemove(new KeyValuePair<string,DateTimeOffset>(account.Key,urgent));
         }
         catch (Exception ex) when (!token.IsCancellationRequested)
         {
@@ -763,7 +847,7 @@ internal sealed partial class MarketSupervisor : IDisposable
     }
 
     private async Task ProcessInstrumentAsync(Settings config, SupervisorAccountState account, SupervisorInstrument instrument,
-        SupervisorPlan? plan, SupervisorAssignment? assignment, SupervisorRiskSettings risk, bool killSwitch, CancellationToken token)
+        SupervisorPlan? plan, SupervisorAssignment? assignment, SupervisorRiskSettings risk, bool killSwitch, CancellationToken token, Trigger? signal = null)
     {
         var key = (account.Account.Key, instrument.Id);
         var now = _clock.GetUtcNow();
@@ -773,6 +857,18 @@ internal sealed partial class MarketSupervisor : IDisposable
         var pendingBuy = orders.Where(row => row.Side == SupervisorOrderSide.Buy).Sum(row => row.Remaining);
         var pendingSell = orders.Where(row => row.Side == SupervisorOrderSide.Sell).Sum(row => row.Remaining);
         var storedOrder = _store.LastOrder(key.Key, key.Id);
+        if (hasPosition && assignment?.Profile is { Horizon: not "Auto" } held && assignment.FirstFill == null)
+        {
+            var first = storedOrder?.FirstFill ?? storedOrder?.At ?? now;
+            var deadline = assignment.ExitBy;
+            if (held.Horizon == "Scalp" && (deadline == null || first + Policy.MaxHold < deadline))
+                deadline = first + Policy.MaxHold;
+            assignment = assignment with { FirstFill = first, ExitBy = deadline };
+            _store.Assign(assignment);
+        }
+        if ((hasPosition || pendingBuy + pendingSell > 0) && assignment?.ExitBy is { } due)
+            _deadlines[key] = due;
+        else _deadlines.TryRemove(key,out _);
 
         if (SupervisorOrderRules.InFlight(storedOrder))
         {
@@ -785,7 +881,7 @@ internal sealed partial class MarketSupervisor : IDisposable
                 };
                 _store.RecordOrder(storedOrder);
             }
-            else if (now - storedOrder!.At > TimeSpan.FromSeconds(45) && orders.All(o => o.Remaining == 0))
+            else if (storedOrder!.State == "accepted" && storedOrder.SignalId == null && now - storedOrder.At > TimeSpan.FromSeconds(45) && orders.All(o => o.Remaining == 0))
             {
                 // 당일 미체결 목록에 더 이상 남아있지 않고 충분한 대사 시간이 지난 주문은 정리 완료 처리
                 storedOrder = storedOrder with { State = "reconciled" };
@@ -799,7 +895,7 @@ internal sealed partial class MarketSupervisor : IDisposable
             _accounts.Invalidate(key.Key);
             var (managedOrder, actionStatus) = await _orderManager.ManageUnfilledOrderAsync(
                 _broker, account, instrument, position, orders, storedOrder, risk, now,
-                () => IsCurrent(config) && config.Auto, token).ConfigureAwait(false);
+                () => IsCurrent(config) && config.Auto, token, assignment?.ExitBy <= now).ConfigureAwait(false);
             storedOrder = managedOrder;
             if (actionStatus is not null)
             {
@@ -811,12 +907,69 @@ internal sealed partial class MarketSupervisor : IDisposable
             }
         }
 
-        var grace = _analyzingAccounts.ContainsKey(account.Account.Key) ? TimeSpan.FromMinutes(5) : TimeSpan.Zero;
+        var profile = plan?.Profile ?? TradingProfile.Default;
+        var scalp = profile.Horizon == "Scalp";
+        var grace = !scalp && _analyzingAccounts.ContainsKey(account.Account.Key) ? TimeSpan.FromMinutes(5) : TimeSpan.Zero;
         var valid = config.Analysis is { } analysis && plan is not null &&
-            plan.IssuedAt >= analysis.StartedAt && plan.ExpiresAt + grace > now;
+            plan.IssuedAt >= analysis.StartedAt && plan.ExpiresAt + grace > now && CurrentProfile(plan,instrument.Market);
 
-        var requested = valid && plan!.Selection.StrategyId is { } id && _catalog.Strategies.TryGetValue(id, out var selected) &&
-            SupervisorCatalog.Supports(selected, instrument.Market, plan.Selection.Direction) ? selected : null;
+        var requested = valid && plan!.Selection.StrategyId is { } id
+            ? _catalog.Eligible(instrument.Market,profile).FirstOrDefault(s => s.Id == id &&
+                SupervisorCatalog.Supports(s,instrument.Market,plan.Selection.Direction) &&
+                (s.Trigger != "Realtime" || !string.IsNullOrEmpty(plan.RealtimeSource)) &&
+                (plan.PolicyHash == null ? profile == TradingProfile.Default : plan.PolicyHash == _catalog.PolicyHash(s,profile,plan.RealtimeSource)))
+            : null;
+        if (hasPosition && requested?.Trigger == "Realtime") requested = null;
+        if (hasPosition && assignment != null &&
+            ((assignment.Profile ?? TradingProfile.Default) != profile || assignment.Profile?.Horizon is "Day" or "Swing" or "Scalp"))
+            requested = null;
+
+        var blocked = pendingBuy > 0 || pendingSell > 0 || SupervisorOrderRules.InFlight(storedOrder);
+        var watchKey = (instrument.Market,instrument.Symbol);
+        var realtime = requested?.Trigger == "Realtime";
+        if (hasPosition && assignment != null && RealtimeStrategies.Find(assignment.StrategyId) != null)
+        {
+            // Restore the original holding policy even if a new analysis no longer selects this symbol.
+            Watch Protect()
+            {
+                var original = new SupervisorPlan(key.Key, new(key.Id,"hold",assignment.StrategyId,"보유 보호",[]),
+                    assignment.AppliedAt,assignment.ExitBy ?? now,[])
+                    { Profile = assignment.Profile, PolicyHash = assignment.PolicyHash, RealtimeSource = assignment.Source };
+                return new(instrument,original,account.Epoch,_clock) { Protecting = true };
+            }
+            try
+            {
+                var watch = _watches.AddOrUpdate(watchKey,_ => Protect(),(_,old) =>
+                    old.Plan.AccountKey == key.Key && old.Epoch == account.Epoch && old.Item.Id == key.Id &&
+                    old.Plan.PolicyHash == assignment.PolicyHash ? old : Protect());
+                watch.Holding = new(position.LongQuantity > 0 ? 1 : -1,position.AveragePrice,
+                    assignment.EntryLevel ?? position.AveragePrice,assignment.FirstFill ?? now);
+                watch.Protecting = true;
+                watch.PendingEntry = false;
+            }
+            catch (Exception error)
+            {
+                // A damaged strategy snapshot must never disable the holding timer or stop loss.
+                _watches.TryRemove(watchKey,out _);
+                Report("보유 단타 스크립트 복원 실패",error);
+            }
+        }
+        else if (!hasPosition && blocked && storedOrder?.Opening == true && _watches.TryGetValue(watchKey,out var pendingWatch))
+        {
+            // Preserve the warm window for a possible first fill, but issue no new entry signals.
+            pendingWatch.PendingEntry = true;
+        }
+        else if (!realtime || hasPosition || blocked || plan?.Selection.Direction is not ("buy" or "short"))
+            _watches.TryRemove(watchKey,out _);
+        else if (signal == null)
+        {
+            var window = await WindowAsync(instrument,profile,now,token);
+            var watch = _watches.AddOrUpdate(watchKey, _ => new(instrument,plan,account.Epoch,_clock),
+                (_,old) => !old.Protecting && !old.PendingEntry && old.Plan.IssuedAt == plan.IssuedAt && old.Plan.PolicyHash == plan.PolicyHash && old.Invalid == null && old.Epoch == account.Epoch &&
+                    old.Session?.Session == window?.Session && old.Plan.AccountKey == key.Key ? old : new(instrument,plan,account.Epoch,_clock));
+            watch.Session = window;
+        }
+        if (signal != null && (!realtime || !SignalCurrent(signal) || hasPosition || pendingBuy + pendingSell > 0)) return;
 
         // 재시작 후 보유분은 있으나 전략이 미배정된 경우 하락 방어 전략으로 자동 보호 연결
         if (hasPosition && assignment is null && requested is null &&
@@ -827,24 +980,52 @@ internal sealed partial class MarketSupervisor : IDisposable
         }
 
         var switching = requested is not null && (requested.Id != assignment?.StrategyId ||
-            !hasPosition && assignment!.SourceHash != _catalog.SourceHashes[requested.Id]);
-        var blocked = pendingBuy > 0 || pendingSell > 0 || SupervisorOrderRules.InFlight(storedOrder);
+            !hasPosition && (assignment!.SourceHash != (realtime ? RoslynScriptRunner.ComputeHash(plan!.RealtimeSource!) : _catalog.SourceHashes[requested.Id]) ||
+                assignment.Profile != plan?.Profile || assignment.FirstFill != null));
         var currentLivePrice = _feedCoordinator?.LatestPrice(instrument.Market, instrument.Symbol);
-        var protection = _orderManager.UpdateAndGetProtection(key.Key, key.Id, position, currentLivePrice ?? position.AveragePrice, now);
+        var protection = !hasPosition && blocked && storedOrder?.Opening == true
+            ? _store.LoadProtection(key.Key,key.Id)
+            : _orderManager.UpdateAndGetProtection(key.Key, key.Id, position, currentLivePrice ?? position.AveragePrice, now);
         _positionSnapshots[key] = (position, protection);
 
-        void Publish(string status, decimal? observedPrice = null) =>
-            _rows[key] = Status(account, instrument, plan, assignment, position, protection, observedPrice ?? currentLivePrice, status, storedOrder);
-
-        if (switching && !blocked && SupervisorCatalog.CanManage(requested!, position))
+        void Publish(string status, decimal? observedPrice = null)
         {
-            assignment = await _catalog.AssignAsync(key.Key, key.Id, requested!, now, token).ConfigureAwait(false);
-            if (!IsCurrent(config)) return;
+            if (signal != null && signal.Outcome == null) signal.Outcome = status;
+            _rows[key] = Status(account, instrument, plan, assignment, position, protection, observedPrice ?? currentLivePrice, status, storedOrder);
+        }
+
+        if (switching && !blocked && SupervisorCatalog.CanManage(requested!, position) && (!realtime || _broker is IRealtimeSimulation))
+        {
+            assignment = realtime
+                ? new(key.Key,key.Id,requested!.Id,plan!.RealtimeSource!,RoslynScriptRunner.ComputeHash(plan.RealtimeSource!),now)
+                : await _catalog.AssignAsync(key.Key, key.Id, requested!, now, token).ConfigureAwait(false);
+            assignment = assignment with { Profile = requested!.Id == plan?.Selection.StrategyId ? plan.Profile : null,
+                PolicyHash = requested.Id == plan?.Selection.StrategyId ? plan.PolicyHash : null };
+            if (!IsCurrent(config) || !hasPosition && plan != null && !CurrentProfile(plan,instrument.Market)) return;
             _store.Assign(assignment);
             switching = false;
         }
 
-        if (!config.Auto || assignment is null || !_catalog.Strategies.TryGetValue(assignment.StrategyId, out var strategy))
+        if (!hasPosition && blocked && realtime)
+        {
+            Publish("단타 실행 중지 · 미체결 또는 접수 대사 대기");
+            return;
+        }
+        if (!hasPosition && storedOrder?.SignalId != null && !blocked &&
+            now - storedOrder.At < Policy.Cooldown) { Publish("단타 재진입 대기"); return; }
+        if (!hasPosition && realtime && signal == null)
+        {
+            Publish(_watches.TryGetValue(watchKey,out var watch) ? $"단타 관찰 · {Describe(watch)}" : "단타 배정 대기");
+            return;
+        }
+        var strategy = assignment == null ? null : RealtimeStrategies.Find(assignment.StrategyId) ??
+            _catalog.Strategies.GetValueOrDefault(assignment.StrategyId);
+        if (assignment?.ExitBy != null && hasPosition && !config.Auto)
+        {
+            Publish(assignment.ExitBy <= now ? "청산 기한 경과 · 자동주문 꺼짐" : $"자동주문 꺼짐 · 청산 기한 {assignment.ExitBy:O}");
+            return;
+        }
+        if (!config.Auto || assignment is null || strategy == null)
         {
             Publish(blocked ? "미체결 또는 접수 대사 대기" : config.Auto ? "전략 선택 대기" :
                 config.Analysis is null ? "AI 분석 중지" : "분석 전용");
@@ -863,7 +1044,42 @@ internal sealed partial class MarketSupervisor : IDisposable
             return;
         }
 
+        var applied = assignment.Profile ?? TradingProfile.Default;
+        TradingWindow? session = null;
+        if (applied.Horizon != "Auto")
+        {
+            session = signal?.Watch.Session ?? await WindowAsync(instrument,applied,now,token);
+            if (!hasPosition && (session == null || now >= session.EntryUntil ||
+                strategy.Trigger == "Realtime" && (signal == null || _broker is not IRealtimeSimulation)))
+            {
+                Publish("세션·진입 기한 확인 대기");
+                return;
+            }
+            if (hasPosition && (assignment.FirstFill == null || assignment.ExitBy == null))
+            {
+                var first = storedOrder?.FirstFill ?? storedOrder?.At ?? now;
+                assignment = assignment with { FirstFill = first, SessionId = assignment.SessionId ?? session?.Session,
+                    ExitBy = applied.Horizon == "Scalp"
+                        ? new[] { first + Policy.MaxHold, assignment.ExitBy ?? DateTimeOffset.MaxValue }.Min()
+                        : assignment.ExitBy ?? session?.ExitBy(first,applied,Policy) };
+                _store.Assign(assignment);
+            }
+        }
+
         var quote = await ReadSupervisorQuoteAsync(instrument, strategy.IntervalMinutes, token).ConfigureAwait(false);
+        if (signal != null)
+        {
+            if (!SignalCurrent(signal)) return;
+            quote = quote with { LastPrice = signal.Frame.Price, BestBid = signal.Frame.Bid, BestAsk = signal.Frame.Ask,
+                BookObservedAt = signal.Frame.BookAt, ObservedAt = signal.Frame.TradeAt!.Value };
+        }
+        if (!hasPosition && applied.Horizon != "Auto" && instrument.Market == "OFuture" &&
+            (quote.FinalTradeDay == null || MarketTime.FutureZone(instrument.Exchange) is not { } zone ||
+             DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(session!.Flatten,zone).Date) >= quote.FinalTradeDay))
+        {
+            Publish("월물·최종 거래일 확인 대기");
+            return;
+        }
         now = _clock.GetUtcNow();
         protection = _orderManager.UpdateAndGetProtection(key.Key, key.Id, position, quote.LastPrice, now);
         _positionSnapshots[key] = (position, protection);
@@ -875,6 +1091,30 @@ internal sealed partial class MarketSupervisor : IDisposable
         {
             var tickSize = instrument.Market == "Stock" ? SupervisorOrderRules.StockTick(quote.LastPrice, quote.IsFund) : quote.TickSize;
             order = _orderManager.CheckProtectiveStop(position, protection, quote.LastPrice, tickSize);
+            var reverse = applied.Horizon == "Scalp" && _watches.TryGetValue(watchKey,out var currentWatch) &&
+                currentWatch is { Protecting: true, Invalid: null, Frame: { } latest } && latest.ValidUntil > now &&
+                latest.Direction == (position.LongQuantity > 0 ? -1 : 1);
+            var stalled = applied.Horizon == "Scalp" && assignment.FirstFill is { } filled &&
+                now >= filled.AddSeconds(45) && position.AveragePrice > 0 &&
+                (position.LongQuantity > 0 ? quote.BestBid > 0 && quote.BestBid <= position.AveragePrice :
+                    quote.BestAsk >= position.AveragePrice);
+            if (applied.Horizon == "Scalp" && (order != null || reverse || stalled || assignment.ExitBy <= now) &&
+                (quote.ObservedAt > now || now-quote.ObservedAt > Policy.MaxTradeAge ||
+                 quote.BookObservedAt is not { } observed || observed > now || now-observed > Policy.MaxBookAge ||
+                 quote.BestBid <= 0 || quote.BestAsk <= quote.BestBid))
+            {
+                Publish("단타 미청산 · 신선한 양방향 호가 대기");
+                return;
+            }
+            if (order == null && (reverse || stalled || assignment.ExitBy <= now ||
+                applied.Horizon == "Swing" && instrument.Market == "OFuture" &&
+                (quote.EntryMargin <= 0 || quote.FinalTradeDay == null || session == null)))
+            {
+                var buy = position.ShortQuantity > 0;
+                order = new SupervisorScriptOrder(buy ? SupervisorOrderSide.Buy : SupervisorOrderSide.Sell,
+                    buy ? position.ShortQuantity : position.SellableQuantity, buy ? quote.BestAsk : quote.BestBid)
+                    { Tag = assignment.ExitBy <= now ? "holding-deadline" : reverse ? "strategy-invalidated" : stalled ? "no-progress" : "session-risk" };
+            }
             isProtectiveStop = order is not null;
         }
 
@@ -882,12 +1122,12 @@ internal sealed partial class MarketSupervisor : IDisposable
         SupervisorBar? decisionBar = quote.Bars.LastOrDefault();
         if (!isProtectiveStop)
         {
-            if (decisionBar is not { } bar || now - bar.ClosedAt > TimeSpan.FromMinutes(strategy.IntervalMinutes + 2))
+            if (signal == null && (decisionBar is not { } bar || now - bar.ClosedAt > TimeSpan.FromMinutes(strategy.IntervalMinutes + 2)))
             {
                 Publish("최신 완성봉 대기", quote.LastPrice);
                 return;
             }
-            if (storedOrder?.Bar >= bar.ClosedAt.UtcTicks)
+            if (signal == null && storedOrder?.Bar >= decisionBar!.ClosedAt.UtcTicks)
             {
                 Publish("완성봉 처리 완료", quote.LastPrice);
                 return;
@@ -902,10 +1142,19 @@ internal sealed partial class MarketSupervisor : IDisposable
                 BestBid = quote.BestBid,
                 BestAsk = quote.BestAsk
             };
-            order = await _catalog.EvaluateAsync(assignment, input, token).ConfigureAwait(false);
+            if (signal != null)
+            {
+                var buy = signal.Frame.Direction > 0;
+                if (buy ? !input.CanEnterLong : !input.CanEnterShort) return;
+                var limit = buy ? quote.BestAsk : quote.BestBid;
+                order = new(buy ? SupervisorOrderSide.Buy : SupervisorOrderSide.Sell,1,limit)
+                { AutoSize = true, StopLossPrice = limit + (buy ? -3 : 3) * quote.TickSize, Tag = assignment.StrategyId };
+            }
+            else if (strategy.Trigger != "Realtime")
+                order = await _catalog.EvaluateAsync(assignment, input, token).ConfigureAwait(false);
             if (input.RecordedTraces.Count > 0)
             {
-                RecordChartTrace(instrument, assignment.StrategyId, decisionBar.ClosedAt, input.RecordedTraces.ToArray());
+                RecordChartTrace(instrument, assignment.StrategyId, decisionBar!.ClosedAt, input.RecordedTraces.ToArray());
             }
             if (order is null)
             {
@@ -916,6 +1165,7 @@ internal sealed partial class MarketSupervisor : IDisposable
             if (!hasPosition)
             {
                 // Never size or send an entry from a cached flat snapshot.
+                if (signal != null) signal.Preflight = _clock.GetUtcNow();
                 var (fresh, current) = await _accounts.PreflightAsync(account.Account, token).ConfigureAwait(false);
                 accountCurrent = current;
                 if (!current() || fresh.Epoch != config.Epoch || fresh.Account.Key != key.Key || fresh.TradeDay != account.TradeDay ||
@@ -956,38 +1206,71 @@ internal sealed partial class MarketSupervisor : IDisposable
         }
 
         var opening = position.LongQuantity == 0 && position.ShortQuantity == 0;
-        var barStamp = isProtectiveStop
+        var barStamp = isProtectiveStop || signal != null
             ? Math.Max((storedOrder?.Bar ?? 0) + 1, _clock.GetUtcNow().UtcTicks)
             : decisionBar!.ClosedAt.UtcTicks;
 
-        bool Current() => IsCurrent(config) && config.Auto && _clock.GetUtcNow() - account.ObservedAt < TimeSpan.FromMinutes(2) &&
+        bool Current() => IsCurrent(config) && config.Auto &&
+            (applied.Horizon != "Scalp" || _clock.GetUtcNow()-quote.ObservedAt <= Policy.MaxTradeAge &&
+                _clock.GetUtcNow()-quote.BookObservedAt <= Policy.MaxBookAge) && _clock.GetUtcNow() - account.ObservedAt < TimeSpan.FromMinutes(2) &&
             _clock.GetUtcNow() - quote.ObservedAt < TimeSpan.FromMinutes(2) &&
-            (!opening || accountCurrent?.Invoke() == true && SupervisorOrderRules.FutureBookAllowsEntry(_feedCoordinator?.WithLatestBook(quote) ?? quote, _clock.GetUtcNow()) &&
-             risk == RiskSettings && !killSwitch && plan is not null && plan.ExpiresAt + grace > _clock.GetUtcNow() &&
+            (!opening || !_reconcile.ContainsKey(key.Key) && !_urgentProtection.ContainsKey(key.Key) &&
+             accountCurrent?.Invoke() == true && SupervisorOrderRules.FutureBookAllowsEntry(_feedCoordinator?.WithLatestBook(quote) ?? quote, _clock.GetUtcNow()) &&
+             risk == RiskSettings && !killSwitch && plan is not null && CurrentProfile(plan,instrument.Market) &&
+             (session == null || _clock.GetUtcNow() < session.EntryUntil) &&
+             (signal == null || SignalCurrent(signal)) && plan.ExpiresAt + grace > _clock.GetUtcNow() &&
              _store.Plans(key.Key).Any(row => row.Selection.InstrumentId == key.Id && row.IssuedAt == plan.IssuedAt));
 
         if (!Current()) return;
 
         storedOrder = new(key.Key, key.Id, barStamp, _clock.GetUtcNow(), order!, null, "pending")
-        { StrategyId = assignment.StrategyId, SourceHash = assignment.SourceHash, PlanIssuedAt = plan?.IssuedAt };
-        if (!_store.Reserve(storedOrder)) return;
+        { StrategyId = assignment.StrategyId, SourceHash = assignment.SourceHash, PlanIssuedAt = plan?.IssuedAt, Opening = opening, SignalId = signal?.SignalId,
+            TradingDay = instrument.Market == "Stock" ? _clock.GetUtcNow().ToOffset(TimeSpan.FromHours(9)).ToString("yyyyMMdd") :
+                session?.Session.Split('/')[0].Replace("-","") };
+        if (signal == null)
+        {
+            if (!_store.Reserve(storedOrder)) return;
+        }
+        else
+        {
+            storedOrder = _store.ReserveSignal(storedOrder);
+            if (storedOrder == null) return;
+        }
         try
         {
+            if (opening && session != null)
+            {
+                var reference = signal?.Frame.Windows.FirstOrDefault(w=>w.Seconds==10);
+                var level = reference == null ? (decimal?)null :
+                    (assignment.StrategyId == RealtimeStrategies.PullbackId) == (signal!.Frame.Direction > 0)
+                        ? reference.Low : reference.High;
+                assignment = assignment with { SessionId = session.Session, ExitBy = session.Flatten, EntryLevel = level };
+                _store.Assign(assignment);
+                _deadlines[key] = session.Flatten;
+            }
+            if (!Current()) { storedOrder = storedOrder with { State = "unsent" }; return; }
+            var dispatch = _clock.GetUtcNow();
             var response = await _broker.SubmitAsync(account, quote, order!, Current, token).ConfigureAwait(false);
+            if (signal != null)
+            {
+                if (response.Attempted) signal.Dispatch = dispatch;
+                signal.Outcome = response.BrokerNumber != null ? "접수" : response.Attempted ? "응답 불명" : "미전송";
+            }
             storedOrder = storedOrder with
             {
                 BrokerNumber = response.BrokerNumber,
                 State = response.BrokerNumber is not null ? "accepted" : response.Attempted ? "unknown" : "unsent"
             };
 
+            if (signal != null && storedOrder.State is "accepted" or "unknown")
+                signal.Watch.PendingEntry = true;
             if (storedOrder.State == "accepted")
             {
                 Monitoring.Record(account.Account, instrument.Id, "주문 접수",
                     order!.Side == SupervisorOrderSide.Buy ? "매수 접수" : "매도 접수");
                 if (opening)
                     _orderManager.RecordEntryProtection(key.Key, key.Id, order!.LimitPrice, order, _clock.GetUtcNow());
-                else
-                    _store.RemoveProtection(key.Key, key.Id);
+                // Keep protection until the account confirms that the exit actually filled.
 
                 RecordChartEvent(
                     instrument.Market,
@@ -1004,6 +1287,7 @@ internal sealed partial class MarketSupervisor : IDisposable
         }
         catch
         {
+            if (signal != null) signal.Outcome = "응답 불명";
             storedOrder = storedOrder with { State = "unknown" };
             throw;
         }
@@ -1066,7 +1350,7 @@ internal sealed partial class MarketSupervisor : IDisposable
         decimal? lastPrice, string state, SupervisorSubmission? order) =>
         new(instrument.Id, instrument.Name, account.Account.Label, plan?.Selection.Direction ?? "watch", plan?.Selection.Reason ?? "운용안 대기",
             plan?.ExpiresAt, assignment?.StrategyId, state, order is null ? null :
-            $"{order.Order.Side} {order.Order.Quantity} @ {order.Order.LimitPrice} · {order.BrokerNumber ?? order.State}",
+            $"{order.Order.Side} {order.Order.Quantity} @ {order.Order.LimitPrice} · {order.State} · 체결 {order.Filled}",
             position is null || (position.LongQuantity == 0 && position.ShortQuantity == 0)
                 ? "보유 없음"
                 : $"매수 {position.LongQuantity} · 매도 {position.ShortQuantity} (평단 {position.AveragePrice:G8})",
@@ -1100,13 +1384,24 @@ internal sealed partial class MarketSupervisor : IDisposable
         NotifyStateChanged();
     }
 
+    public async ValueTask DisposeAsync()
+    {
+        Dispose();
+        try { await Task.WhenAll(_workers).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
+        try { await Task.WhenAll(_signalJobs.Keys).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
+    }
+
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed,1) != 0) return;
         if (_market is not null) _market.TradeObserved -= OnTrade;
         if (_feedCoordinator is not null)
         {
             _feedCoordinator.BarCompleted -= OnCompletedBar;
             _feedCoordinator.LiveTickObserved -= OnLiveTick;
+            _feedCoordinator.Sample -= OnSample;
         }
         if (_accountService is not null)
         {
@@ -1114,6 +1409,7 @@ internal sealed partial class MarketSupervisor : IDisposable
             _accountService.StockBalanceRefreshRequested -= OnBalanceRefresh;
         }
         _stop.Cancel();
+        _controls.Sync(-1,[],false);
         StopAnalysis();
         _executionSignal.Dispose();
     }

@@ -404,7 +404,7 @@
                         <DataGridTextColumn Header="국면" Binding="{Binding Regime}" Width="*"/>
                         <DataGridTextColumn Header="시장" Binding="{Binding Markets}" Width="*" MinWidth="108"/>
                         <DataGridTextColumn Header="지원 방향" Binding="{Binding Directions}" Width="Auto"/>
-                        <DataGridTextColumn Header="봉 주기(분)" Binding="{Binding IntervalMinutes}" Width="Auto"/>
+                        <DataGridTextColumn Header="평가 주기" Binding="{Binding Trigger}" Width="Auto"/>
                         <DataGridTextColumn Header="파일" Binding="{Binding File}" Width="1.4*" MinWidth="120"/>
                     </DataGrid.Columns>
                 </DataGrid>

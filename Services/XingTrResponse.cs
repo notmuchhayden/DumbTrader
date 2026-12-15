@@ -50,9 +50,16 @@ internal sealed class XingTrResponse
 
 internal static class XingTrInput
 {
+    // Older KRX-only t8412 schemas have no market selector.
+    internal static bool LegacyMinuteField(string block, string field, XingTrResource? resource = null) =>
+        block == "t8412InBlock" && field == "krx_mmk_gubun" &&
+        !(resource ?? XingTrResource.Load("t8412")).Blocks.Single(b => b.Input && b.Name == block)
+            .Fields.Any(f => f.Name == field);
+
     internal static void Set(IXAQueryService query, string block, params (string Field, string Value)[] fields)
     {
         query.ClearBlockdata(block);
-        foreach (var (field, value) in fields) query.SetFieldData(block, field, 0, value);
+        foreach (var (field, value) in fields)
+            if (!LegacyMinuteField(block,field)) query.SetFieldData(block, field, 0, value);
     }
 }

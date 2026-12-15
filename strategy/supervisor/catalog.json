@@ -1,6 +1,7 @@
 [
   {
     "id": "opening-breakout",
+    "allowedHorizons": ["Auto", "Day"],
     "file": "OpeningBreakout.cs",
     "label": "장 초반 변동성 돌파",
     "regime": "장초반 돌파",
@@ -15,6 +16,7 @@
   },
   {
     "id": "trend-long",
+    "allowedHorizons": ["Auto", "Swing"],
     "file": "TrendLong.cs",
     "label": "상승 추세 추종",
     "regime": "상승",
@@ -29,6 +31,7 @@
   },
   {
     "id": "pullback-long",
+    "allowedHorizons": ["Auto", "Swing"],
     "file": "PullbackLong.cs",
     "label": "추세 눌림목 반등",
     "regime": "상승 눌림목",
@@ -57,6 +60,7 @@
   },
   {
     "id": "range",
+    "allowedHorizons": ["Auto", "Day"],
     "file": "Range.cs",
     "label": "박스권 단기 매매",
     "regime": "횡보",
@@ -85,6 +89,7 @@
   },
   {
     "id": "trend-short",
+    "allowedHorizons": ["Auto", "Swing"],
     "file": "TrendShort.cs",
     "label": "해외선물 하락 추세",
     "regime": "하락",
@@ -99,6 +104,7 @@
   },
   {
     "id": "breakout-short",
+    "allowedHorizons": ["Auto", "Day"],
     "file": "BreakoutShort.cs",
     "label": "해외선물 하단 이탈 매도",
     "regime": "하락 돌파",
@@ -127,6 +133,7 @@
   },
   {
     "id": "vwap-reclaim",
+    "allowedHorizons": ["Auto", "Day"],
     "file": "VwapReclaim.cs",
     "label": "VWAP 지지 반등",
     "regime": "수급 지지",
@@ -155,6 +162,7 @@
   },
   {
     "id": "pullback-short",
+    "allowedHorizons": ["Auto", "Swing"],
     "file": "PullbackShort.cs",
     "label": "해외선물 하락 되돌림 매도",
     "regime": "하락 되돌림",

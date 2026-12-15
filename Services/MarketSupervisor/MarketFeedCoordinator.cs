@@ -5,7 +5,7 @@ using DumbTrader.Models;
 
 namespace DumbTrader.Services;
 
-internal sealed class MarketFeedCoordinator : IDisposable
+internal sealed partial class MarketFeedCoordinator : IDisposable
 {
     private const string OwnerName = "supervisor";
 
@@ -65,6 +65,7 @@ internal sealed class MarketFeedCoordinator : IDisposable
     private SupervisorInstrument[] _active = [];
     internal void ClearResearch()
     {
+        Explore([],[]);
         _interest.Clear();
         _analysisInterest.Clear();
         // Keep current-session market data when only the analysis settings change.
@@ -113,6 +114,7 @@ internal sealed class MarketFeedCoordinator : IDisposable
     private int _flushingStockBars;
     private bool _disposed;
 
+    internal event Action<FeedSample>? Sample;
     public event Action<string, string, decimal, DateTimeOffset>? LiveTickObserved;
     public event Action<string, string, int, SupervisorBar>? BarCompleted;
 
@@ -160,11 +162,15 @@ internal sealed class MarketFeedCoordinator : IDisposable
             _recorder?.WatchResearch(targets);
             if (activeInstruments is not null) _active = activeInstruments.ToArray();
             foreach (var row in _analysisInterest.Where(p => p.Value.Until <= _clock.GetUtcNow())) _analysisInterest.TryRemove(row);
-            var desired = _active.Concat(targets).Concat(_analysisInterest.Values.Select(v => v.Item))
-                .GroupBy(i => i.Id, StringComparer.Ordinal)
-                .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-
-            toAdd = desired.Values.Where(i => !_subscribed.ContainsKey(i.Id)).ToArray();
+            var primary = _active.DistinctBy(i=>i.Id).ToDictionary(i=>i.Id,StringComparer.Ordinal);
+            var extras = _analysisInterest.Values.Select(v => v.Item).Concat(targets)
+                .Where(i=>!primary.ContainsKey(i.Id)).DistinctBy(i=>i.Id);
+            if (_scalpMarkets.Length > 0)
+                extras = extras.Take(Math.Max(0,OptionalCapacity-primary.Count-_exploring.Count));
+            var desired = primary.Values.Concat(extras).ToDictionary(i=>i.Id,StringComparer.Ordinal);
+            var now = _clock.GetUtcNow();
+            toAdd = desired.Values.Where(i => !_subscribed.ContainsKey(i.Id) &&
+                _failures.GetValueOrDefault(i.Id).Retry <= now).ToArray();
             toRemove = _subscribed.Values.Where(i => !desired.ContainsKey(i.Id)).ToArray();
 
             foreach (var item in toRemove) _subscribed.Remove(item.Id);
@@ -183,7 +189,7 @@ internal sealed class MarketFeedCoordinator : IDisposable
                 if (item.Market == "OFuture")
                 {
                     _reception.TryRemove(item.Symbol, out _);
-                    _futureExchanges.TryRemove(item.Symbol, out _);
+                    if (!_exploring.ContainsKey((item.Market,item.Symbol))) _futureExchanges.TryRemove(item.Symbol, out _);
                     _futureTimes.TryRemove(item.Symbol, out _);
                 }
                 _latestTicks.TryRemove((item.Market, item.Symbol), out _);
@@ -228,10 +234,28 @@ internal sealed class MarketFeedCoordinator : IDisposable
                         }
                         status.Trade = Subscribe(() => _futureFeed.SubscribeTrade(item.Symbol, OwnerName));
                         status.Book = Subscribe(() => _futureFeed.SubscribeOrderBook(item.Symbol, OwnerName));
+                        if (status.Trade != "등록" || status.Book != "등록")
+                        {
+                            _futureFeed.UnsubscribeTrade(item.Symbol, OwnerName);
+                            _futureFeed.UnsubscribeOrderBook(item.Symbol, OwnerName);
+                            throw new InvalidOperationException("해외선물 부분 구독");
+                        }
                     }
                 }
-                catch { }
+                catch
+                {
+                    lock (_subscriptionGate)
+                    {
+                        _subscribed.Remove(item.Id);
+                        var attempts = Math.Min(6,_failures.GetValueOrDefault(item.Id).Count+1);
+                        _failures[item.Id]=(attempts,_clock.GetUtcNow().AddSeconds((1<<attempts)+Random.Shared.NextDouble()));
+                    }
+                    Interlocked.Increment(ref _failed);
+                    continue;
+                }
+                lock (_subscriptionGate) _failures.Remove(item.Id);
             }
+            lock (_subscriptionGate) Interlocked.Exchange(ref _registered,_subscribed.Count);
         }
 
         var dispatcher = Application.Current?.Dispatcher;
@@ -344,11 +368,16 @@ internal sealed class MarketFeedCoordinator : IDisposable
         var bid = Math.Max(0m, (decimal)data.bidho);
         var ask = Math.Max(0m, (decimal)data.offerho);
         _latestTicks[("Stock", symbol)] = new LiveTick(price, now);
+        if (!data.InvalidCounters && MonitoringTape.StockTime(data.chetime,now) is { } eventTime)
+            Capture("Stock",symbol,price,(decimal)data.drate,data.volume,eventTime);
         ObserveBook(("Stock", symbol), bid, ask, now);
         if (bid > 0 && ask >= bid)
             RecordAnalysisBook("Stock", symbol, bid, ask, MonitoringTape.StockTime(data.chetime, now), now, "체결 호가");
         ObserveReviewBook(("Stock", symbol), bid, ask, MonitoringTape.StockTime(data.chetime, now));
 
+        Sample?.Invoke(new("Stock", symbol, data.FeedCode, MonitoringTape.StockTime(data.chetime, now),
+            now, _clock.GetTimestamp(), price, data.cvolume, data.volume, data.msvolume, data.mdvolume,
+            Invalid: data.InvalidCounters, Status: data.status, Direction: data.cgubun));
         RecordStockMinuteTick(symbol, data, now);
         if (MarketTime.TryTime(TimeZoneInfo.ConvertTime(now, MarketTime.Seoul).ToString("yyyyMMdd"), data.chetime, out var local) &&
             MarketTime.TryUtc(local, MarketTime.Seoul, out var tradedAt))
@@ -364,6 +393,9 @@ internal sealed class MarketFeedCoordinator : IDisposable
         var at = MonitoringTape.StockTime(book.hotime, now);
         var bid = book.bidho10.FirstOrDefault();
         var ask = book.offerho10.FirstOrDefault();
+        Sample?.Invoke(new("Stock", symbol, book.FeedCode, at, now, _clock.GetTimestamp(),
+            Bid: bid, Ask: ask, BidSize: book.bidrem10.FirstOrDefault(), AskSize: book.offerrem10.FirstOrDefault(),
+            Invalid: book.InvalidDepth, Status: book.Auction));
         RecordAnalysisBook("Stock", symbol, bid, ask, at, now, "H1/HA");
         ObserveReviewBook(("Stock", symbol), bid, ask, at);
     }
@@ -383,10 +415,18 @@ internal sealed class MarketFeedCoordinator : IDisposable
         if (_futureExchanges.TryGetValue(symbol, out var exchange))
         {
             if (MonitoringTape.FutureTradeTime(data, exchange) is { } at && at <= now)
+            {
                 _futureTimes[symbol] = at;
+                if (!data.InvalidCounters && double.IsFinite(data.ChangeRate))
+                    Capture("OFuture",symbol,price,(decimal)data.ChangeRate,data.TotalQuantity,at);
+            }
             else
                 _futureTimes.TryRemove(symbol, out _);
         }
+        Sample?.Invoke(new("OFuture", symbol, "OVC",
+            _futureTimes.TryGetValue(symbol, out var occurred) ? occurred : null,
+            now, _clock.GetTimestamp(), price, data.TradeQuantity, data.TotalQuantity, data.BuyTradeQuantity,
+            data.SellTradeQuantity, Invalid: data.InvalidCounters, Direction: data.TradeDirection));
         if (MarketTime.TryTime(data.KoreaDate, data.KoreaTradeTime, out var local) &&
             MarketTime.TryUtc(local, MarketTime.Seoul, out var tradedAt))
             ObserveTrade("OFuture", symbol, price, Math.Max(0, data.TradeQuantity), tradedAt);
@@ -409,6 +449,8 @@ internal sealed class MarketFeedCoordinator : IDisposable
         var eventAt = _futureExchanges.TryGetValue(symbol, out var exchange)
             ? MonitoringTape.FutureBookTime(book.Time, _futureTimes.TryGetValue(symbol, out var at) ? at : null, exchange, now)
             : null;
+        Sample?.Invoke(new("OFuture", symbol, "OVH", eventAt, now, _clock.GetTimestamp(),
+            Bid: bid, Ask: ask, BidSize: book.BidSizes[0], AskSize: book.AskSizes[0], Invalid: book.InvalidDepth));
         RecordAnalysisBook("OFuture", symbol, bid, ask, eventAt, now, "해외선물 호가");
         ObserveReviewBook(("OFuture", symbol), bid, ask, eventAt);
     }

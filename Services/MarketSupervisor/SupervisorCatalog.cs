@@ -13,16 +13,37 @@ internal sealed class SupervisorCatalog
 
     internal SupervisorCatalog(string root)
     {
+        ScalpingPolicy.Observation.Validate();
         _root = Path.GetFullPath(root);
         var strategies = JsonSerializer.Deserialize<SupervisorStrategy[]>(File.ReadAllText(Path.Combine(_root, "catalog.json")),
             JsonSerializerOptions.Web) ?? [];
         if (strategies.Any(item => item is null || string.IsNullOrWhiteSpace(item.Id) || item.IntervalMinutes is < 1 or > 60 ||
             item.Markets is not { Length: > 0 } || item.Directions is not { Length: > 0 } || item.HoldingSides is null ||
-            !File.Exists(ScriptPath(item.File))))
+            item.Trigger != "ClosedBar" || item.AllowedHorizons is not { Length: > 0 } ||
+            item.AllowedHorizons.Any(h => h is not ("Auto" or "Day" or "Swing")) ||
+            RealtimeStrategies.Find(item.Id) != null || !File.Exists(ScriptPath(item.File))))
             throw new InvalidOperationException("전략 카탈로그에 잘못된 등록이 있습니다.");
         Strategies = strategies.ToDictionary(item => item.Id, StringComparer.Ordinal);
         SourceHashes = strategies.ToDictionary(s => s.Id, s => RoslynScriptRunner.ComputeHash(ReadSource(s)), StringComparer.Ordinal);
     }
+
+    internal IEnumerable<SupervisorStrategy> Eligible(string market, TradingProfile profile) =>
+        Strategies.Values.Concat(RealtimeStrategies.All)
+            .Where(s => s.Markets.Contains(market) && profile.Allows(s));
+
+    internal RealtimeRule LoadRealtimeRule(string id = RealtimeStrategies.Id)
+    {
+        var strategy = RealtimeStrategies.Find(id) ?? throw new InvalidDataException("미등록 실시간 전략");
+        return RealtimeRule.Compile(File.ReadAllText(Path.Combine(_root,strategy.File)));
+    }
+
+    internal string PolicyHash(SupervisorStrategy strategy, TradingProfile profile, string? ruleSource = null) =>
+        RoslynScriptRunner.ComputeHash(JsonSerializer.Serialize(new
+        {
+            Version = 1, profile, strategy,
+            Source = strategy.Trigger == "Realtime" ? RealtimeStrategies.Hash + "/" +
+                RoslynScriptRunner.ComputeHash(ruleSource ?? throw new InvalidDataException("단타 스크립트 누락")) : SourceHashes[strategy.Id]
+        }));
 
     internal static SupervisorCatalog? TryLoadDefault()
     {
@@ -72,7 +93,7 @@ internal sealed class SupervisorCatalog
     internal string FullScriptPath(SupervisorStrategy strategy) => ScriptPath(strategy.File);
 
     internal static bool Supports(SupervisorStrategy strategy, string market, string direction) =>
-        strategy.Markets.Contains(market, StringComparer.Ordinal) &&
+        !(market == "Stock" && direction == "short") && strategy.Markets.Contains(market, StringComparer.Ordinal) &&
         strategy.Directions.Contains(direction, StringComparer.Ordinal);
 
     internal static bool CanManage(SupervisorStrategy strategy, SupervisorPosition? position) =>

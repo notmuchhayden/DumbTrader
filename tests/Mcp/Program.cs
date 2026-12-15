@@ -137,6 +137,11 @@ var folder = Path.Combine(Path.GetTempPath(), "DumbTrader.Mcp.Tests." + Guid.New
 Directory.CreateDirectory(folder);
 try
 {
+    if (args is ["--scalping"])
+    {
+        await ScalpingChecks.RunAsync(folder);
+        return;
+    }
     if (args is ["--supervisor"])
     {
         await SupervisorChecks.RunAsync(folder);
