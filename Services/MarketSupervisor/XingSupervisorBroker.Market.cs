@@ -343,6 +343,16 @@ internal sealed partial class XingSupervisorBroker
                 : null)
             .OfType<SupervisorCandidate>().ToArray(), token);
 
+    public async Task<SupervisorCandidate[]> ReadBatchQuotesAsync(SupervisorInstrument[] items, CancellationToken token)
+    {
+        var epoch = RequireEpoch();
+        var symbols = items.ToDictionary(i => i.Symbol, StringComparer.Ordinal);
+        var quotes = items[0].Market == "Stock"
+            ? await StockBatchQuotesAsync(items, symbols, epoch, token).ConfigureAwait(false)
+            : await FutureMoversAsync(items, symbols, epoch, "재분석", token).ConfigureAwait(false);
+        return quotes.Select(q => q with { IsWatchlist = q.Instrument.IsWatchlist, Sources = ["일괄 시세"] }).ToArray();
+    }
+
     private Task<SupervisorCandidate[]> StockBatchQuotesAsync(SupervisorInstrument[] selected,
         Dictionary<string, SupervisorInstrument> markets, long epoch, CancellationToken token) =>
         OnceAsync("t8407", epoch, q => XingTrInput.Set(q, "t8407InBlock",

@@ -15,6 +15,7 @@ internal sealed class MarketResearchTools(BrokerQueryCatalog broker, MarketDataS
         """;
     internal const string Guide = """
         시장 자료 도구 v1. 후보의 InstrumentId를 지정해 필요한 자료만 요청한다. 자료가 부족하거나 시각이 불명확하면 판단을 보류한다. 과거 자료는 실시간 진입 자격이 없다.
+        get_* 조회는 InstrumentId에 candidates[].id 전체를 그대로 복사한다. get_orderbook은 한 종목씩 조회하고 Ids나 Query에 종목을 넣지 않는다. 후보의 orderBook에서 매수·매도와 수신 경과를 먼저 확인한다. 수신 시각과 거래소 기준 시각을 구분한다. 조회 오류 시 toolResults의 validIds에서 올바른 ID를 골라 다시 요청한다.
         get_market_bars, get_data_availability, get_technical_indicators(종가 평균·등락률), get_market_correlation(Ids에 비교할 후보 하나)은 Category=1/5/10/1d, Query=최근 봉 수(2~120), 또는 StartDate와 EndDate(거래소 현지 yyyy-MM-dd, 최대 31일). 기간과 개수를 섞지 않는다.
         get_market_snapshot은 최근 체결, get_orderbook은 호가, get_instrument_info는 계약 명세 또는 Category=sector/nav/alert(국내). get_investor_flow는 국내 종목 순매수(두 날짜 필요) 또는 Category=외국인/기관/개인(시장 원자료). get_market_index, get_sector_strength, get_program_trading, get_trade_flow는 저장된 1분 관측이다. 단위 미확인 값으로 계산하지 않는다.
         """;
@@ -135,8 +136,16 @@ internal sealed class MarketResearchTools(BrokerQueryCatalog broker, MarketDataS
             var book = await service.GetOrderBookAsync(item,ctx,token);
             if (book.Freshness==MarketFreshness.Live || !service.BackfillEnabled ||
                 await service.IsClosedAsync(item,ctx.AsOfUtc,token).ConfigureAwait(false))
-                return Evidence(new { book.Items,book.Reason,freshness=book.Freshness.ToString() },
-                    book.LastEventUtc,received:book.Items.LastOrDefault()?.ReceivedAtUtc);
+            {
+                var depth = book.Items.LastOrDefault();
+                return Evidence(new { book.Items,book.Status,book.Source,book.Reason,freshness=book.Freshness.ToString() },
+                    book.LastEventUtc,received:depth?.ReceivedAtUtc) with
+                {
+                    Book = new(depth?.BidPrices.FirstOrDefault(), depth?.AskPrices.FirstOrDefault(),
+                        depth?.AtUtc, depth?.ReceivedAtUtc, book.Source, $"{book.Status} · {book.Freshness} {book.Reason}")
+                        { Historical = book.Freshness != MarketFreshness.Live }
+                };
+            }
         }
         var id = action switch
         {
@@ -151,8 +160,10 @@ internal sealed class MarketResearchTools(BrokerQueryCatalog broker, MarketDataS
             return Evidence(new { status="Unavailable",reason=id==null ? "UnsupportedMetric" : "LocalOnly" },null);
         var input = new BrokerQueryInput(item.Id,start,end,id=="stock.market_alert" ? query : null);
         var data = await ReadAsync(id,input,ctx.Reserve,token,ctx.Authorized).ConfigureAwait(false);
-        return Evidence(new { data.Status,data.MissingReason,data.AsOfUtc,data.ReceivedAtUtc,data.Source,
+        var queryEvidence = Evidence(new { data.Status,data.MissingReason,data.AsOfUtc,data.ReceivedAtUtc,data.Source,
             data.HasMore, rows=data.Rows.Take(12) },data.AsOfUtc,MonitoringDecisionObservations.Query(data,item,category),data.ReceivedAtUtc);
+        if (action != "get_orderbook") return queryEvidence;
+        return queryEvidence with { Book = SupervisorBook.FromQuery(data) };
     }
 }
 

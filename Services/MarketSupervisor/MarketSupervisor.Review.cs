@@ -112,68 +112,125 @@ internal sealed partial class MarketSupervisor
         _reviewQueue.AddOrUpdate(key, review, (_, old) => old.Conditional && ReferenceEquals(old.Settings.Analysis, config.Analysis) ? old : review);
     }
 
-    private async Task ProcessNextReviewAsync(Settings config, CancellationToken token)
+    private async Task ReviewLoopAsync(CancellationToken token)
     {
-        var next = _reviewQueue.OrderByDescending(p => p.Value.Conditional).ThenBy(p => p.Value.EventAt).FirstOrDefault();
-        if (next.Value is null || !_reviewQueue.TryRemove(next))
-            return;
-        var work = next.Value;
-        if (!ReferenceEquals(config.Analysis, work.Settings.Analysis) || !IsAnalysisCurrent(config))
-            return;
-        var now = _clock.GetUtcNow();
-        var previous = _store.Plans(work.Account.Key).FirstOrDefault(p => p.Selection.InstrumentId == work.Instrument.Id);
-        if (work.Conditional && (previous?.IssuedAt != work.Previous!.IssuedAt || SupervisorStore.ReviewExpiry(work.Previous) <= now))
-            return;
-        var universe = Volatile.Read(ref _universe);
-        if (universe is null || !universe.Instruments.ContainsKey(work.Instrument.Id))
-            return;
-        using var run = CancellationTokenSource.CreateLinkedTokenSource(token, config.Analysis!.Token);
-        Monitoring.UpdateStage(work.Account.Market, "재분석 중");
-        Monitoring.Record(work.Account, work.Instrument.Id, "재분석", work.Conditional ? "조건 충족 후 검토 시작" : "가격 변동 검토 시작");
-        try
+        // One dispatcher owns reservations. A later event for a busy symbol stays queued.
+        var running = new List<(Review[] Items, Task Task)>();
+        while (!token.IsCancellationRequested)
         {
-            await AnalyzeReviewAsync(config, work, universe, previous, run.Token).ConfigureAwait(false);
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), _clock, token).ConfigureAwait(false);
+                running.RemoveAll(r => r.Task.IsCompleted);
+                var config = Volatile.Read(ref _settings);
+                var universe = Volatile.Read(ref _universe);
+                if (universe is null || !IsAnalysisCurrent(config) || running.Count >= 2) continue;
+                var busy = running.SelectMany(r => r.Items).Select(r => (r.Account.Key, r.Instrument.Id)).ToHashSet();
+                var pending = _reviewQueue.ToArray().Where(p => !busy.Contains(p.Key))
+                    .OrderByDescending(p => p.Value.Conditional).ThenBy(p => p.Value.EventAt)
+                    .GroupBy(p => (p.Key.Account, p.Value.Conditional));
+                foreach (var group in pending)
+                {
+                    // Allow a brief burst to coalesce without delaying completed-bar conditions.
+                    if (!group.Key.Conditional && group.Count() < 6 &&
+                        _clock.GetUtcNow() - group.First().Value.EventAt < TimeSpan.FromSeconds(1)) continue;
+                    var batch = new List<Review>();
+                    foreach (var pair in group.Take(6))
+                    {
+                        if (!_reviewQueue.TryRemove(pair)) continue;
+                        var item = pair.Value;
+                        if (!ReferenceEquals(config.Analysis, item.Settings.Analysis) ||
+                            !universe.Instruments.ContainsKey(item.Instrument.Id)) continue;
+                        if (!item.Conditional && item.EventAt - _reviewTimes.GetValueOrDefault(pair.Key) < TimeSpan.FromMinutes(2))
+                            continue;
+                        batch.Add(item);
+                    }
+                    if (batch.Count == 0) continue;
+                    var items = batch.ToArray();
+                    running.Add((items, RunReviewAsync(config, universe, items, token)));
+                    if (running.Count >= 2) break;
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
+            catch (Exception ex) { Report("재분석 대기열", ex); }
         }
-        catch (OperationCanceledException) when (run.IsCancellationRequested) { }
-        catch (Exception ex) when (IsAnalysisCurrent(config))
-        {
-            Monitoring.UpdateStage(work.Account.Market, "재분석 실패");
-            Monitoring.Record(work.Account, work.Instrument.Id, "재분석 실패", "직전 발표 유지");
-            Report($"{work.Account.Market} 재분석", ex);
-        }
+        await Task.WhenAll(running.Select(r => r.Task)).ConfigureAwait(false);
     }
 
-    private async Task AnalyzeReviewAsync(Settings config, Review work, SupervisorUniverse universe,
-        SupervisorPlan? previous, CancellationToken token)
+    private async Task RunReviewAsync(Settings config, SupervisorUniverse universe, Review[] batch, CancellationToken token)
     {
-        var state = await _broker.ReadAccountAsync(work.Account, token).ConfigureAwait(false);
-        var target = work.Instrument;
-        var limited = new SupervisorUniverse(new Dictionary<string, SupervisorInstrument> { { target.Id, target } }, universe.Candidates.Where(c => c.Instrument.Id == target.Id).ToArray(), universe.Status)
-        {
-            ScannedAt = universe.ScannedAt,
-            ReadMonitoring = Monitoring.Context,
-            ReviewContext = $"{target.Id} 재확인 · {work.Cause} · 직전 판단 {previous?.Selection.Reason} · 근거 {string.Join(", ", previous?.Evidence.Select(e => e.Title) ?? [])}"};
-        // Include a watched instrument even if no longer ranked in the latest scan.
-        var result = await _analyst.PlanAsync(state, limited, token).ConfigureAwait(false);
-        if (!IsAnalysisCurrent(config)) return;
-        var plan = result.SingleOrDefault(p => p.Selection.InstrumentId == target.Id);
-        var publications = plan is null ? [] : Monitoring.Prepare(state, limited, [plan]);
-        lock (_settingsGate)
+        var account = batch[0].Account;
+        var kind = batch[0].Conditional ? "재확인 조건 충족" : "가격 급변";
+        using var run = CancellationTokenSource.CreateLinkedTokenSource(token, config.Analysis!.Token);
+        try
         {
             if (!IsAnalysisCurrent(config)) return;
-            Monitoring.UpdateStage(work.Account.Market, "재분석 종료 · 새 판단 없음");
-            if (plan is null || plan.AccountKey != work.Account.Key || plan.ExpiresAt <= _clock.GetUtcNow()
-                || plan.IssuedAt < config.Analysis!.StartedAt || plan.IssuedAt < previous?.IssuedAt
-                || work.Conditional && SupervisorStore.ReviewExpiry(work.Previous!) <= _clock.GetUtcNow())
-                return;
-            if (_store.SaveReviewedPlan(plan, previous, work.EventAt, work.Cause))
+            var previous = _store.Plans(account.Key).ToDictionary(p => p.Selection.InstrumentId);
+            bool Valid(Review work) => !work.Conditional ||
+                previous.GetValueOrDefault(work.Instrument.Id)?.IssuedAt == work.Previous!.IssuedAt &&
+                SupervisorStore.ReviewExpiry(work.Previous) > _clock.GetUtcNow();
+            var jobs = batch.Where(Valid).ToArray();
+            if (jobs.Length == 0) return;
+            Monitoring.UpdateStage(account.Market, $"{kind} · {jobs.Length}종목 재분석");
+            foreach (var job in jobs)
+                Monitoring.Record(account, job.Instrument.Id, "재분석", $"{kind} · {job.Cause}");
+            var state = await _broker.ReadAccountAsync(account, run.Token).ConfigureAwait(false);
+            var quotes = await _broker.ReadBatchQuotesAsync(jobs.Select(j => j.Instrument).ToArray(), run.Token)
+                .ConfigureAwait(false);
+            if (state.Epoch != config.Epoch || !IsAnalysisCurrent(config)) return;
+            var refreshed = _clock.GetUtcNow();
+            var prices = quotes.Where(q => q.LastPrice > 0).DistinctBy(q => q.Instrument.Id).ToDictionary(q => q.Instrument.Id);
+            var active = jobs.Where(Valid).Where(j => prices.ContainsKey(j.Instrument.Id)).ToDictionary(j => j.Instrument.Id);
+            foreach (var job in jobs.Where(j => !prices.ContainsKey(j.Instrument.Id)))
+                Monitoring.Record(account, job.Instrument.Id, "재분석 보류", "최신 시세 미수신 · 직전 발표 유지");
+            if (active.Count == 0)
             {
-                _reviewTimes[(work.Account.Key, target.Id)] = work.EventAt;
-                UpdateRecheck(config, work.Account, plan, universe);
-                Monitoring.SetActive(work.Account, plan);
-                Monitoring.Publish(work.Account.Market, publications);
-                WakeExecution();
+                Monitoring.UpdateStage(account.Market, "재분석 보류 · 시세 또는 조건 확인 필요");
+                return;
             }
+            var limited = new SupervisorUniverse(active.ToDictionary(p => p.Key, p => p.Value.Instrument),
+                active.Keys.Select(id => prices[id]).ToArray(), universe.Status)
+            {
+                AnalysisKind = kind,
+                RequestedAt = active.Values.Min(j => j.EventAt),
+                ScannedAt = refreshed,
+                ReadMonitoring = Monitoring.Context,
+                ReviewContext = string.Join("\n", active.Select(p =>
+                    $"{p.Key} 재확인 · {p.Value.Cause} (발생 {p.Value.EventAt:O}) · 갱신 현재가 {prices[p.Key].LastPrice} ({refreshed:O}) · 직전 판단 {previous.GetValueOrDefault(p.Key)?.Selection.Reason}"))
+            };
+            var result = await _analyst.PlanAsync(state, limited, run.Token).ConfigureAwait(false);
+            var changed = false;
+            lock (_settingsGate)
+            {
+                if (!IsAnalysisCurrent(config) || run.IsCancellationRequested) return;
+                var current = _store.Plans(account.Key).ToDictionary(p => p.Selection.InstrumentId);
+                foreach (var plan in result)
+                {
+                    var id = plan.Selection.InstrumentId;
+                    if (!active.TryGetValue(id, out var work) || plan.AccountKey != account.Key ||
+                        plan.ExpiresAt <= _clock.GetUtcNow() || plan.IssuedAt < config.Analysis.StartedAt) continue;
+                    var prior = current.GetValueOrDefault(id);
+                    if (prior?.IssuedAt > plan.IssuedAt || work.Conditional &&
+                        (prior?.IssuedAt != work.Previous!.IssuedAt || !Valid(work))) continue;
+                    var publications = Monitoring.Prepare(state, limited, [plan]);
+                    if (!_store.SaveReviewedPlan(plan, prior, work.EventAt, work.Cause)) continue;
+                    _reviewTimes[(account.Key, id)] = work.EventAt;
+                    UpdateRecheck(config, account, plan, universe);
+                    Monitoring.SetActive(account, plan);
+                    Monitoring.Publish(account.Market, publications);
+                    changed = true;
+                }
+                if (!changed) Monitoring.UpdateStage(account.Market, "재분석 종료 · 새 판단 없음");
+            }
+            if (changed) WakeExecution();
+        }
+        catch (OperationCanceledException) when (run.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (!IsAnalysisCurrent(config)) return;
+            Monitoring.UpdateStage(account.Market, "재분석 실패");
+            foreach (var work in batch) Monitoring.Record(account, work.Instrument.Id, "재분석 실패", "직전 발표 유지");
+            Report($"{account.Market} 재분석", ex);
         }
     }
 }

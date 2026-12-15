@@ -184,6 +184,12 @@ internal static class MarketResearchChecks
             var extra = ResearchOpportunity.Measure(arm with {Available=start.AddSeconds(10)},instruments[0],new(1),tape);
             Require(basic.Net==18 && extra.Net==5 && ResearchOpportunity.Measure(arm,instruments[0],new(),[]).Net is null,
                 "each independent decision needs its own subsequent fill, exit, and costs");
+            var measured = new ResearchOpportunity("one/a", "test", instruments[0], start, "정규장", null, null, 1, 0, 0,
+                new(1), basic, extra) { TradingStyle = "균형형", BookQuality = "양방향" };
+            var summary = SupervisorStore.SummarizeOpportunities([measured,
+                measured with { Id = "two/b", BookQuality = "호가 없음", Research = arm }]);
+            Require(summary.Length == 2 && summary[0].Contains((-13m).ToString("N2")) &&
+                summary[1].Contains("비교 가능한 표본 없음"), "cost-adjusted comparison separates missing execution data");
             store.SaveSector(instruments[0].Id,"화학",start);
             store.SaveSector(instruments[2].Id,"화학",start.AddHours(1));
             Require(!store.SectorsAt(start).ContainsKey(instruments[2].Id) &&

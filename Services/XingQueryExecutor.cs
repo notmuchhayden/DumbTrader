@@ -212,11 +212,14 @@ public sealed class XingQueryExecutor : IDisposable
                         throw new XingQueryException("busy", $"{operation.Code} 다음 페이지를 등록할 수 없습니다.");
                 }
             }
-            catch (OperationCanceledException) when (!caller.IsCancellationRequested)
+            catch (OperationCanceledException ex)
             {
                 var offline = session.IsCancellationRequested;
+                var timing = operation.Interruption();
+                if (caller.IsCancellationRequested)
+                    throw new OperationCanceledException($"Xing 조회 중단 · {timing}", ex, caller);
                 throw new XingQueryException(offline ? "broker_offline" : "timeout",
-                    offline ? "조회 중 Xing 세션이 변경되었습니다." : "Xing 조회 기한이 만료되었습니다.");
+                    (offline ? "조회 중 Xing 세션이 변경되었습니다." : "Xing 조회 기한이 만료되었습니다.") + " · " + timing);
             }
             finally
             {
@@ -269,7 +272,9 @@ public sealed class XingQueryExecutor : IDisposable
             public int Index { get; } = index;
             public TaskCompletionSource<T> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
             public long Queued { get; } = Stopwatch.GetTimestamp();
-            public long Sent { get; set; }
+            public long Sent;
+            public long Received;
+            public volatile string Status = "등록 중";
             public bool Armed { get; set; }
             public _IXAQueryEvents_ReceiveDataEventHandler? Data { get; set; }
             public _IXAQueryEvents_ReceiveMessageEventHandler? Message { get; set; }
@@ -277,19 +282,41 @@ public sealed class XingQueryExecutor : IDisposable
 
         internal string Code { get; } = code;
         internal bool Paged { get; } = paged;
+        private volatile Page? _latest;
+
+        internal string Interruption()
+        {
+            var page = _latest!;
+            var detail = Timing(page);
+            owner._log.Log($"Xing TR 중단 · {detail}");
+            return detail;
+        }
+
+        private string Timing(Page page)
+        {
+            var sent = Interlocked.Read(ref page.Sent);
+            var received = Interlocked.Read(ref page.Received);
+            var now = Stopwatch.GetTimestamp();
+            var wait = Stopwatch.GetElapsedTime(page.Queued, sent == 0 ? now : sent).TotalMilliseconds;
+            var phase = sent == 0 ? "미전송" : received == 0 ? "전송 후 응답 대기" : "응답 수신 후 처리";
+            var response = sent == 0 ? "해당 없음" :
+                $"{Stopwatch.GetElapsedTime(sent, received == 0 ? now : received).TotalMilliseconds:F0}ms";
+            return $"{Code} {_id:N} {priority} page={page.Index + 1} · {phase} · 대기 {wait:F0}ms · 응답 {response} · 마지막 상태 {page.Status} · {owner._scheduler.ResearchCapacity()}";
+        }
 
         internal bool TryQueue(int index, out Task<T> result)
         {
             var page = new Page(index);
+            _latest = page;
             result = page.Result.Task;
             return owner._scheduler.Enqueue(Code, page, send: null,
                 onRejected: reason =>
                 {
                     var category = reason.Contains("시간 초과", StringComparison.Ordinal) ? "timeout"
                         : reason.Contains("쿼터 초과", StringComparison.Ordinal) ? "rate_limited" : "broker_error";
-                    if (page.Result.TrySetException(new XingQueryException(category, $"{Code} 조회 실패 ({category})")))
+                    if (page.Result.TrySetException(new XingQueryException(category, $"{Code} 조회 실패 ({category}) · {Timing(page)}")))
                         Log(page, category);
-                }, cancellationToken: token, onStatusChanged: status, priority: priority,
+                }, cancellationToken: token, onStatusChanged: text => { page.Status = text; status?.Invoke(text); }, priority: priority,
                 rateQuery: GetQuery, sequence: Paged ? this : null, prepareAndSend: markSent => Send(page, markSent));
         }
 
@@ -337,7 +364,7 @@ public sealed class XingQueryExecutor : IDisposable
                 token.ThrowIfCancellationRequested();
                 markSent();
                 page.Armed = true;
-                page.Sent = Stopwatch.GetTimestamp();
+                Interlocked.Exchange(ref page.Sent, Stopwatch.GetTimestamp());
                 return query.Request(page.Index != 0);
             }
             catch (Exception error)
@@ -353,6 +380,7 @@ public sealed class XingQueryExecutor : IDisposable
         {
             if (!page.Armed || !ReferenceEquals(_active, page) || token.IsCancellationRequested
                 || !string.Equals(Code, trCode, StringComparison.OrdinalIgnoreCase)) return;
+            Interlocked.Exchange(ref page.Received, Stopwatch.GetTimestamp());
             page.Armed = false;
             try
             {

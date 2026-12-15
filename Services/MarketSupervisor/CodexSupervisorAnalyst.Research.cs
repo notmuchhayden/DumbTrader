@@ -4,7 +4,7 @@ using DumbTrader.Models;
 namespace DumbTrader.Services;
 internal sealed partial class CodexSupervisorAnalyst
 {
-    private async Task<ResearchReading> ReadResearchAsync(SupervisorInstrument item, int interval, Func<bool> reserve, Func<bool> current, CancellationToken token, Action<BrokerQueryResult>? count = null)
+    private async Task<ResearchReading> ReadResearchAsync(SupervisorInstrument item, long epoch, int interval, Func<bool> reserve, Func<bool> current, CancellationToken token, Action<BrokerQueryResult>? count = null)
     {
         var now = clock.GetUtcNow();
         var day = MarketTime.KoreaDay(now);
@@ -80,23 +80,28 @@ internal sealed partial class CodexSupervisorAnalyst
             received=snapshot.ReceivedAtUtc;
             source="feed";
         }
-        else if (feed?.LatestBook(item.Market, item.Symbol)is { } live && live.At <= clock.GetUtcNow() && clock.GetUtcNow() - live.At <= TimeSpan.FromSeconds(5))
+        else if (Latest(item, epoch, null) is { } cached && cached.Recent(clock.GetUtcNow()))
         {
-            bid = live.Bid;
-            ask = live.Ask;
-            at = received = live.At;
-            source = "feed";
+            bid = cached.Bid;
+            ask = cached.Ask;
+            at = cached.AsOfUtc;
+            received = cached.ReceivedUtc;
+            source = cached.Source;
+            raw = cached.RawTime;
         }
-        else if ((!enabled || marketData!.BackfillEnabled) && await Read(stock ? "stock.order_book" : "future.order_book")is { } book && book.Rows.FirstOrDefault()is { } r)
+        else if (!enabled || marketData!.BackfillEnabled)
         {
-            bid = r.GetValueOrDefault("bestBid") as decimal? ;
-            ask = r.GetValueOrDefault("bestAsk") as decimal? ;
-            received = book.ReceivedAtUtc;
-            raw = r.GetValueOrDefault(stock ? "quoteTimeKorea" : "quoteTime") as string;
-            source = book.Source;
-            // Overseas hotime has no date/zone in o3106. Preserve raw time and leave exchange instant unknown.
-            if (!enabled && stock && received is { } seen && raw is not null && MarketTime.TryTime(MarketTime.KoreaDay(seen).ToString("yyyyMMdd"), raw, out var local) && MarketTime.TryUtc(local, MarketTime.Seoul, out var time) && time <= seen)
-                at = time;
+            var reading = await ReadCatalogBookAsync("comparison", item, epoch, reserve, current, token, count).ConfigureAwait(false);
+            if (reading.Book is { } book && book.Recent(clock.GetUtcNow()))
+            {
+                bid = book.Bid;
+                ask = book.Ask;
+                at = book.AsOfUtc;
+                received = book.ReceivedUtc;
+                source = book.Source;
+                raw = book.RawTime;
+            }
+            else issues.Add(reading.Book?.Status ?? "호가 미수신");
         }
 
         if (at is null)

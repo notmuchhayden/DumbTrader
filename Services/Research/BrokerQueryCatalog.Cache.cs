@@ -81,7 +81,8 @@ internal sealed partial class BrokerQueryCatalog
         catch (XingQueryException error) when (existing is { Status: "ok" } && Authorized() &&
             IsTransient(error.Code) && Age(existing.ReceivedAtUtc) <= Math.Max(60, 3 * freshSeconds))
         {
-            return FromCache(existing) with { Status = "stale", MissingReason = error.Code };
+            return FromCache(existing) with { Status = "stale", MissingReason = error.Code,
+                TimeoutDetail = error.Code == "timeout" ? error.Message : null };
         }
         finally
         {

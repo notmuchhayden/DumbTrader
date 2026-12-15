@@ -23,7 +23,12 @@ internal sealed record AiReasoningSessionLog(
     int CandidateCount,
     IReadOnlyList<string> Warnings,
     IReadOnlyList<AiReasoningStepLog> Steps,
-    string? FinalSummary);
+    string? FinalSummary)
+{
+    public string AnalysisKind { get; init; } = "정기 분석";
+    public long WaitMs { get; init; }
+    public string TradingStyle { get; init; } = SupervisorCodexSettings.Balanced;
+}
 
 internal interface ISupervisorReasoningSink
 {
@@ -39,6 +44,7 @@ internal sealed class SupervisorReasoningLogBuffer : ISupervisorReasoningSink
     private readonly object _gate = new();
     private readonly List<AiReasoningSessionLog> _sessions = [];
     private readonly string? _logDirectory;
+    private readonly object _fileGate = new();
     private long _version;
 
     public SupervisorReasoningLogBuffer(string? logDirectory = null)
@@ -55,6 +61,7 @@ internal sealed class SupervisorReasoningLogBuffer : ISupervisorReasoningSink
         lock (_gate)
         {
             _sessions.Insert(0, session);
+            _sessions.Sort((a, b) => b.StartedAtUtc.CompareTo(a.StartedAtUtc));
             if (_sessions.Count > MaxSessions)
                 _sessions.RemoveRange(MaxSessions, _sessions.Count - MaxSessions);
             Interlocked.Increment(ref _version);
@@ -123,7 +130,7 @@ internal sealed class SupervisorReasoningLogBuffer : ISupervisorReasoningSink
             var localDate = TimeZoneInfo.ConvertTime(session.StartedAtUtc, MarketTime.Seoul);
             var file = Path.Combine(_logDirectory, $"reasoning-{localDate:yyyyMMdd}.jsonl");
             var line = JsonSerializer.Serialize(session, JsonSerializerOptions.Web);
-            File.AppendAllText(file, line + Environment.NewLine);
+            lock (_fileGate) File.AppendAllText(file, line + Environment.NewLine);
         }
         catch
         {

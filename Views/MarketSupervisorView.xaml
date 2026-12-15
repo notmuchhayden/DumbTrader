@@ -11,12 +11,14 @@
                 <Button x:Name="Analysis" Click="Analysis_Click" Margin="0,0,8,0" MinWidth="122">
                     <Button.Style>
                         <Style TargetType="Button" BasedOn="{StaticResource ActionButton}">
-                            <Setter Property="Content" Value="▶ AI 운용 시작"/>
-                            <Setter Property="AutomationProperties.Name" Value="AI 운용 시작"/>
+                            <Setter Property="Content" Value="▶ AI 분석 시작"/>
+                            <Setter Property="AutomationProperties.Name" Value="AI 분석 시작"/>
+                            <Setter Property="ToolTip" Value="종목을 분석하고 전략을 배정합니다. 주문은 전송하지 않습니다."/>
                             <Style.Triggers>
                                 <Trigger Property="Tag" Value="Running">
-                                    <Setter Property="Content" Value="■ AI 운용 정지"/>
-                                    <Setter Property="AutomationProperties.Name" Value="AI 운용 정지"/>
+                                    <Setter Property="Content" Value="■ AI 분석 중지"/>
+                                    <Setter Property="AutomationProperties.Name" Value="AI 분석 중지"/>
+                                    <Setter Property="ToolTip" Value="AI 분석과 AI 자동매매를 모두 중지합니다. 보유 종목은 자동 청산하지 않습니다."/>
                                     <Setter Property="Background" Value="#146C43"/>
                                     <Setter Property="BorderBrush" Value="#146C43"/>
                                     <Setter Property="Foreground" Value="White"/>
@@ -25,7 +27,7 @@
                         </Style>
                     </Button.Style>
                 </Button>
-                <Button x:Name="Auto" Style="{StaticResource ActionButton}" Content="자동 매매 시작" Click="Auto_Click" Margin="0,0,8,0"/>
+                <Button x:Name="Auto" Style="{StaticResource ActionButton}" Content="AI 자동매매 시작" Click="Auto_Click" Margin="0,0,8,0"/>
                 <Button x:Name="ReanalyzeButton" Style="{StaticResource ActionButton}" Content="즉시 재분석" Click="Reanalyze_Click" Margin="0,0,8,0"/>
                 <Button x:Name="ResetKillSwitchButton" Style="{StaticResource ActionButton}" Content="손실 한도 해제"
                         ToolTip="일일 손실 한도 도달로 차단된 신규 진입을 다시 허용합니다."
@@ -80,6 +82,18 @@
                             <Label Content="추론 강도" Target="{Binding ElementName=CodexEffort}" Padding="0" Margin="0,0,0,5"/>
                             <ComboBox x:Name="CodexEffort" DisplayMemberPath="Label" SelectedValuePath="Value"
                                       AutomationProperties.Name="Codex 추론 강도"/>
+                            <UniformGrid Columns="2" Margin="0,12,0,0">
+                                <StackPanel Margin="0,0,6,0">
+                                    <Label Content="국내주식 매매 성향" Target="{Binding ElementName=StockStyle}" Padding="0,0,0,5"/>
+                                    <ComboBox x:Name="StockStyle" AutomationProperties.Name="국내주식 매매 성향"/>
+                                </StackPanel>
+                                <StackPanel Margin="6,0,0,0">
+                                    <Label Content="해외선물 매매 성향" Target="{Binding ElementName=FutureStyle}" Padding="0,0,0,5"/>
+                                    <ComboBox x:Name="FutureStyle" AutomationProperties.Name="해외선물 매매 성향"/>
+                                </StackPanel>
+                            </UniformGrid>
+                            <TextBlock Text="균형형은 기존 기준을 유지합니다. 보수적이면 추가 근거를 기다리고, 공격적이면 진입 신호가 나오기 전에 전략을 배정할 수 있습니다. 주문 조건과 리스크 한도는 그대로 유지됩니다."
+                                       Foreground="{DynamicResource Brush.TextSecondary}" TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0"/>
                             <Button Style="{StaticResource ActionButton}" Content="AI 설정 저장" Click="SaveCodexSettings_Click"
                                     HorizontalAlignment="Left" Margin="0,12,0,0"/>
                             <TextBlock x:Name="CodexSettingsStatus" TextWrapping="Wrap" Margin="0,6,0,0"

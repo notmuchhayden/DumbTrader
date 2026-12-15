@@ -295,8 +295,8 @@ internal sealed partial class MarketSupervisor : IDisposable
                 if (analysis is not null) RequestAnalysis();
             }
             SetMessage(analysis is not null
-                ? (auto ? "AI 운용 중 · 자동 매매 활성" : "AI 운용 중 · 분석 전용")
-                : accounts.Length == 0 ? "운용할 계좌를 선택하세요." : "AI 운용 정지");
+                ? (auto ? "AI 자동매매 중" : "AI 분석 중 · 주문 전송 안 함")
+                : accounts.Length == 0 ? "운용할 계좌를 선택하세요." : "AI 분석 중지");
         }
         WakeExecution();
         NotifyStateChanged();
@@ -310,7 +310,7 @@ internal sealed partial class MarketSupervisor : IDisposable
             Volatile.Write(ref _settings, previous with { Analysis = null, Auto = false });
             previous.Analysis?.Cancellation.Cancel();
             previous.Analysis?.Cancellation.Dispose();
-            SetMessage("AI 운용 정지");
+            SetMessage("AI 분석 중지");
             if (previous.Analysis != null) Monitoring.Interrupted(previous.Accounts);
             Monitoring.Reset();
             _conditions.Clear();
@@ -356,6 +356,7 @@ internal sealed partial class MarketSupervisor : IDisposable
             _accountService.StockBrokerEventObserved += OnStockBrokerEvent;
         if (_lab is not null) _ = Task.Run(() => LabLoopAsync(_stop.Token));
         _ = Task.Run(() => AnalysisLoopAsync(_stop.Token));
+        _ = Task.Run(() => ReviewLoopAsync(_stop.Token));
         _ = Task.Run(() => ExecutionLoopAsync(_stop.Token));
     }
 
@@ -460,6 +461,16 @@ internal sealed partial class MarketSupervisor : IDisposable
 
     private async Task AnalysisLoopAsync(CancellationToken token)
     {
+        var running = new Dictionary<string, Task>();
+        var pending = new Dictionary<string, DateTimeOffset>();
+        async Task RunAccountAsync(Settings settings, SupervisorAccount account, SupervisorUniverse scan)
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, settings.Analysis!.Token);
+            try { await AnalyzeAsync(settings, account, scan, linked.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (linked.IsCancellationRequested) { }
+            catch (Exception ex) { Report($"{account.Market} 정기 분석", ex); }
+        }
+
         while (!token.IsCancellationRequested)
         {
             try
@@ -469,9 +480,14 @@ internal sealed partial class MarketSupervisor : IDisposable
                 {
                     var now = _clock.GetUtcNow();
                     var requested = Interlocked.Exchange(ref _runAnalysis, 0) != 0;
-                    var due = config.Accounts.Where(account => requested ||
-                        now - _analyzed.GetValueOrDefault(account.Key) >= TimeSpan.FromMinutes(5)).ToArray();
-                    await ProcessNextReviewAsync(config, token).ConfigureAwait(false);
+                    if (requested)
+                    {
+                        pending.Clear();
+                        foreach (var account in config.Accounts) pending[account.Key] = now;
+                    }
+                    var due = config.Accounts.Where(account =>
+                        running.GetValueOrDefault(account.Key)?.IsCompleted != false &&
+                        (pending.ContainsKey(account.Key) || now - _analyzed.GetValueOrDefault(account.Key) >= TimeSpan.FromMinutes(5))).ToArray();
                     if (due.Length > 0)
                     {
                         using var run = CancellationTokenSource.CreateLinkedTokenSource(token, analysis.Token);
@@ -484,7 +500,9 @@ internal sealed partial class MarketSupervisor : IDisposable
                             foreach (var account in due)
                             {
                                 if (!IsAnalysisCurrent(config)) break;
-                                await AnalyzeAsync(config, account, universe, run.Token).ConfigureAwait(false);
+                                var queuedAt = pending.Remove(account.Key, out var at) ? at :
+                                    _analyzed.TryGetValue(account.Key, out var previous) ? previous.AddMinutes(5) : now;
+                                running[account.Key] = RunAccountAsync(config, account, universe with { RequestedAt = queuedAt });
                             }
                             WakeExecution();
                             NotifyStateChanged();
@@ -512,7 +530,8 @@ internal sealed partial class MarketSupervisor : IDisposable
 
     private async Task AnalyzeAsync(Settings config, SupervisorAccount account, SupervisorUniverse universe, CancellationToken token)
     {
-        _analyzed[account.Key] = _clock.GetUtcNow();
+        var started = _clock.GetUtcNow();
+        _analyzed[account.Key] = started;
         _analyzingAccounts[account.Key] = 1;
         var applied = new HashSet<string>(StringComparer.Ordinal);
         try
@@ -534,11 +553,12 @@ internal sealed partial class MarketSupervisor : IDisposable
                     if (token.IsCancellationRequested || !IsAnalysisCurrent(config) || state.Epoch != config.Epoch) return;
                     var now = _clock.GetUtcNow();
                     var existing = _store.Plans(account.Key).ToDictionary(p => p.Selection.InstrumentId);
-                    var fresh = values.Where(p => !applied.Contains(p.Selection.InstrumentId)).ToArray();
+                    // A newer event review wins only for its own instrument.
+                    var fresh = values.Where(p => !applied.Contains(p.Selection.InstrumentId) &&
+                        (!existing.TryGetValue(p.Selection.InstrumentId, out var prior) || prior.IssuedAt <= p.IssuedAt)).ToArray();
                     if (fresh.Any(p => p.AccountKey != account.Key || p.ExpiresAt <= now ||
                         p.IssuedAt < config.Analysis!.StartedAt ||
-                        !universe.Instruments.TryGetValue(p.Selection.InstrumentId, out var item) || item.Market != account.Market ||
-                        existing.TryGetValue(p.Selection.InstrumentId, out var prior) && prior.IssuedAt > p.IssuedAt))
+                        !universe.Instruments.TryGetValue(p.Selection.InstrumentId, out var item) || item.Market != account.Market))
                         throw new InvalidOperationException("만료되거나 현재 계좌·종목 상태와 맞지 않는 분석 응답 제외");
 
                     var publications = Monitoring.Prepare(state, universe, fresh);
@@ -547,7 +567,8 @@ internal sealed partial class MarketSupervisor : IDisposable
                     {
                         // Keep the latest stored version of streamed decisions, including subsequent reviews.
                         foreach (var (id, prior) in existing)
-                            if (applied.Contains(id) || HasRecheck(config, account, prior) && universe.Instruments.ContainsKey(id))
+                            if (applied.Contains(id) || prior.IssuedAt >= started ||
+                                HasRecheck(config, account, prior) && universe.Instruments.ContainsKey(id))
                                 planned.TryAdd(id, prior);
                     }
                     if (token.IsCancellationRequested || !IsAnalysisCurrent(config)) return;
@@ -801,7 +822,7 @@ internal sealed partial class MarketSupervisor : IDisposable
         if (!config.Auto || assignment is null || !_catalog.Strategies.TryGetValue(assignment.StrategyId, out var strategy))
         {
             Publish(blocked ? "미체결 또는 접수 대사 대기" : config.Auto ? "전략 선택 대기" :
-                config.Analysis is null ? "AI 운용 정지" : "분석 전용");
+                config.Analysis is null ? "AI 분석 중지" : "분석 전용");
             return;
         }
         if (blocked)

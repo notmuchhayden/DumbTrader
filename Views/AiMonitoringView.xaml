@@ -375,6 +375,8 @@
                           AutomationProperties.Name="AI 추론 세션 목록">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="시각" Binding="{Binding StartedText}" Width="Auto"/>
+                        <DataGridTextColumn Header="분석 유형" Binding="{Binding AnalysisKind}" Width="Auto"/>
+                        <DataGridTextColumn Header="대기(초)" Binding="{Binding WaitText}" Width="Auto"/>
                         <DataGridTextColumn Header="시장·계좌" Binding="{Binding AccountText}" Width="Auto"/>
                         <DataGridTextColumn Header="모델 / 강도" Binding="{Binding ModelText}" Width="Auto"/>
                         <DataGridTextColumn Header="상태" Binding="{Binding Status}" Width="Auto"/>

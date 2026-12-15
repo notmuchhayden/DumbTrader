@@ -55,6 +55,8 @@ internal sealed record SupervisorUniverse(IReadOnlyDictionary<string, Supervisor
     internal bool CompareResearch { get; init; }
     internal Func<SupervisorInstrument, DateTimeOffset, SupervisorEvidence[]>? ReadMonitoring { get; init; }
     internal string? ReviewContext { get; init; }
+    internal string AnalysisKind { get; init; } = "정기 분석";
+    internal DateTimeOffset? RequestedAt { get; init; }
     internal Action<SupervisorPlan[]>? OnPlansReady { get; init; }
     internal int RawScannedCount { get; init; }
 }
@@ -111,6 +113,7 @@ internal sealed record SupervisorEvidence(string Id, string Title, string? Url, 
 {
     public string? InstrumentId { get; init; }
     public bool SupportsEntry { get; init; }
+    internal SupervisorBook? Book { get; init; }
     internal MonitoringObservation[] Observations { get; init; } = [];
 }
 
@@ -152,6 +155,16 @@ internal interface ISupervisorBroker
     Task<SupervisorAccount[]> ListAccountsAsync(CancellationToken token);
     Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account, CancellationToken token);
     Task<SupervisorUniverse> ReadUniverseAsync(CancellationToken token);
+    async Task<SupervisorCandidate[]> ReadBatchQuotesAsync(SupervisorInstrument[] items, CancellationToken token)
+    {
+        var rows = new List<SupervisorCandidate>();
+        foreach (var item in items)
+        {
+            var quote = await ReadQuoteAsync(item, 1, token).ConfigureAwait(false);
+            rows.Add(new(item, quote.LastPrice, null, null) { BestBid = quote.BestBid, BestAsk = quote.BestAsk });
+        }
+        return rows.ToArray();
+    }
     Task<SupervisorQuote> ReadQuoteAsync(SupervisorInstrument instrument, int intervalMinutes, CancellationToken token);
     Task<SupervisorDispatch> SubmitAsync(SupervisorAccountState account, SupervisorQuote quote, SupervisorScriptOrder order,
         Func<bool> stillCurrent, CancellationToken token);

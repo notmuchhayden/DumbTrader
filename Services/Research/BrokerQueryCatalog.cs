@@ -15,7 +15,10 @@ internal sealed record BrokerQueryDefinition(string Id, string Code, string Titl
 internal sealed record BrokerQueryResult(string Status, string QueryId, string TrCode, string InstrumentId,
     string CatalogVersion, DateTimeOffset? AsOfUtc, DateTimeOffset? ReceivedAtUtc,
     IReadOnlyList<Dictionary<string, object?>> Rows, bool HasMore, string? EvidenceId = null,
-    string Source = "xing", double? DataAgeSeconds = null, string? MissingReason = null, double? ReceivedAgeSeconds = null);
+    string Source = "xing", double? DataAgeSeconds = null, string? MissingReason = null, double? ReceivedAgeSeconds = null)
+{
+    internal string? TimeoutDetail { get; init; }
+}
 
 internal sealed record BrokerQueryInput(string InstrumentId, string? StartDate, string? EndDate, string? Category);
 

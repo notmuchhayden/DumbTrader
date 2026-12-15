@@ -17,7 +17,11 @@ public partial class AiMonitoringView : UserControl
     private Guid? _selectedReasoningSessionId;
     private sealed record ReasoningSessionRow(Guid SessionId, string StartedText, string AccountText,
         string ModelText, string Status, int CandidateCount, string DurationText, string SummaryText,
-        AiReasoningSessionLog Raw);
+        AiReasoningSessionLog Raw)
+    {
+        public string AnalysisKind => Raw.AnalysisKind;
+        public string WaitText => (Raw.WaitMs / 1000d).ToString("0.0", CultureInfo.InvariantCulture);
+    }
     private sealed record ReasoningStepRow(string RoundText, string TimeText, string Action, long ElapsedMs,
         string Summary, string? Detail);
 
@@ -183,9 +187,9 @@ public partial class AiMonitoringView : UserControl
     private void RenderSelectedReasoningSession(AiReasoningSessionLog session)
     {
         _selectedReasoningSessionId = session.SessionId;
-        ReasoningWarningsText.Text = session.Warnings.Count > 0
+        ReasoningWarningsText.Text = $"매매 성향 {session.TradingStyle} · " + (session.Warnings.Count > 0
             ? $"경고: {string.Join(" | ", session.Warnings)}"
-            : "경고 없음";
+            : "경고 없음");
 
         var stepRows = session.Steps.Select(step =>
         {
@@ -196,7 +200,8 @@ public partial class AiMonitoringView : UserControl
                 step.Action,
                 step.ElapsedMs,
                 Model.DisplayStocks(step.Summary),
-                step.Detail is null ? null : Model.DisplayStocks(step.Detail));
+                step.Detail is null || step.Detail.StartsWith("분할 ", StringComparison.Ordinal)
+                    ? step.Detail : Model.DisplayStocks(step.Detail));
         }).ToArray();
         ReasoningStepsGrid.ItemsSource = stepRows;
         if (stepRows.Length > 0)

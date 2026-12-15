@@ -102,7 +102,7 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
         row.AvoidWhen ?? "—"
     )).ToArray();
 
-    private string Mode => !_supervisor.AnalysisEnabled ? "분석 중지" : _supervisor.Automatic ? "자동 매매 중" : "분석 전용";
+    private string Mode => !_supervisor.AnalysisEnabled ? "AI 분석 중지" : _supervisor.Automatic ? "AI 자동매매 중" : "AI 분석 중 · 주문 전송 안 함";
 
     internal (string Mode, string Pipeline, string Message) OperationStatus()
     {

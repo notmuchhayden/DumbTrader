@@ -338,7 +338,8 @@ internal static class MonitoringViewChecks
         Require(operation.FindName("StockPassword") == null && operation.FindName("FuturePassword") == null,
             "account passwords are managed outside AI settings");
         Require(operation.StockAccount != null && operation.FutureAccount != null && operation.CodexModel.Text == "test-model" &&
-            operation.MaxConcurrentInput.Text.Length > 0 && operation.Analysis != null && !operation.Auto.IsEnabled,
+            operation.MaxConcurrentInput.Text.Length > 0 && operation.Analysis.Content?.ToString() == "▶ AI 분석 시작" &&
+            operation.Auto.IsEnabled && operation.Auto.Content?.ToString() == "AI 자동매매 시작",
             "accounts, model, risk settings and operating controls");
         Require(new[] { "PipelineSummaryText", "Status", "ResearchResult", "ShadowResult", "ReasoningLogTab", "CatalogGrid" }
             .All(name => operation.FindName(name) == null), "operation settings exclude monitoring outputs");

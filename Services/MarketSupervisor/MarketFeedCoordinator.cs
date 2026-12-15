@@ -38,7 +38,38 @@ internal sealed class MarketFeedCoordinator : IDisposable
     {
         foreach(var item in items)_interest.AddOrUpdate(item.Id,(item,until),(_,prior)=>prior.Until>=until?prior:(item,until));
     }
-    internal void ClearResearch()=>_interest.Clear();
+    private readonly ConcurrentDictionary<string,(SupervisorInstrument Item,DateTimeOffset Until)> _analysisInterest = new();
+    private readonly ConcurrentDictionary<(string Market, string Symbol), (long? Epoch, SupervisorBook Book)> _analysisBooks = new();
+    private readonly XingQueryExecutor? _executor;
+    private SupervisorInstrument[] _active = [];
+    internal void ClearResearch()
+    {
+        _interest.Clear();
+        _analysisInterest.Clear();
+        // Keep current-session market data when only the analysis settings change.
+    }
+
+    internal void TrackAnalysis(IEnumerable<SupervisorInstrument> items, DateTimeOffset until)
+    {
+        foreach (var item in items)
+            _analysisInterest.AddOrUpdate(item.Id, (item, until), (_, old) => old.Until >= until ? old : (item, until));
+        SyncActiveInstruments(null);
+    }
+
+    internal SupervisorBook? AnalysisBook(SupervisorInstrument item, long epoch) =>
+        _analysisBooks.TryGetValue((item.Market, item.Symbol.ToUpperInvariant()), out var entry) &&
+        (_executor is null || entry.Epoch == epoch) ? entry.Book : null;
+
+    internal void RecordAnalysisBook(string market, string symbol, decimal bid, decimal ask,
+        DateTimeOffset? at, DateTimeOffset received, string source)
+    {
+        var book = new SupervisorBook(bid, ask, at, received, source, source == "시세 조회" ? "기존 시세" : "실시간 수신");
+        var next = (_executor?.SessionEpoch, book);
+        _analysisBooks.AddOrUpdate((market, symbol), next, (_, old) =>
+            old.Epoch == next.Item1 && (old.Book.ReceivedUtc > received ||
+                source == "시세 조회" && old.Book.Status == "실시간 수신" && old.Book.Recent(received) ||
+                old.Book.AsOfUtc > at && old.Book.ReceivedUtc >= received.AddSeconds(-5)) ? old : next);
+    }
     private readonly object _subscriptionGate = new();
     private readonly Dictionary<string, SupervisorInstrument> _subscribed = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string Market, string Symbol), LiveTick> _latestTicks = new();
@@ -67,9 +98,10 @@ internal sealed class MarketFeedCoordinator : IDisposable
         StockRealDataService? stockFeed = null,
         OFutureRealDataService? futureFeed = null,
         StockMinuteBarStore? stockMinuteStore = null,
-        TimeProvider? clock = null, PerformanceMarketRecorder? recorder = null)
+        TimeProvider? clock = null, PerformanceMarketRecorder? recorder = null, XingQueryExecutor? executor = null)
     {
         _recorder=recorder;
+        _executor = executor;
         _stockFeed = stockFeed;
         _futureFeed = futureFeed;
         _stockMinuteStore = stockMinuteStore;
@@ -87,7 +119,7 @@ internal sealed class MarketFeedCoordinator : IDisposable
         }
     }
 
-    public void SyncActiveInstruments(IEnumerable<SupervisorInstrument> activeInstruments)
+    public void SyncActiveInstruments(IEnumerable<SupervisorInstrument>? activeInstruments)
     {
         if (_disposed || (_stockFeed is null && _futureFeed is null)) return;
 
@@ -98,7 +130,9 @@ internal sealed class MarketFeedCoordinator : IDisposable
             foreach(var row in _interest.Where(p=>p.Value.Until<=_clock.GetUtcNow()))_interest.TryRemove(row);
             var targets=_interest.Values.Select(v=>v.Item).ToArray();
             _recorder?.WatchResearch(targets);
-            var desired = activeInstruments.Concat(targets)
+            if (activeInstruments is not null) _active = activeInstruments.ToArray();
+            foreach (var row in _analysisInterest.Where(p => p.Value.Until <= _clock.GetUtcNow())) _analysisInterest.TryRemove(row);
+            var desired = _active.Concat(targets).Concat(_analysisInterest.Values.Select(v => v.Item))
                 .GroupBy(i => i.Id, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
@@ -116,6 +150,7 @@ internal sealed class MarketFeedCoordinator : IDisposable
             foreach (var item in toRemove)
             {
                 _books.TryRemove((item.Market, item.Symbol), out _);
+                _analysisBooks.TryRemove((item.Market, item.Symbol), out _);
                 _reviewBooks.TryRemove((item.Market, item.Symbol), out _);
                 if (item.Market == "OFuture")
                 {
@@ -203,6 +238,7 @@ internal sealed class MarketFeedCoordinator : IDisposable
         if (quote.BookObservedAt is { } at)
         {
             ObserveBook(key, quote.BestBid, quote.BestAsk, at);
+            RecordAnalysisBook(key.Market, key.Item2, quote.BestBid, quote.BestAsk, at, _clock.GetUtcNow(), "시세 조회");
             ObserveReviewBook(key, quote.BestBid, quote.BestAsk, at);
         }
     }
@@ -274,6 +310,8 @@ internal sealed class MarketFeedCoordinator : IDisposable
         var ask = Math.Max(0m, (decimal)data.offerho);
         _latestTicks[("Stock", symbol)] = new LiveTick(price, now);
         ObserveBook(("Stock", symbol), bid, ask, now);
+        if (bid > 0 && ask >= bid)
+            RecordAnalysisBook("Stock", symbol, bid, ask, MonitoringTape.StockTime(data.chetime, now), now, "체결 호가");
         ObserveReviewBook(("Stock", symbol), bid, ask, MonitoringTape.StockTime(data.chetime, now));
 
         RecordStockMinuteTick(symbol, data, now);
@@ -286,8 +324,13 @@ internal sealed class MarketFeedCoordinator : IDisposable
     private void OnStockOrderBook(object? sender, StockRealOrderBookData book)
     {
         if (_disposed || string.IsNullOrWhiteSpace(book.shcode)) return;
-        ObserveReviewBook(("Stock", book.shcode.Trim().ToUpperInvariant()), book.bidho10.FirstOrDefault(),
-            book.offerho10.FirstOrDefault(), MonitoringTape.StockTime(book.hotime, _clock.GetUtcNow()));
+        var symbol = book.shcode.Trim().ToUpperInvariant();
+        var now = _clock.GetUtcNow();
+        var at = MonitoringTape.StockTime(book.hotime, now);
+        var bid = book.bidho10.FirstOrDefault();
+        var ask = book.offerho10.FirstOrDefault();
+        RecordAnalysisBook("Stock", symbol, bid, ask, at, now, "H1/HA");
+        ObserveReviewBook(("Stock", symbol), bid, ask, at);
     }
 
     private void OnFutureRealData(object? sender, OFutureRealData data)
@@ -318,9 +361,11 @@ internal sealed class MarketFeedCoordinator : IDisposable
         var ask = book.AskPrices.Length > 0 && book.AskPrices[0] > 0 ? (decimal)book.AskPrices[0] : 0m;
         var now = _clock.GetUtcNow();
         ObserveBook(("OFuture", symbol), bid, ask, now);
-        if (_futureExchanges.TryGetValue(symbol, out var exchange))
-            ObserveReviewBook(("OFuture", symbol), bid, ask,
-                MonitoringTape.FutureBookTime(book.Time, _futureTimes.TryGetValue(symbol, out var at) ? at : null, exchange, now));
+        var eventAt = _futureExchanges.TryGetValue(symbol, out var exchange)
+            ? MonitoringTape.FutureBookTime(book.Time, _futureTimes.TryGetValue(symbol, out var at) ? at : null, exchange, now)
+            : null;
+        RecordAnalysisBook("OFuture", symbol, bid, ask, eventAt, now, "해외선물 호가");
+        ObserveReviewBook(("OFuture", symbol), bid, ask, eventAt);
     }
 
     internal void ObserveTrade(string market, string symbol, decimal price, long quantity, DateTimeOffset at)
@@ -412,7 +457,9 @@ internal sealed class MarketFeedCoordinator : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
+        ClearResearch();
         SyncActiveInstruments([]);
+        _analysisBooks.Clear();
         _disposed = true;
         if (_stockFeed is not null)
         {

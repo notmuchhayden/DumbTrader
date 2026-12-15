@@ -25,11 +25,15 @@ public partial class MarketSupervisorView : UserControl
         _accountService = provider.GetService<AccountService>();
         _codexModels = SupervisorCodexSettings.CachedModels();
         CodexModel.ItemsSource = _codexModels.Keys.ToArray();
+        StockStyle.ItemsSource = FutureStyle.ItemsSource = SupervisorCodexSettings.Styles;
+        StockStyle.SelectedItem = FutureStyle.SelectedItem = SupervisorCodexSettings.Balanced;
         try
         {
             var preferences = _store.LoadCodexSettings() ??
                 new SupervisorCodexSettings(provider.GetRequiredService<StrategyCandidateRepository>().LoadOptions().Model, null);
             CodexModel.Text = preferences.Model ?? "";
+            StockStyle.SelectedItem = preferences.StyleFor("Stock");
+            FutureStyle.SelectedItem = preferences.StyleFor("OFuture");
             SetEfforts(preferences.Effort);
         }
         catch (Exception ex)
@@ -79,7 +83,8 @@ public partial class MarketSupervisorView : UserControl
     {
         try
         {
-            var preferences = SupervisorCodexSettings.FromInput(CodexModel.Text, CodexEffort.SelectedValue as string);
+            var preferences = SupervisorCodexSettings.FromInput(CodexModel.Text, CodexEffort.SelectedValue as string,
+                StockStyle.SelectedItem as string ?? "", FutureStyle.SelectedItem as string ?? "");
             if (preferences is { Model: { } model, Effort: { } effort } && _codexModels.TryGetValue(model, out var valid) &&
                 !valid.Contains(effort, StringComparer.Ordinal))
                 throw new ArgumentException("선택한 모델이 지원하는 추론 강도를 선택하세요.");
@@ -199,7 +204,7 @@ public partial class MarketSupervisorView : UserControl
         var selected = Selected();
         if (selected.Length == 0)
         {
-            SettingsFeedback.Text = "AI 운용에 사용할 계좌를 선택하세요.";
+            SettingsFeedback.Text = "AI 분석에 사용할 계좌를 선택하세요.";
             RefreshControls();
             return;
         }
@@ -213,17 +218,30 @@ public partial class MarketSupervisorView : UserControl
             Apply(_supervisor.Accounts, auto: false, analyze: true);
             return;
         }
-        if (!_supervisor.AnalysisEnabled) return;
-        var selected = _supervisor.Accounts;
+        var running = _supervisor.AnalysisEnabled;
+        var selected = running ? _supervisor.Accounts : Selected();
+        if (selected.Length == 0)
+        {
+            SettingsFeedback.Text = "AI 자동매매에 사용할 계좌를 선택하세요.";
+            return;
+        }
         var risk = _supervisor.RiskSettings;
         var labels = string.Join("\n", selected.Select(row => row.Label));
         var confirmMessage =
-            $"다음 계좌에서 AI 선정 종목 및 카탈로그 전략의 주문을 자동 전송합니다.\n\n{labels}\n\n" +
+            (running ? "진행 중인 AI 분석을 유지하고" : "AI 분석을 함께 시작하고") +
+            $" 다음 계좌에 전략 조건이 충족되면 주문을 자동 전송합니다.\n\n{labels}\n\n" +
             $"· 종목당 최대 비중: {risk.MaxPositionPercent:P0} / 최대 보유: {risk.MaxConcurrentPositions}종목\n" +
             $"· 일일 손실 한도(킬스위치): {risk.DailyLossLimitPercent:P1}";
-        if (MessageBox.Show(confirmMessage, "자동 매매 시작",
-            MessageBoxButton.OKCancel, MessageBoxImage.Question) == MessageBoxResult.OK)
-            if (_supervisor.AnalysisEnabled) Apply(selected, auto: true, analyze: true);
+        if (MessageBox.Show(confirmMessage, "AI 자동매매 시작",
+            MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
+        if (running != _supervisor.AnalysisEnabled || _supervisor.Automatic ||
+            !selected.SequenceEqual(running ? _supervisor.Accounts : Selected()) || risk != _supervisor.RiskSettings)
+        {
+            SettingsFeedback.Text = "분석 상태나 설정이 변경되었습니다. 계좌와 위험 한도를 다시 확인하세요.";
+            RefreshControls();
+            return;
+        }
+        Apply(selected, auto: true, analyze: true);
     }
 
     private SupervisorAccount[] Selected() => new[] { StockAccount.SelectedItem, FutureAccount.SelectedItem }
@@ -244,8 +262,10 @@ public partial class MarketSupervisorView : UserControl
     {
         var running = _supervisor.AnalysisEnabled;
         Analysis.Tag = running ? "Running" : null;
-        Auto.Content = _supervisor.Automatic ? "자동 매매 중지" : "자동 매매 시작";
-        Auto.IsEnabled = running;
+        Auto.Content = _supervisor.Automatic ? "AI 자동매매 중지" : "AI 자동매매 시작";
+        Auto.ToolTip = _supervisor.Automatic
+            ? "자동 주문을 중지하고 AI 분석은 계속합니다."
+            : "계좌와 위험 한도를 확인한 후 AI 분석과 자동 주문을 시작합니다.";
         ReanalyzeButton.IsEnabled = running;
         ResetKillSwitchButton.Visibility = _supervisor.GetPipelineSummary().KillSwitchActive
             ? Visibility.Visible : Visibility.Collapsed;

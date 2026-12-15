@@ -190,6 +190,8 @@ internal static class XingQueryChecks
                     onStatusChanged:status=>{ if (status=="주문·위험 관리용 전송 여력 확보") held.TrySetResult(); }),
                     "research admitted before protected capacity");
                 await held.Task.WaitAsync(token);
+                Check(!scheduler.CanQueueResearch(TimeSpan.FromSeconds(12), out var blocked) &&
+                    blocked.Contains("잔여 0회"), "research admission observes the protected order reserve");
                 Check(!leaked && scheduler.Transmissions==192,"reserve must stop research");
                 background.Cancel();
             }
@@ -531,8 +533,18 @@ internal static class XingQueryChecks
         var shortRead = Start(TimeSpan.FromSeconds(3));
         var timedOut = await sender.NextAsync(token);
         var late = timedOut.Query.Callback("Data");
+        try { await Start(TimeSpan.FromMilliseconds(150)); throw new InvalidOperationException("expected queue timeout"); }
+        catch (XingQueryException error) when (error.Code == "timeout")
+        {
+            Check(error.Message.Contains("미전송") && error.Message.Contains("응답 해당 없음") &&
+                error.Message.Contains("마지막 상태"), "queue expiration cannot be attributed to server response time");
+        }
         try { await shortRead; throw new InvalidOperationException("expected timeout"); }
-        catch (XingQueryException error) when (error.Code == "timeout") { }
+        catch (XingQueryException error) when (error.Code == "timeout")
+        {
+            Check(error.Message.Contains("전송 후 응답 대기") && error.Message.Contains("o3106") &&
+                error.Message.Contains("대기열") && error.Message.Contains("응답 "), "timeout includes sent phase and queue");
+        }
 
         var rejectedRead = Start(TimeSpan.FromSeconds(5));
         var rejected = await sender.NextAsync(token);

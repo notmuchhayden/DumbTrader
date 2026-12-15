@@ -80,6 +80,35 @@ namespace DumbTrader.Services
         }
         internal long Transmissions => Interlocked.Read(ref _transmissions);
         internal int PendingCount { get { lock (_stateLock) return _queue.Count; } }
+        internal readonly record struct Capacity(int Waiting, int Remaining, TimeSpan Earliest)
+        {
+            public override string ToString() =>
+                $"대기열 {Waiting}건 · 조사 가능 잔여 {Remaining}회 · 전역 제한 대기 {Earliest.TotalSeconds:F1}초";
+        }
+
+        internal Capacity ResearchCapacity()
+        {
+            var waiting = PendingCount;
+            lock (_sentAt)
+            {
+                var now = _clock.GetTimestamp();
+                var limit = WindowLimit - ProtectedTransmissions;
+                var delay = GetGlobalDelay(now, limit);
+                if (_sentAt.Count >= limit)
+                    delay = Window - _clock.GetElapsedTime(_sentAt.ElementAt(_sentAt.Count - limit), now);
+                return new(waiting, Math.Max(0, limit - _sentAt.Count), delay > TimeSpan.Zero ? delay : TimeSpan.Zero);
+            }
+        }
+
+        internal bool CanQueueResearch(TimeSpan budget, out string reason)
+        {
+            var capacity = ResearchCapacity();
+            // Estimate only. The actual scheduler still enforces every per-TR and order reserve limit.
+            var allowed = capacity.Remaining > capacity.Waiting &&
+                capacity.Earliest + MinimumInterval * capacity.Waiting < budget;
+            reason = allowed ? "" : $"혼잡으로 추가 TR 보류 · {capacity} · 조회 기한 {budget.TotalSeconds:F0}초";
+            return allowed;
+        }
         private readonly List<ScheduledRequest> _queue = [];
         private readonly Dictionary<string, ScheduledRequest> _inFlight = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, object> _sequences = new(StringComparer.OrdinalIgnoreCase);
