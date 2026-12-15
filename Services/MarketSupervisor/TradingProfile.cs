@@ -31,7 +31,7 @@ internal sealed record ScalpingPolicy(TimeSpan Warmup, TimeSpan MaxTradeAge, Tim
     TimeSpan MaxSkew, TimeSpan SignalTtl, TimeSpan MaxHold, TimeSpan EntryCutoff,
     TimeSpan FlattenBeforeClose, TimeSpan Cooldown, int MinTrades, int MaxSpreadTicks)
 {
-    // Research parameters only. The production broker has no real-time order permission.
+    // Observation and demo parameters only. Real-money scalp orders are disabled.
     internal static readonly ScalpingPolicy Observation = new(TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(3),
         TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2), TimeSpan.FromMinutes(5),
         TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(30), 8, 2);

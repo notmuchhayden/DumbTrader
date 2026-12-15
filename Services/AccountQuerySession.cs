@@ -9,6 +9,7 @@ internal sealed class AccountQuerySession : IDisposable
     private AccountPasswordStore? _pending;
     private volatile AccountPasswordStore? _active;
     internal bool IsAuthenticated => _active is not null;
+    internal string? AuthenticatedServer => _active?.Server;
     internal event EventHandler<string>? PasswordChanged;
     internal event EventHandler? Ended;
 

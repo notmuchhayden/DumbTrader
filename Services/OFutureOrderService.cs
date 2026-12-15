@@ -67,7 +67,7 @@ namespace DumbTrader.Services
         public Task<OFutureOrderResult> ModifyOrderAsync(OFutureOrderRequest request, CancellationToken cancellationToken = default) =>
             ModifyCoreAsync(request, null, null, cancellationToken);
 
-        private Task<OFutureOrderResult> ModifyCoreAsync(OFutureOrderRequest request, Func<bool>? stillValid,
+        internal Task<OFutureOrderResult> ModifyCoreAsync(OFutureOrderRequest request, Func<bool>? stillValid,
             Action? beforeSubmit, CancellationToken cancellationToken)
         {
             var validation = ValidateOrderRequest(request, requireSide: true, requireOrderPattern: true, requireOriginalOrder: true, requireProductType: false, requireQuantity: true);
@@ -97,7 +97,7 @@ namespace DumbTrader.Services
         public Task<OFutureOrderResult> CancelOrderAsync(OFutureOrderRequest request, CancellationToken cancellationToken = default) =>
             CancelCoreAsync(request, null, null, cancellationToken);
 
-        private Task<OFutureOrderResult> CancelCoreAsync(OFutureOrderRequest request,
+        internal Task<OFutureOrderResult> CancelCoreAsync(OFutureOrderRequest request,
             Func<bool>? stillValid, Action? beforeSubmit, CancellationToken cancellationToken)
         {
             var validation = ValidateOrderRequest(request, requireSide: false, requireOrderPattern: false, requireOriginalOrder: true, requireProductType: true, requireQuantity: false);

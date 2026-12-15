@@ -81,7 +81,7 @@ internal static class MonitoringViewChecks
         var store = new SupervisorStore(Path.Combine(folder, "monitoring-view.db"));
         var catalog = new SupervisorCatalog(Path.Combine(AppContext.BaseDirectory, "strategy", "supervisor"));
         var logs = new SupervisorReasoningLogBuffer(Path.Combine(folder, "reasoning"));
-        using var supervisor = new MarketSupervisor(null!, null!, store, catalog, clock, new LoggingService(), reasoningLogs: logs);
+        using var supervisor = new MarketSupervisor(ScalpingChecks.MonitoringBroker(catalog), null!, store, catalog, clock, new LoggingService(), reasoningLogs: logs);
         using var provider = new ServiceCollection().AddSingleton(supervisor).AddSingleton(store)
             .AddSingleton<TimeProvider>(clock).AddSingleton<MonitoringTape>().AddSingleton<MonitoringData>()
             .AddSingleton<AiMonitoringViewModel>().BuildServiceProvider();
@@ -99,13 +99,17 @@ internal static class MonitoringViewChecks
             model.OverviewHeading.Contains("후보 대기"), "empty candidates leave the manual cards alone");
         model.AutoRoll = false;
         Require(view.MarketTab.IsSelected && view.MonitoringTabs.Items.Cast<TabItem>().Select(t => t.Header?.ToString())
-            .SequenceEqual(["시장별 판단", "운용 현황", "시장 조사", "모의 비교", "AI 추론 로그", "전략 카탈로그"]),
+            .SequenceEqual(["시장별 판단", "운용 현황", "단타 거래", "시장 조사", "모의 비교", "AI 추론 로그", "전략 카탈로그"]),
             "monitoring owns the operational results and analysis tabs");
         view.StatusTab.IsSelected = true;
         Render(view, "status");
         Require(view.PipelineSummaryText.Text.Contains("AI 선정") && view.Status.Text == supervisor.Message &&
             ((DockPanel)view.StatusTab.Content).Children.OfType<SupervisorStatusPanel>().Single().AllInstruments,
             "pipeline, supervisor messages and all instruments");
+        view.ScalpTab.IsSelected = true;
+        Render(view, "scalp");
+        Require(view.ScalpStrategy.Items.Count == 4 && view.ScalpMarket.Items.Count == 3 &&
+            !string.IsNullOrWhiteSpace(view.ScalpSummary.Text), "scalp filters and empty state");
         view.ResearchTab.IsSelected = true;
         Require(view.ResearchResult.Text.Contains("조사 결과 대기"), "research loads on selection");
         view.ShadowTab.IsSelected = true;
@@ -392,7 +396,60 @@ internal static class MonitoringViewChecks
         Require(((AiMonitoringView)main.CurrentView!).AutoRollButton.IsChecked == true, "AI rolling survives navigation");
         Require(main.CurrentView is AiMonitoringView && !supervisor.Automatic && !supervisor.AnalysisEnabled,
             "read-only navigation");
+        VerifyScalpTab((AiMonitoringView)main.CurrentView!,supervisor,store,clock.Now);
         Console.WriteLine("Monitoring: WPF navigation, automatic rotation, manual restore, two themes, replay and live return passed.");
+    }
+
+    private static void VerifyScalpTab(AiMonitoringView view, MarketSupervisor supervisor, SupervisorStore store, DateTimeOffset now)
+    {
+        var account = new SupervisorAccount("0000","fixture","Stock") { Key = "monitor-fixture" };
+        var signal = new ScalpSignal("entry",account.Key,"Stock","Stock/KOSPI/123456","가상전자(123456)",
+            RealtimeStrategies.Id,now,1,1020,1019,1020,"KRW",1,1,"접수");
+        store.SaveSignalCheck(new(Guid.NewGuid(),1,now,now,now,"접수"),signal);
+        var order = store.ReserveSignal(new(account.Key,signal.Instrument,0,now,
+            new(DumbTrader.Models.SupervisorOrderSide.Buy,3,1020),"423","accepted")
+            { SignalId=signal.Id, ScalpTradeId=signal.Id, Opening=true })!;
+        Require(store.ApplyNotice(order,new("Stock","0000","123456","20261210","SC1","423","","7",3,1020,"2",false,now)),
+            "fixture stock fill");
+        var exit = new SupervisorSubmission(account.Key,signal.Instrument,order.Bar+1,now.AddSeconds(45),
+            new(DumbTrader.Models.SupervisorOrderSide.Sell,3,1017){Tag="hard-stop-loss"},"424","accepted")
+            { ScalpTradeId=signal.Id };
+        Require(store.Reserve(exit) && store.ApplyNotice(exit,new("Stock","0000","123456","20261210","SC1",
+            "424","","8",3,1017,"1",false,exit.At)), "fixture scalp exit");
+        store.SaveSignalCheck(new(Guid.NewGuid(),2,null,null,now,"신호 만료"),signal with
+            { Id="expired", At=now.AddSeconds(5), Strategy=RealtimeStrategies.PullbackId, Outcome="신호 만료" });
+        supervisor.Configure([account],false,false);
+        var context = SynchronizationContext.Current;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
+            view.ScalpTab.IsSelected = true;
+            for (var i=0; i<100 && view.ScalpGrid.Items.Count<2; i++)
+            {
+                Thread.Sleep(10);
+                view.Dispatcher.Invoke(()=>{}, System.Windows.Threading.DispatcherPriority.ContextIdle);
+            }
+            Render(view,"scalp-signals");
+            Require(view.ScalpGrid.Items.Count==2 && view.ScalpDetails.Text.Contains("신호 만료") &&
+                view.ScalpSummary.Text.Contains("미전송 1건"), "display order and expiry");
+            view.ScalpStrategy.SelectedIndex=1;
+            Render(view,"scalp-fill");
+            Require(view.ScalpGrid.Items.Count==1 && view.ScalpDetails.Text.Contains("체결 #7") &&
+                view.ScalpDetails.Text.Contains("손절가 도달") && view.ScalpProfit.Text.Contains("-9 KRW") &&
+                !view.ScalpDetails.Text.Contains(account.Key), "strategy filter, exit reason, realized amount and fill detail");
+            view.ScalpStrategy.SelectedIndex=0;
+            view.ScalpUnsent.IsChecked=true;
+            view.ScalpUnsent.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Require(view.ScalpGrid.Items.Count==1 && view.ScalpDetails.Text.Contains("신호 만료"), "unsent only");
+            view.ScalpMarket.SelectedIndex=2;
+            Require(view.ScalpGrid.Items.Count==0, "market filter");
+            view.ScalpMarket.SelectedIndex=0;
+            supervisor.Configure([],false,false);
+            view.MarketTab.IsSelected=true;
+            view.ScalpTab.IsSelected=true;
+            Require(view.ScalpGrid.Items.Count==0 && string.IsNullOrEmpty(view.ScalpDetails.Text), "clear previous account");
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(context); }
     }
 
     private static void ChartHistory(MonitoringMarket stock, AiMonitoringView view, MonitoringDepth book,

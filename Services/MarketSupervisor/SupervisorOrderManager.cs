@@ -220,9 +220,18 @@ internal sealed class SupervisorOrderManager(SupervisorStore store, LoggingServi
                 var mod = await broker.ModifyAsync(account, quote, matched, snapped, stillCurrent, token).ConfigureAwait(false);
                 if (mod.Attempted)
                 {
+                    if (string.IsNullOrWhiteSpace(mod.BrokerNumber))
+                    {
+                        var unconfirmed = storedOrder with { ReplaceAttempts = storedOrder.ReplaceAttempts + 1, At = now };
+                        store.RecordOrder(unconfirmed);
+                        return (unconfirmed, "청산 정정 미확인 · 미체결 재조회 대기");
+                    }
+                    var previous = matched.Number.TrimStart('0');
                     var updated = storedOrder with
                     {
-                        BrokerNumber = mod.BrokerNumber ?? matched.Number,
+                        BrokerNumber = mod.BrokerNumber,
+                        PriorNumbers = previous != mod.BrokerNumber.TrimStart('0') && !storedOrder.PriorNumbers.Contains(previous)
+                            ? [..storedOrder.PriorNumbers, previous] : storedOrder.PriorNumbers,
                         Order = storedOrder.Order with { LimitPrice = snapped },
                         ReplaceAttempts = storedOrder.ReplaceAttempts + 1,
                         At = now,

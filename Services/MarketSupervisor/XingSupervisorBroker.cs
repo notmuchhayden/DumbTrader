@@ -13,6 +13,27 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
 {
     public long? Epoch => queries.SessionEpoch;
 
+    // Use the actual connection and the completed login, never a saved preference or an account label.
+    internal static bool IsDemoLogin(string? host,string? authenticatedServer)
+    {
+        var demo = ViewModels.LoginViewModel.DemoServer;
+        return authenticatedServer == demo.Id && string.Equals(host,demo.Host,StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string AccountKey(string server,string market,string number) =>
+        RoslynScriptRunner.ComputeHash($"{server.ToLowerInvariant()}/{market}/{number}");
+
+    internal static bool IsDemoAccount(string? host,string? authenticatedServer,long? connectedEpoch,
+        SupervisorAccount account,long expectedEpoch) =>
+        connectedEpoch == expectedEpoch && IsDemoLogin(host,authenticatedServer) &&
+        account.Market is "Stock" or "OFuture" && !string.IsNullOrWhiteSpace(account.Number) &&
+        account.Key == AccountKey(host!,account.Market,account.Number);
+
+    private string? ConnectedHost => (session as XASessionService)?.ConnectedServer;
+    internal bool DemoConnected => Epoch != null && IsDemoLogin(ConnectedHost,login.AuthenticatedServer);
+    public bool CanSubmitScalp(SupervisorAccount account,long epoch) =>
+        IsDemoAccount(ConnectedHost,login.AuthenticatedServer,Epoch,account,epoch);
+
     public Task<SupervisorAccount[]> ListAccountsAsync(CancellationToken token) =>
         Application.Current.Dispatcher.InvokeAsync<SupervisorAccount[]>(() =>
         {
@@ -28,7 +49,7 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
                 var alias = string.IsNullOrWhiteSpace(account.AccountNickname) ? "" : $" {account.AccountNickname}";
                 return new SupervisorAccount(number, $"••••{suffix}{alias} · {server}", market)
                 {
-                    Key = RoslynScriptRunner.ComputeHash($"{server.ToLowerInvariant()}/{market}/{number}")
+                    Key = AccountKey(server,market,number)
                 };
             }).OfType<SupervisorAccount>().ToArray();
         }, System.Windows.Threading.DispatcherPriority.Normal, token).Task;

@@ -191,9 +191,12 @@ namespace DumbTrader.Services
             }
         }
 
-        public async Task<CSPAT00700OrderResult> ModifyOrderAsync(
+        public Task<CSPAT00700OrderResult> ModifyOrderAsync(
             CSPAT00700InBlock1 request,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default) => ModifyReviewedOrderAsync(request, null, null, cancellationToken);
+
+        internal async Task<CSPAT00700OrderResult> ModifyReviewedOrderAsync(
+            CSPAT00700InBlock1 request, Func<bool>? stillValid, Action? beforeSubmit, CancellationToken cancellationToken)
         {
             var validationMessage = ValidateCommon(request.OrdQty, request.OrgOrdNo);
             if (validationMessage is not null)
@@ -216,7 +219,7 @@ namespace DumbTrader.Services
                 _modifyOrderQueryService.SetFieldData("CSPAT00700InBlock1", "OrdprcPtnCode", 0, request.OrdprcPtnCode);
                 _modifyOrderQueryService.SetFieldData("CSPAT00700InBlock1", "OrdCndiTpCode", 0, request.OrdCndiTpCode);
                 _modifyOrderQueryService.SetFieldData("CSPAT00700InBlock1", "OrdPrc", 0, FormatDouble(request.OrdPrc));
-                }, cancellationToken).ConfigureAwait(false);
+                }, cancellationToken, stillValid, beforeSubmit).ConfigureAwait(false);
                 if (requestError is not null)
                 {
                     _pendingModifyOrderCompletionSource = null;

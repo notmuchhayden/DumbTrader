@@ -54,6 +54,12 @@ public partial class AiMonitoringView : UserControl
     public AiMonitoringView()
     {
         InitializeComponent();
+        ScalpStrategy.Items.Add("전체 전략");
+        foreach (var strategy in RealtimeStrategies.All) ScalpStrategy.Items.Add(strategy.Label);
+        ScalpStrategy.SelectedIndex = 0;
+        ScalpStrategy.SelectionChanged += (_,_) => FilterScalps();
+        ScalpMarket.SelectionChanged += (_,_) => FilterScalps();
+        ScalpUnsent.Click += (_,_) => FilterScalps();
         _timer.Tick += (_, _) => RefreshSelectedTab();
         MonitoringTabs.SelectionChanged += (_, e) =>
         {
@@ -82,6 +88,7 @@ public partial class AiMonitoringView : UserControl
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         _timer.Stop();
+        ClearScalps();
         Model.Deactivate();
     }
 
@@ -125,12 +132,75 @@ public partial class AiMonitoringView : UserControl
         if (previous != model.Detail?.Item?.Id) Inspector.Text = Hint;
         if (StatusTab.IsSelected)
             (AnalysisState.Text, PipelineSummaryText.Text, Status.Text) = model.OperationStatus();
+        else if (ScalpTab.IsSelected)
+            RefreshScalps();
         else if (ResearchTab.IsSelected)
             ResearchResult.Text = model.ResearchStatus();
         else if (ShadowTab.IsSelected)
             ShadowResult.Text = model.ShadowStatus();
         else if (ReasoningLogTab.IsSelected)
             RefreshReasoningLogs();
+    }
+
+    private ScalpMonitorRow[] _scalps = [];
+    private SupervisorAccount[]? _scalpAccounts;
+    private long _scalpVersion = -1;
+    private bool _loadingScalps;
+
+    private void ClearScalps()
+    {
+        _scalpAccounts = null;
+        _scalpVersion = -1;
+        _scalps = [];
+        ScalpGrid.ItemsSource = null;
+        ScalpSummary.Text = ScalpProfit.Text = "";
+    }
+
+    private async void RefreshScalps()
+    {
+        var model = Model;
+        var (accounts,version) = model.ScalpScope;
+        if (!ReferenceEquals(accounts,_scalpAccounts))
+        {
+            ClearScalps();
+            _scalpAccounts = accounts;
+            ScalpSummary.Text = accounts.Length == 0 ? "AI 운용에서 계좌를 적용하세요." : "단타 기록 조회 중…";
+        }
+        if (_loadingScalps || accounts.Length == 0 || _scalpVersion == version) return;
+        _loadingScalps = true;
+        try
+        {
+            var rows = await model.ScalpRowsAsync(accounts);
+            if (DataContext != model || !ReferenceEquals(accounts,_scalpAccounts) ||
+                !ReferenceEquals(accounts,model.ScalpScope.Accounts)) return;
+            _scalps = rows;
+            _scalpVersion = version;
+            FilterScalps();
+        }
+        catch (Exception)
+        {
+            ClearScalps();
+            ScalpSummary.Text = "단타 기록을 읽을 수 없습니다. 잠시 후 다시 조회합니다.";
+        }
+        finally { _loadingScalps = false; }
+    }
+
+    private void FilterScalps()
+    {
+        if (_scalpAccounts is not { Length: > 0 } || _scalpVersion < 0) return;
+        var strategy = ScalpStrategy.SelectedIndex > 0 ? RealtimeStrategies.All[ScalpStrategy.SelectedIndex-1].Id : null;
+        var market = (ScalpMarket.SelectedItem as ComboBoxItem)?.Tag as string;
+        var rows = _scalps.Where(r => (strategy == null || r.Signal.Strategy == strategy) &&
+            (market == null || r.Signal.Market == market) && (ScalpUnsent.IsChecked != true || r.Unsent)).ToArray();
+        var selected = (ScalpGrid.SelectedItem as ScalpMonitorRow)?.Signal.Id;
+        ScalpGrid.ItemsSource = rows;
+        ScalpGrid.SelectedItem = rows.FirstOrDefault(r=>r.Signal.Id == selected) ?? rows.FirstOrDefault();
+        ScalpSummary.Text = rows.Length == 0 ? "조건에 맞는 단타 진입 신호가 없습니다." :
+            $"진입 신호 {rows.Length:N0}건     전송 확인 {rows.Count(r=>r.Sent):N0}건     미전송 {rows.Count(r=>r.Unsent):N0}건     " +
+            $"진입 체결 {rows.Count(r=>r.HasEntryFill):N0}건     전량 청산 {rows.Count(r=>r.Closed):N0}건";
+        var totals = rows.Where(r=>r.Realized.HasValue).GroupBy(r=>r.Signal.Currency)
+            .Select(g=>ScalpMonitorRow.Money(g.Sum(r=>r.Realized!.Value),g.Key)).ToArray();
+        ScalpProfit.Text = "실현손익    " + (totals.Length == 0 ? "—" : string.Join("    ·    ",totals));
     }
 
     private void OpenLog(object sender, RoutedEventArgs e) => ShowReasoningLog(Model.Detail?.Decision?.AnalysisSessionId);

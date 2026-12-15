@@ -69,6 +69,8 @@ internal sealed record SupervisorQuote(SupervisorInstrument Instrument, DateTime
     internal bool Tradable { get; init; }
     internal bool IsFund { get; init; }
     internal DateOnly? FinalTradeDay { get; init; }
+    internal DateTimeOffset? SessionOpen { get; init; }
+    internal DateTimeOffset? SessionClose { get; init; }
     internal decimal EntryMargin { get; init; }
     internal decimal TickValue { get; init; }
     internal DateTimeOffset? BookObservedAt { get; init; }
@@ -123,6 +125,7 @@ internal sealed record SupervisorAssignment(string AccountKey, string Instrument
 {
     public TradingProfile? Profile { get; init; }
     public string? PolicyHash { get; init; }
+    public string? ScalpTradeId { get; init; }
     public decimal? EntryLevel { get; init; }
     public DateTimeOffset? FirstFill { get; init; }
     public DateTimeOffset? ExitBy { get; init; }
@@ -168,7 +171,7 @@ internal sealed record SupervisorPipelineSummary(
     bool KillSwitchActive,
     DateTimeOffset? NextAnalysisUtc);
 
-// Live adapters remain observation-only until broker-specific latency and status mappings are validated.
+// Test-only session clock. Xing demo orders use the broker login, contract and account checks.
 internal interface IRealtimeSimulation
 {
     TradingWindow? WindowFor(SupervisorInstrument item, DateTimeOffset now);
@@ -176,6 +179,9 @@ internal interface IRealtimeSimulation
 
 internal interface ISupervisorBroker
 {
+    bool CanSubmitScalp(SupervisorAccount account,long epoch) => this is IRealtimeSimulation && Epoch == epoch;
+    Task<SupervisorQuote> ReadScalpQuoteAsync(SupervisorInstrument item,long epoch,CancellationToken token) =>
+        ReadQuoteAsync(item,1,token);
     long? Epoch { get; }
     void ValidateCredentials(SupervisorAccount account) { }
     Func<string, string> PasswordRedactor(SupervisorAccount account) => static text => text;

@@ -265,6 +265,7 @@ public partial class MarketSupervisorView : UserControl
 
     private void RefreshControls()
     {
+        ScalpMode.Text = _supervisor.ScalpMode;
         AppliedProfiles.Text = _supervisor.ProfileStatus;
         var running = _supervisor.AnalysisEnabled;
         Analysis.Tag = running ? "Running" : null;

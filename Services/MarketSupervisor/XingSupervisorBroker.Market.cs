@@ -472,6 +472,14 @@ internal sealed partial class XingSupervisorBroker
             : await FutureQuoteAsync(instrument, bars, zone, epoch, token).ConfigureAwait(false);
     }
 
+    public Task<SupervisorQuote> ReadScalpQuoteAsync(SupervisorInstrument item, long epoch, CancellationToken token)
+    {
+        CheckEpoch(epoch);
+        if (item.Market == "Stock") return StockQuoteAsync(item,[],epoch,token);
+        var zone = MarketTime.FutureZone(item.Exchange) ?? throw new InvalidOperationException("거래소 시간대 미확인");
+        return FutureQuoteAsync(item,[],zone,epoch,token);
+    }
+
     private Task<SupervisorBar[]> BarsAsync(SupervisorInstrument instrument, int minutes, bool stock,
         TimeZoneInfo zone, long epoch, CancellationToken token)
     {
@@ -531,6 +539,8 @@ internal sealed partial class XingSupervisorBroker
             {
                 Tradable = at is not null && sessionOpen && book && floor > 0 && price >= floor && price <= ceiling,
                 IsFund = fund,
+                SessionOpen = new DateTimeOffset(local.Date.AddHours(9),local.Offset),
+                SessionClose = new DateTimeOffset(local.Date.AddHours(15.5),local.Offset),
                 BookObservedAt = at,
                 BestBid = bid,
                 BestAsk = ask
@@ -561,6 +571,7 @@ internal sealed partial class XingSupervisorBroker
                 tick, Field("CrncyCd").ToUpperInvariant(), 0, 0, bars)
             {
                 Tradable = at is not null && opened <= now && now < closed && day < lastDay && day < expiry,
+                SessionOpen = opened, SessionClose = closed,
                 FinalTradeDay = expiry < lastDay ? expiry : lastDay,
                 EntryMargin = Math.Max(Decimal(q, block, "OpngMgn"), Decimal(q, block, "MntncMgn")),
                 TickValue = SafeDecimal(q, block, "MnChgAmt") ?? 0m
@@ -595,7 +606,7 @@ internal sealed partial class XingSupervisorBroker
         var instrument = quote.Instrument;
         var password = Password(account.Account);
         var attempted = false;
-        bool Current() => stillCurrent() && Epoch == account.Epoch;
+        bool Current() => Epoch == account.Epoch && stillCurrent();
         void Mark() => attempted = true;
         if (instrument.Market == "Stock")
         {
@@ -607,7 +618,9 @@ internal sealed partial class XingSupervisorBroker
             };
             var task = await Application.Current.Dispatcher.InvokeAsync(
                 () => stocks.PlaceReviewedOrderAsync(request, Current, Mark, token), System.Windows.Threading.DispatcherPriority.Normal, token).Task.ConfigureAwait(false);
-            var receipt = await task.ConfigureAwait(false);
+            CSPAT00600OrderResult receipt;
+            try { receipt = await task.ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!attempted) { return new(false,null); }
             return new(attempted, receipt.OutBlock2?.OrdNo is > 0 and var number
                 ? number.ToString(CultureInfo.InvariantCulture) : null);
         }
@@ -626,14 +639,17 @@ internal sealed partial class XingSupervisorBroker
         };
         var dispatch = await Application.Current.Dispatcher.InvokeAsync(
             () => futures.PlaceGuardedOrderAsync(requestFuture, Current, Mark, token), System.Windows.Threading.DispatcherPriority.Normal, token).Task.ConfigureAwait(false);
-        var result = await dispatch.ConfigureAwait(false);
+        OFutureOrderResult result;
+        try { result = await dispatch.ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!attempted) { return new(false,null); }
         return new(attempted, long.TryParse(result.OrderNumber, out var id) && id > 0 ? id.ToString(CultureInfo.InvariantCulture) : null);
     }
 
     public async Task<bool> CancelAsync(SupervisorAccountState account, SupervisorInstrument instrument,
         SupervisorBrokerOrder pendingOrder, Func<bool> stillCurrent, CancellationToken token)
     {
-        if (!stillCurrent() || Epoch != account.Epoch || pendingOrder.Remaining <= 0)
+        bool Current() => Epoch == account.Epoch && stillCurrent();
+        if (!Current() || pendingOrder.Remaining <= 0)
             return false;
         var password = Password(account.Account);
         if (instrument.Market == "Stock")
@@ -641,7 +657,11 @@ internal sealed partial class XingSupervisorBroker
             if (!long.TryParse(pendingOrder.Number, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ordNo) || ordNo <= 0)
                 return false;
             var cancelTask = await Application.Current.Dispatcher.InvokeAsync(
-                () => stocks.CancelAsync(ordNo, account.Account.Number, password, instrument.Symbol, pendingOrder.Remaining, token),
+                () => stocks.CancelReviewedOrderAsync(new CSPAT00800InBlock1
+                {
+                    OrgOrdNo = ordNo, AcntNo = account.Account.Number, InptPwd = password,
+                    IsuNo = instrument.Symbol, OrdQty = pendingOrder.Remaining
+                },Current,null,token),
                 System.Windows.Threading.DispatcherPriority.Normal, token).Task.ConfigureAwait(false);
             var cancelResult = await cancelTask.ConfigureAwait(false);
             return cancelResult.Success;
@@ -661,7 +681,7 @@ internal sealed partial class XingSupervisorBroker
             ExchangeCode = instrument.Exchange
         };
         var futCancelTask = await Application.Current.Dispatcher.InvokeAsync(
-            () => futures.CancelOrderAsync(cancelReq, token),
+            () => futures.CancelCoreAsync(cancelReq, Current, null, token),
             System.Windows.Threading.DispatcherPriority.Normal, token).Task.ConfigureAwait(false);
         var futCancel = await futCancelTask.ConfigureAwait(false);
         return futCancel.Success;
@@ -670,20 +690,26 @@ internal sealed partial class XingSupervisorBroker
     public async Task<SupervisorDispatch> ModifyAsync(SupervisorAccountState account, SupervisorQuote quote,
         SupervisorBrokerOrder pendingOrder, decimal newLimitPrice, Func<bool> stillCurrent, CancellationToken token)
     {
-        if (!stillCurrent() || Epoch != account.Epoch || pendingOrder.Remaining <= 0 || newLimitPrice <= 0)
+        bool Current() => Epoch == account.Epoch && stillCurrent();
+        if (!Current() || pendingOrder.Remaining <= 0 || newLimitPrice <= 0)
             return new(false, null);
         var instrument = quote.Instrument;
         var password = Password(account.Account);
+        var attempted = false;
+        void Mark() => attempted = true;
         if (instrument.Market == "Stock")
         {
             if (!long.TryParse(pendingOrder.Number, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ordNo) || ordNo <= 0)
                 return new(false, null);
             var modTask = await Application.Current.Dispatcher.InvokeAsync(
-                () => stocks.ModifyAsync(ordNo, account.Account.Number, password, instrument.Symbol,
-                    pendingOrder.Remaining, (double)newLimitPrice, cancellationToken: token),
+                () => stocks.ModifyReviewedOrderAsync(new CSPAT00700InBlock1
+                {
+                    OrgOrdNo = ordNo, AcntNo = account.Account.Number, InptPwd = password, IsuNo = instrument.Symbol,
+                    OrdQty = pendingOrder.Remaining, OrdPrc = (double)newLimitPrice, OrdprcPtnCode = "00", OrdCndiTpCode = "0"
+                }, Current, Mark, token),
                 System.Windows.Threading.DispatcherPriority.Normal, token).Task.ConfigureAwait(false);
             var modResult = await modTask.ConfigureAwait(false);
-            return new(true, modResult.OutBlock2?.OrdNo is > 0 and var newNo
+            return new(attempted, modResult.OutBlock2?.OrdNo is > 0 and var newNo
                 ? newNo.ToString(CultureInfo.InvariantCulture) : null);
         }
 
@@ -709,10 +735,10 @@ internal sealed partial class XingSupervisorBroker
             Quantity = pendingOrder.Remaining
         };
         var futModTask = await Application.Current.Dispatcher.InvokeAsync(
-            () => futures.ModifyOrderAsync(modReq, token),
+            () => futures.ModifyCoreAsync(modReq, Current, Mark, token),
             System.Windows.Threading.DispatcherPriority.Normal, token).Task.ConfigureAwait(false);
         var futMod = await futModTask.ConfigureAwait(false);
-        return new(true, long.TryParse(futMod.OrderNumber, out var id) && id > 0
+        return new(attempted, long.TryParse(futMod.OrderNumber, out var id) && id > 0
             ? id.ToString(CultureInfo.InvariantCulture) : null);
     }
 

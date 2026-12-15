@@ -1,4 +1,5 @@
 using DumbTrader.Services;
+using DumbTrader.ViewModels;
 using DumbTrader.Models;
 using System.IO;
 using System.Text.Json;
@@ -76,6 +77,159 @@ internal static class ScalpingChecks
                 clock.Now,clock.Now.AddMinutes(5),[]) { Profile = Scalp, RealtimeSource = rule.Source, PolicyHash = catalog.PolicyHash(RealtimeStrategies.Find(StrategyId)!,Scalp,rule.Source) };
             return Task.FromResult(new[]{plan});
         }
+    }
+
+    // Deliberately not IRealtimeSimulation. Exercise the same session, quote and account
+    // checks as the Xing adapter, without connecting to a broker or constructing COM.
+    private sealed class PaperBroker(Clock clock, SupervisorCatalog catalog, bool future, bool live, bool revoke)
+        : ISupervisorBroker, ISupervisorAnalyst
+    {
+        internal readonly SupervisorInstrument Item = future
+            ? new("OFuture/CME/TESTH27@2027-03","OFuture","TESTH27","fixture","CME","2027-03")
+                { MasterTick=1,TickValue=1,Margin=1000,Currency="USD" } : Stock;
+        internal SupervisorAccount Selected => new("0000","fixture",Item.Market)
+        {
+            Key=RoslynScriptRunner.ComputeHash($"{Host}/{Item.Market}/0000")
+        };
+        private string Host => live ? "hts.ebestsec.co.kr" : "demo.ebestsec.co.kr";
+        internal Action<ExecutionNotice>? Notify;
+        internal int Sent, Quotes, Checks;
+        internal long Held;
+        public long? Epoch { get; private set; } = 1;
+        public bool CanSubmitScalp(SupervisorAccount account,long epoch) =>
+            XingSupervisorBroker.IsDemoAccount(Host,live ? "live" : "demo",Epoch,account,epoch);
+        public Task<SupervisorAccount[]> ListAccountsAsync(CancellationToken token) => Task.FromResult(new[]{Selected});
+        public Task<SupervisorUniverse> ReadUniverseAsync(CancellationToken token) =>
+            Task.FromResult(new SupervisorUniverse(new Dictionary<string,SupervisorInstrument>{{Item.Id,Item}},
+                [new(Item,1000,1,1000000)],"demo"));
+        public Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account,CancellationToken token)
+        {
+            var positions = new Dictionary<string,SupervisorPosition>();
+            var quantity = Interlocked.Read(ref Held);
+            if (quantity>0) positions[Item.Symbol]=new(Item.Symbol,quantity,0,quantity,1001);
+            return Task.FromResult(new SupervisorAccountState(account,Epoch!.Value,clock.Now,positions,[])
+            {
+                TradeDay = new(2026,12,15),
+                Funds = new Dictionary<string,decimal>{{future ? "USD" : "KRW",100000}}
+            });
+        }
+        public Task<SupervisorQuote> ReadQuoteAsync(SupervisorInstrument item,int interval,CancellationToken token) =>
+            throw new Exception("Scalp requested bar history");
+        public Task<SupervisorQuote> ReadScalpQuoteAsync(SupervisorInstrument item,long epoch,CancellationToken token)
+        {
+            Interlocked.Increment(ref Quotes);
+            return Task.FromResult(new SupervisorQuote(Item,clock.Now,1001,1,future ? "USD" : "KRW",700,1300,[])
+            {
+                Tradable=true,SessionOpen=clock.Now.AddHours(-1),SessionClose=clock.Now.AddHours(3),
+                EntryMargin=1000,TickValue=1,FinalTradeDay=new(2027,3,10),
+                BestBid=future?0:1000,BestAsk=future?0:1001,BookObservedAt=future?null:clock.Now
+            });
+        }
+        public Task<SupervisorPlan[]> PlanAsync(SupervisorAccountState state,SupervisorUniverse universe,CancellationToken token)
+        {
+            var rule = catalog.LoadRealtimeRule();
+            return Task.FromResult(new[]{new SupervisorPlan(Selected.Key,new(Item.Id,"buy",RealtimeStrategies.Id,"test",[]),
+                clock.Now,clock.Now.AddMinutes(5),[]) { Profile=Scalp,RealtimeSource=rule.Source,
+                    PolicyHash=catalog.PolicyHash(RealtimeStrategies.Breakout,Scalp,rule.Source) }});
+        }
+        public Task<SupervisorDispatch> SubmitAsync(SupervisorAccountState state,SupervisorQuote quote,SupervisorScriptOrder order,
+            Func<bool> current,CancellationToken token)
+        {
+            Check(current() && !live && order.Quantity>0 && order.LimitPrice==1001,"invalid demo entry");
+            Interlocked.Increment(ref Checks);
+            if (revoke)
+            {
+                Epoch=2;
+                Check(!current(),"queued order after login change");
+                return Task.FromResult(new SupervisorDispatch(false,null));
+            }
+            Interlocked.Increment(ref Sent);
+            Interlocked.Exchange(ref Held,order.Quantity);
+            var fill = new ExecutionNotice(Item.Market,Selected.Number,Item.Symbol,"20261215",future?"TC3":"SC1",
+                "000123","","000007",order.Quantity,1001,"2",false,clock.Now);
+            Notify!(fill);
+            Notify!(fill);
+            return Task.FromResult(new SupervisorDispatch(true,"123"));
+        }
+    }
+
+    internal static ISupervisorBroker MonitoringBroker(SupervisorCatalog catalog) =>
+        new PaperBroker(new Clock(),catalog,false,false,false);
+
+    private static void VerifyJournal(string folder)
+    {
+        var path = Path.Combine(folder,"journal.db");
+        var db = new SupervisorStore(path);
+        var now = new Clock().Now;
+        var signal = new ScalpSignal("short",Account.Key,"OFuture","contract","contract",RealtimeStrategies.PullbackId,
+            now,-1,100,100,100.25m,"USD",0.25m,12.5m,"접수");
+        var account = Account with { Market="OFuture" };
+        db.SaveSignalCheck(new(Guid.NewGuid(),1,now,now,now,"접수"),signal);
+        var entry = db.ReserveSignal(new(account.Key,"contract",0,now,new(SupervisorOrderSide.Sell,3,100),"123","accepted")
+            { SignalId=signal.Id, ScalpTradeId=signal.Id, Opening=true })!;
+        var fill = new ExecutionNotice("OFuture","0000","contract","20261215","TC3","123","","1",1,100,"1",false,now);
+        Check(db.ApplyNotice(entry,fill) && db.ApplyNotice(entry,fill with { Execution="2",Price=100.75m,Quantity=2 }),
+            "average entry fills");
+        var exit = new SupervisorSubmission(account.Key,"contract",entry.Bar+1,now.AddMinutes(1),
+            new(SupervisorOrderSide.Buy,3,101){Tag="hard-stop-loss"},"456","accepted"){ScalpTradeId=signal.Id};
+        var partial = fill with { Number="456",Execution="3",Side="2",Price=101,At=exit.At };
+        Check(db.Reserve(exit) && db.ApplyNotice(exit,partial) && !db.ApplyNotice(exit,partial),"exit fill deduplication");
+        ScalpMonitorRow Read() => new(new SupervisorStore(path).ReadScalps([account]).Single());
+        Check(Read() is { Realized:-25,Closed:false,Reason:"손절가 도달" } &&
+            Read().Strategy==RealtimeStrategies.Pullback.Label && db.ReadScalps([account with { Key="other" }]).Length==0,
+            "partial realized short loss, tick value, account isolation and restart");
+        Check(db.ApplyNotice(exit,partial with { Execution="4",Quantity=2,Price=100 }) &&
+            Read() is { Realized:25,Closed:true } && Read().Details.Contains("#456"), "full exit P&L");
+        var trade = db.ReadScalps([account]).Single();
+        Check(new ScalpMonitorRow(trade with { Signal=signal with { TickValue=0 } }).Realized==null,"missing tick data");
+        Check(new ScalpMonitorRow(trade with { Signal=signal with { Market="Stock",Direction=1,Currency="KRW" } }).Realized==-0.5m,
+            "long stock realized loss");
+        Console.WriteLine("Scalp journal: account isolation, restart, partial exits, fill prices, stock and futures P&L passed.");
+    }
+
+    private static async Task VerifyPaperOrders(string folder,SupervisorCatalog catalog)
+    {
+        var clock = new Clock();
+        foreach (var mode in new[]{"stock","future","live","disconnect","manual"})
+        {
+            var future=mode=="future";
+            var broker = new PaperBroker(clock,catalog,future,mode=="live",mode=="disconnect");
+            var account = broker.Selected;
+            var db = new SupervisorStore(Path.Combine(folder,"paper-"+mode+".db"));
+            db.SaveCodexSettings(new(null,null){StockHorizon="Scalp",FutureHorizon="Scalp"});
+            await using var supervisor = new MarketSupervisor(broker,broker,db,catalog,clock,new LoggingService());
+            broker.Notify=supervisor.EnqueueNotice;
+            supervisor.Configure([account],mode!="manual");
+            supervisor.Start();
+            string Debug() => mode+" "+supervisor.Message+" "+supervisor.RealtimeDiagnostics+" "+
+                string.Join(",",supervisor.GetStatus().Select(s=>s.State));
+            await Until(()=>supervisor.GetStatus().Any(s=>s.State.StartsWith("단타")),Debug);
+            foreach(var s in Stream(clock))
+                supervisor.OnSample(future ? s with { Market="OFuture",Symbol=broker.Item.Symbol,Code=s.Trade?"OVC":"OVH" } : s);
+            await Until(()=>db.ReadSamples(broker.Item.Id).Any(r=>r.Decision?.Triggered==true),Debug);
+            SupervisorSubmission? Order() => db.LastOrder(account.Key,broker.Item.Id);
+            ScalpMonitorRow Row() => new(db.ReadScalps([account]).Single());
+            if (mode is "live" or "manual")
+            {
+                Check(broker.Sent==0 && broker.Quotes==0 && Order()==null && db.ReadSignalChecks().Length==0,Debug());
+                Check(Row().Unsent && Row().Reason.Contains(mode=="live" ? "실서버" : "자동매매 꺼짐"),"missing blocked reason");
+                continue;
+            }
+            if (mode=="disconnect")
+            {
+                await Until(()=>Order()?.State=="unsent",Debug);
+                await Until(()=>Row().Unsent && Row().Reason.Contains("로그인 변경"),Debug);
+                Check(broker.Checks==1 && broker.Sent==0,Debug());
+                continue;
+            }
+            await Until(()=>Order()?.State=="reconciled" && db.Assignments(account.Key).SingleOrDefault()?.FirstFill!=null,Debug);
+            Check(broker.Sent==1 && broker.Quotes==1 && Order()!.Filled==broker.Held && broker.Held>0,Debug());
+            var row = Row();
+            Check(row is { Sent:true,HasEntryFill:true,Closed:false,Realized:null } &&
+                row.Details.Contains("#123") && db.Assignments(account.Key).Single().ScalpTradeId == row.Signal.Id,
+                "signal, order, fill and assignment identity");
+        }
+        Console.WriteLine("Demo-equivalent stock/future dispatch, early duplicate SC1/TC3 fills, live/manual blocks and reconnect passed.");
     }
 
     private static IEnumerable<FeedSample> Stream(Clock clock)
@@ -180,6 +334,13 @@ internal static class ScalpingChecks
 
         var clock = new Clock();
         CheckSubscriptions(clock);
+        Check(XingSupervisorBroker.IsDemoLogin("demo.ebestsec.co.kr","demo") &&
+            !XingSupervisorBroker.IsDemoLogin("hts.ebestsec.co.kr","demo") &&
+            !XingSupervisorBroker.IsDemoLogin("demo.ebestsec.co.kr","live") &&
+            !XingSupervisorBroker.IsDemoLogin(null,"demo") && !XingSupervisorBroker.IsDemoLogin("demo.ebestsec.co.kr",null) &&
+            !XingSupervisorBroker.IsDemoAccount("demo.ebestsec.co.kr","demo",1,Account,1),"strict demo identity");
+        VerifyJournal(folder);
+        await VerifyPaperOrders(folder,catalog);
         var rule = catalog.LoadRealtimeRule();
         Check(ReferenceEquals(rule,catalog.LoadRealtimeRule()),"cache same script instance");
         foreach (var invalid in new[] { "return System.Environment.TickCount;", "while(true){} return 1;", "return s.Price.GetHashCode();" })

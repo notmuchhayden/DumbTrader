@@ -12,6 +12,9 @@ internal sealed record SupervisorSubmission(string AccountKey, string Instrument
     public string? SourceHash { get; init; }
     public DateTimeOffset? PlanIssuedAt { get; init; }
     public string? SignalId { get; init; }
+    // Unlike SignalId (entry deduplication), this key also travels with every exit attempt.
+    public string? ScalpTradeId { get; init; }
+    public ScalpFill[] ScalpFills { get; init; } = [];
     public bool Opening { get; init; }
     public string? TradingDay { get; init; }
     public string[] PriorNumbers { get; init; } = [];
@@ -84,6 +87,11 @@ internal sealed partial class SupervisorStore
             CREATE TABLE IF NOT EXISTS SupervisorOrders (
                 Account TEXT NOT NULL, Instrument TEXT NOT NULL, Bar INTEGER NOT NULL, At INTEGER NOT NULL,
                 Body TEXT NOT NULL, PRIMARY KEY (Account, Instrument, Bar));
+            CREATE TABLE IF NOT EXISTS SupervisorScalpSignals (
+                Account TEXT NOT NULL, Id TEXT NOT NULL, At INTEGER NOT NULL, Body TEXT NOT NULL,
+                PRIMARY KEY (Account, Id));
+            CREATE INDEX IF NOT EXISTS ScalpByAccount ON SupervisorScalpSignals(Account,At DESC);
+            CREATE INDEX IF NOT EXISTS OrdersByScalp ON SupervisorOrders(Account,json_extract(Body,'$.ScalpTradeId'));
             """);
         command.ExecuteNonQuery();
     }
@@ -283,6 +291,7 @@ internal sealed partial class SupervisorStore
             UPDATE SupervisorOrders SET Body=$b WHERE Account=$a AND Instrument=$i AND Bar=$bar
             """, ("$a", value.AccountKey), ("$i", value.InstrumentId), ("$bar", value.Bar), ("$b", JsonSerializer.Serialize(value)));
         command.ExecuteNonQuery();
+        if (value.ScalpTradeId != null) Interlocked.Increment(ref _scalpVersion);
     }
 
     private T[] Read<T>(string table, string account)

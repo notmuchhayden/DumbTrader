@@ -39,6 +39,9 @@ internal sealed partial class SupervisorStore
             notice.Rejected && prior.Length == 0 && number == incoming && total == 0 ? "rejected" : order.State;
         var next = order with
         {
+            ScalpFills = fill && order.ScalpTradeId != null
+                ? [..order.ScalpFills, new(notice.At, notice.Price, notice.Quantity, incoming, notice.Execution)]
+                : order.ScalpFills,
             Filled = total, State = state, FirstFill = order.FirstFill ?? (fill ? notice.At : null),
             TradingDay = order.TradingDay ?? notice.Date,
             PriorNumbers = replace ? [..order.PriorNumbers,number] : order.PriorNumbers,
@@ -49,6 +52,7 @@ internal sealed partial class SupervisorStore
         save.Transaction = tx;
         save.ExecuteNonQuery();
         tx.Commit();
+        if (order.ScalpTradeId != null) Interlocked.Increment(ref _scalpVersion);
         return true;
     }
 
@@ -70,6 +74,7 @@ internal sealed partial class SupervisorStore
         var body = insert.Parameters.Add("$b",SqliteType.Text);
         foreach (var row in rows)
         {
+            if (row.Entry is { } entry) WriteScalp(db,tx,entry,final:false);
             item.Value = row.Instrument;
             body.Value = JsonSerializer.Serialize(row);
             insert.ExecuteNonQuery();
@@ -78,16 +83,22 @@ internal sealed partial class SupervisorStore
         trim.Transaction = tx;
         trim.ExecuteNonQuery();
         tx.Commit();
+        if (rows.Any(r=>r.Entry != null)) Interlocked.Increment(ref _scalpVersion);
     }
 
-    internal void SaveSignalCheck(SignalCheck check)
+    internal void SaveSignalCheck(SignalCheck check, ScalpSignal? entry = null)
     {
         using var db = Open();
+        using var tx = db.BeginTransaction();
         using var command = Sql(db, """
             INSERT INTO SupervisorSignalChecks(Body) VALUES($body);
             DELETE FROM SupervisorSignalChecks WHERE Seq <= (SELECT MAX(Seq)-4096 FROM SupervisorSignalChecks);
             """, ("$body",JsonSerializer.Serialize(check)));
+        command.Transaction = tx;
         command.ExecuteNonQuery();
+        if (entry != null) WriteScalp(db,tx,entry,final:true);
+        tx.Commit();
+        if (entry != null) Interlocked.Increment(ref _scalpVersion);
     }
 
     internal SignalCheck[] ReadSignalChecks()

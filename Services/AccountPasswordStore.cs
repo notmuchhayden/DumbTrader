@@ -7,6 +7,8 @@ namespace DumbTrader.Services;
 // One file per login/server/account, independent of the "remember login" setting.
 internal sealed class AccountPasswordStore(string directory, string server, string username)
 {
+    internal string Server => server;
+
     private byte[] Key(string number) => SHA256.HashData(Encoding.UTF8.GetBytes(
         $"{server}\0{username}\0{number.Trim().Replace("-", "", StringComparison.Ordinal)}"));
 

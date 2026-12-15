@@ -8,6 +8,8 @@ internal sealed record RecordedTick(string Instrument, string Venue, string? Mon
     long Epoch, Guid Generation, long Sequence, FeedSample Sample, decimal Tick, string PolicyHash,
     SignalFrame? Decision, DateTimeOffset Evaluated, bool Gap)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ScalpSignal? Entry { get; init; }
     public RealtimeHolding? Holding { get; init; }
     public string? Strategy { get; init; }
     public string? RuleHash { get; init; }
@@ -69,6 +71,7 @@ internal sealed partial class MarketSupervisor
         internal readonly long Epoch = epoch;
         internal volatile SignalFrame? Frame;
         internal volatile TradingWindow? Session;
+        internal volatile SupervisorQuote? Basis;
         internal volatile string? Invalid;
         internal long Sequence;
         internal int Busy;
@@ -76,8 +79,9 @@ internal sealed partial class MarketSupervisor
         internal volatile bool Protecting, PendingEntry;
     }
 
-    private sealed record Trigger(Watch Watch, SignalFrame Frame, string SignalId)
+    private sealed record Trigger(Watch Watch, SignalFrame Frame, ScalpSignal Entry)
     {
+        internal string SignalId => Entry.Id;
         internal DateTimeOffset? Preflight, Dispatch;
         internal string? Outcome;
     }
@@ -121,6 +125,20 @@ internal sealed partial class MarketSupervisor
         }
         return _rate;
     }
+    internal string ScalpMode
+    {
+        get
+        {
+            if (_broker is not XingSupervisorBroker { DemoConnected: true })
+                return "단타는 관찰 전용입니다. 실서버에서는 단타 주문을 전송하지 않습니다.";
+            if (!Automatic) return "Xing 모의투자 연결 · AI 자동매매를 시작하면 단타 모의주문이 가능합니다.";
+            return "Xing 모의투자 · 단타로 설정한 시장에서 전략 배정과 실시간 조건 충족 시 모의주문을 전송합니다.";
+        }
+    }
+
+    private bool CanSubmitScalp(Watch watch) => Accounts.Any(a => a.Key == watch.Plan.AccountKey &&
+        a.Market == watch.Item.Market && _broker.CanSubmitScalp(a,watch.Epoch));
+
     private static readonly ScalpingPolicy Policy = ScalpingPolicy.Observation;
     private SemaphoreSlim AccountLock(string account) => _accountLocks.GetOrAdd(account, _ => new(1,1));
 
@@ -149,8 +167,10 @@ internal sealed partial class MarketSupervisor
         var now = _clock.GetUtcNow();
         var reason = w.Invalid ?? _controls.Block(w.Item) ??
             (f == null ? "체결·호가 대기" : now - f.At > Policy.MaxTradeAge ? "수신 지연" : f.Status);
-        var gate = w.PendingEntry ? "진입 대사 대기" : w.Protecting ? "보유 보호" : w.Session == null ? "세션 미확인" : now >= w.Session.EntryUntil ? "진입 마감" :
-            !_controls.Confirmed(w.Item) ? "장·VI 미확인" : "관찰";
+        var gate = w.PendingEntry ? "진입 대사 대기" : w.Protecting ? "보유 보호" :
+            !Automatic || !CanSubmitScalp(w) ? "관찰 전용" : w.Session == null ? "세션 미확인" :
+            now >= w.Session.EntryUntil ? "진입 마감" : "모의주문 대기";
+        if (_broker is XingSupervisorBroker && !_controls.Confirmed(w.Item)) gate += " · 장·VI 통보 미확인";
         return $"{RealtimeStrategies.Find(w.Plan.Selection.StrategyId)?.Label} · {reason} · {gate} · 체결 {f?.TradeAt:HH:mm:ss} / 호가 {f?.BookAt:HH:mm:ss} UTC";
     }
 
@@ -208,15 +228,37 @@ internal sealed partial class MarketSupervisor
                 var frame = reason == null ? w.Engine.Observe(s,tick,holding) : w.Engine.Reset(reason);
                 w.Frame = frame;
                 var config = Volatile.Read(ref _settings);
-                var observation = _broker is not IRealtimeSimulation || !config.Auto;
+                var observation = !config.Auto || !frame.Triggered || !CanSubmitScalp(w);
                 var direction = w.Plan.Selection.Direction;
                 var outcome = !frame.Triggered ? null : w.PendingEntry ? "진입 대사 대기" : w.Protecting ? "보호" :
                     direction != (frame.Direction > 0 ? "buy" : "short") ? "방향 불일치" :
                     w.Session == null || frame.At < w.Session.Start || frame.At >= w.Session.EntryUntil ? "세션 미확인·마감" :
                     observation ? "관찰" : "모의 검사";
+                ScalpSignal? entry = null;
+                if (frame.Triggered && !w.Protecting)
+                {
+                    var id = $"{w.Plan.AccountKey}/{item.Id}/{w.Plan.IssuedAt.UtcTicks}/{w.Session?.Session}/{w.Generation}/{frame.Transition}";
+                    var reasonText = outcome switch
+                    {
+                        _ when !config.Auto => "자동매매 꺼짐 · 관찰 전용",
+                        _ when observation => "모의투자 서버·계좌 미확인 · 실서버 주문 차단",
+                        "방향 불일치" => "AI 배정 방향과 신호 불일치",
+                        "세션 미확인·마감" => w.Session == null ? "거래 세션 미확인" :
+                            frame.At < w.Session.Start ? "거래 시작 전" : "신규 진입 마감",
+                        "모의 검사" => "주문 검사 결과 대기",
+                        _ => outcome ?? "신호 확인 대기"
+                    };
+                    if (outcome == "모의 검사" && Volatile.Read(ref w.Busy) != 0)
+                        reasonText = "앞선 신호 검사 중";
+                    var basis = w.Basis;
+                    entry = new(id,w.Plan.AccountKey,item.Market,item.Id,item.DisplayLabel,w.Plan.Selection.StrategyId!,
+                        frame.At,frame.Direction,frame.Price,frame.Bid,frame.Ask,
+                        item.Market == "Stock" ? "KRW" : basis?.Currency ?? item.Currency,tick,
+                        item.Market == "Stock" ? tick : basis is { TickValue: > 0 } ? basis.TickValue : item.TickValue,reasonText);
+                }
                 if (!_tape.Writer.TryWrite(new(item.Id,item.Exchange,item.ContractMonth,w.Session?.Session,
                     w.Epoch,w.Generation,seq,s,tick,w.Plan.PolicyHash!,frame.Triggered || reason != null ? frame : null,
-                    frame.At,reason != null) { QueueDelayTicks = _clock.GetElapsedTime(s.Stamp).Ticks, PlanAt = w.Plan.IssuedAt,
+                    frame.At,reason != null) { Entry = entry, QueueDelayTicks = _clock.GetElapsedTime(s.Stamp).Ticks, PlanAt = w.Plan.IssuedAt,
                         Holding = holding, Strategy = w.Plan.Selection.StrategyId,
                         RuleHash = w.Engine.Rule.Hash, RuleSource = w.Engine.Rule.Source,
                         EntryUntil = w.Session?.EntryUntil, Flatten = w.Session?.Flatten, Direction = direction,
@@ -234,10 +276,9 @@ internal sealed partial class MarketSupervisor
                         frame.Direction == (held.Position.LongQuantity > 0 ? -1 : 1)) WakeExecution();
                     continue;
                 }
-                if (outcome != "모의 검사" ||
+                if (entry == null || outcome != "모의 검사" ||
                     Interlocked.CompareExchange(ref w.Busy,1,0) != 0) continue;
-                var idKey = $"{account.Key}/{item.Id}/{w.Plan.IssuedAt.UtcTicks}/{w.Session?.Session}/{w.Generation}/{frame.Transition}";
-                var job = Task.Run(() => ExecuteSignalAsync(config,account,new(w,frame,idKey),token));
+                var job = Task.Run(() => ExecuteSignalAsync(config,account,new(w,frame,entry),token));
                 _signalJobs.TryAdd(job,0);
                 _ = job.ContinueWith(done => _signalJobs.TryRemove(done,out _),TaskScheduler.Default);
             }
@@ -262,13 +303,19 @@ internal sealed partial class MarketSupervisor
         var w = t.Watch;
         var now = _clock.GetUtcNow();
         var f = w.Frame;
-        return !w.Protecting && !w.PendingEntry && Attached(w) && w.Invalid == null && !_reconcile.ContainsKey(w.Plan.AccountKey) &&
-            !_urgentProtection.ContainsKey(w.Plan.AccountKey) &&
-            w.Session is { } window && now >= window.Start && now < window.EntryUntil &&
-            f != null && f.Transition == t.Frame.Transition && f.Direction == t.Frame.Direction &&
-            t.Frame.ValidUntil > now && f.ValidUntil > now && f.Bid == t.Frame.Bid && f.Ask == t.Frame.Ask && f.Price == t.Frame.Price &&
-            now - f.TradeAt <= Policy.MaxTradeAge && now - f.BookAt <= Policy.MaxBookAge &&
-            _controls.Block(w.Item) == null;
+        string? reason = w.Protecting ? "보유 포지션 보호 중" : w.PendingEntry ? "진입 주문 대사 대기" :
+            !Attached(w) ? "전략 배정 변경 또는 만료" : !CanSubmitScalp(w) ? "모의투자 연결·계좌 변경" :
+            w.Invalid ?? (_reconcile.ContainsKey(w.Plan.AccountKey) ? "체결 누락 대사 대기" :
+            _urgentProtection.ContainsKey(w.Plan.AccountKey) ? "보유 포지션 보호 우선" :
+            w.Session is not { } window || now < window.Start || now >= window.EntryUntil ? "진입 가능 시간 경과" :
+            !(t.Frame.ValidUntil > now) ? "신호 만료" :
+            f == null || f.Transition != t.Frame.Transition || f.Direction != t.Frame.Direction || !(f.ValidUntil > now)
+                ? "신호 조건 해제 또는 변경" :
+            f.Bid != t.Frame.Bid || f.Ask != t.Frame.Ask || f.Price != t.Frame.Price ? "신호 이후 체결가·호가 변경" :
+            !(now - f.TradeAt <= Policy.MaxTradeAge && now - f.BookAt <= Policy.MaxBookAge) ? "체결·호가 유효시간 경과" :
+            _controls.Block(w.Item));
+        if (reason != null) t.Outcome ??= reason;
+        return reason == null;
     }
 
     private async Task ExecuteSignalAsync(Settings config, SupervisorAccount account, Trigger signal, CancellationToken token)
@@ -282,20 +329,26 @@ internal sealed partial class MarketSupervisor
             var remaining = signal.Frame.ValidUntil!.Value - _clock.GetUtcNow();
             if (remaining <= TimeSpan.Zero || !await gate.WaitAsync(remaining,token))
             {
-                Monitoring.Record(account,w.Item.Id,"단타 보류","계좌 검사 대기 중 신호 만료");
+                signal.Outcome = "계좌 검사 대기 중 신호 만료";
+                Monitoring.Record(account,w.Item.Id,"단타 보류",signal.Outcome);
                 return;
             }
             try
             {
-                if (!IsCurrent(config) || !config.Auto || !SignalCurrent(signal) ||
-                    !_lastAccountStates.TryGetValue(account.Key,out var state)) return;
+                if (!IsCurrent(config) || !config.Auto) { signal.Outcome = "자동매매 설정 또는 로그인 변경"; return; }
+                if (!SignalCurrent(signal)) return;
+                if (!_lastAccountStates.TryGetValue(account.Key,out var state)) { signal.Outcome = "계좌 조회 결과 대기"; return; }
                 var assignment = _store.Assignments(account.Key).FirstOrDefault(a => a.InstrumentId == w.Item.Id);
                 await ProcessInstrumentAsync(config,state,w.Item,w.Plan,assignment,RiskSettings,
                     _orderManager.IsKillSwitchActive(state,RiskSettings),token,signal);
             }
             finally { gate.Release(); }
         }
-        catch (Exception ex) when (!token.IsCancellationRequested) { Report("단타 주문 검사",ex); }
+        catch (Exception ex) when (!token.IsCancellationRequested)
+        {
+            signal.Outcome ??= signal.Preflight == null ? "단타 주문 검사 오류" : "주문 전 계좌·위험 검사 오류";
+            Report("단타 주문 검사",ex);
+        }
         finally
         {
             Interlocked.Exchange(ref w.Busy,0);
@@ -304,11 +357,83 @@ internal sealed partial class MarketSupervisor
                 !Attached(w) ? "배정 변경" : "가격·계좌·검사 조건 이탈");
             try
             {
-                _store.SaveSignalCheck(new(w.Generation,signal.Frame.Transition,signal.Preflight,signal.Dispatch,now,result));
+                _store.SaveSignalCheck(new(w.Generation,signal.Frame.Transition,signal.Preflight,signal.Dispatch,now,result),
+                    signal.Entry with { Outcome = result });
                 Monitoring.Record(account,w.Item.Id,"단타 모의 검사",result);
             }
             catch (Exception ex) { Interlocked.Increment(ref _missingTape); Report("단타 검사 기록",ex); }
         }
+    }
+
+    private static SupervisorQuote ApplyFrame(SupervisorQuote basis,SignalFrame frame) => basis with
+    {
+        LastPrice = frame.Price, BestBid = frame.Bid, BestAsk = frame.Ask,
+        BookObservedAt = frame.BookAt, ObservedAt = frame.TradeAt!.Value,
+        TickSize = basis.Instrument.Market == "Stock"
+            ? SupervisorOrderRules.StockTick(frame.Price,basis.IsFund) : basis.TickSize
+    };
+
+    private async Task<SupervisorQuote> ScalpQuoteAsync(SupervisorInstrument item,long epoch,Trigger? signal,CancellationToken token)
+    {
+        if (signal?.Watch.Basis is { } basis) return basis;
+        var watch = _watches.GetValueOrDefault((item.Market,item.Symbol));
+        if (watch?.Epoch != epoch || watch.Item.Id != item.Id) watch = null;
+        var now = _clock.GetUtcNow();
+        var quote = watch?.Basis;
+        if (quote == null || !quote.Tradable || quote.SessionClose <= now || watch?.Invalid != null ||
+            watch?.Frame is not { TradeAt: { } tradeAt, BookAt: { } bookAt } ||
+            now-tradeAt > Policy.MaxTradeAge || now-bookAt > Policy.MaxBookAge)
+        {
+            quote = await _broker.ReadScalpQuoteAsync(item,epoch,token).ConfigureAwait(false);
+            if (watch != null) watch.Basis = quote;
+            now = _clock.GetUtcNow();
+        }
+        // Held positions can use a recent book even before the warmup completes after restart.
+        if (watch is { Invalid: null, Frame: { TradeAt: not null, BookAt: not null, Price: > 0 } frame } &&
+            now-frame.TradeAt <= Policy.MaxTradeAge &&
+            now-frame.BookAt <= Policy.MaxBookAge) return ApplyFrame(quote,frame);
+        return quote;
+    }
+
+    // A demo allocation loads only instrument limits and trading hours. Reuse these
+    // while the plan is valid so no historical bar request competes with a signal.
+    private async Task<(TradingWindow? Window, SupervisorQuote? Basis)> PrepareScalpAsync(
+        Settings config, SupervisorAccountState account, SupervisorInstrument item, SupervisorPlan plan,
+        DateTimeOffset now, CancellationToken token)
+    {
+        if (_broker is IRealtimeSimulation simulation) return (simulation.WindowFor(item,now),null);
+        if (!config.Auto || !_broker.CanSubmitScalp(account.Account,account.Epoch))
+            return (await WindowAsync(item,plan.Profile!,now,token),null);
+
+        _watches.TryGetValue((item.Market,item.Symbol),out var old);
+        var basis = old is { Basis: { Tradable: true } cached } && old.Epoch == account.Epoch &&
+            old.Plan.AccountKey == account.Account.Key && old.Plan.IssuedAt == plan.IssuedAt &&
+            old.Item.Id == item.Id && old.Item.MasterTick == item.MasterTick &&
+            cached.SessionOpen <= now && now < cached.SessionClose
+            ? cached : await _broker.ReadScalpQuoteAsync(item,account.Epoch,token).ConfigureAwait(false);
+        now = _clock.GetUtcNow();
+        if (basis.Instrument.Id != item.Id || !basis.Tradable || basis.TickSize <= 0 ||
+            basis.SessionOpen is not { } open || basis.SessionClose is not { } close ||
+            now < open || now >= close || close-open > TimeSpan.FromDays(1) ||
+            item.Market == "OFuture" && (basis.TickSize != item.MasterTick || basis.EntryMargin <= 0 ||
+                basis.Currency != item.Currency || basis.FinalTradeDay == null))
+            return (null,null);
+
+        var sessions = _calendar == null ? Array.Empty<TradingSession>() :
+            await _calendar.SessionsAsync(item,now,token).ConfigureAwait(false);
+        var calendar = sessions.Where(s=>s.Source.StartsWith("calendar/")).ToArray();
+        if (calendar.Length > 0 || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DUMBTRADER_MARKET_CALENDAR")))
+        {
+            // Never override a configured closure, break or short session with the default hours.
+            var active = calendar.Where(s=>s.Source.StartsWith("calendar/open/") &&
+                s.StartUtc<=now && now<s.EndUtc).ToArray();
+            if (active.Length != 1) return (null,null);
+            if (active[0].StartUtc > open) open = active[0].StartUtc;
+            if (active[0].EndUtc < close) close = active[0].EndUtc;
+        }
+        var day = account.TradeDay == default ? MarketTime.KoreaDay(now) : account.TradeDay;
+        var segment = new TradingSession(item.Id,day.ToString("yyyyMMdd"),open,close,"xing-demo",now);
+        return (TradingWindow.Resolve(item,plan.Profile!,[segment],now,Policy),basis);
     }
 
     private async Task<TradingWindow?> WindowAsync(SupervisorInstrument item, TradingProfile profile,
