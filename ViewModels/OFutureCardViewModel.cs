@@ -11,6 +11,17 @@ namespace DumbTrader.ViewModels
         private const int MaxPriceSamples = 40;
         private readonly ObservableCollection<double> _priceSamples = new();
 
+        public OFutureContract Contract { get; }
+        private bool _temporary;
+        public bool IsTemporary
+        {
+            get => _temporary;
+            internal set
+            {
+                if (SetProperty(ref _temporary, value)) OnPropertyChanged(nameof(ListName));
+            }
+        }
+        public string ListName => IsTemporary ? $"[AI 임시] {Name}" : Name;
         public string Name { get; }
         public string Symbol { get; }
         public PointCollection PricePoints { get; private set; } = new();
@@ -123,6 +134,7 @@ namespace DumbTrader.ViewModels
 
         public OFutureCardViewModel(OFutureContract contract)
         {
+            Contract = contract;
             Name = contract.Name;
             Symbol = contract.Symbol;
         }

@@ -11,6 +11,7 @@ namespace DumbTrader.Services
     {
         private readonly IDbContextFactory<DumbTraderDbContext> _contexts;
         private readonly XingQueryExecutor _queries;
+        internal long? SessionEpoch => _queries.SessionEpoch;
         internal MarketDataService? MarketData { get; init; }
         public event EventHandler<IReadOnlyList<StockMinuteBar>>? StockMinuteBarsUpdated;
 

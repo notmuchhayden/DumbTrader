@@ -186,6 +186,16 @@ internal sealed partial class SupervisorStore
         transaction.Commit();
     }
 
+    internal bool HasUnresolvedOrder(string account)
+    {
+        using var db = Open();
+        using var command = Sql(db, """
+            SELECT 1 FROM SupervisorOrders WHERE Account=$a
+                AND json_extract(Body,'$.State') IN ('pending','accepted','unknown') LIMIT 1
+            """, ("$a", account));
+        return command.ExecuteScalar() is not null;
+    }
+
     internal void Assign(SupervisorAssignment value)
     {
         using var db = Open();

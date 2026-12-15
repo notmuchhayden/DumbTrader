@@ -391,7 +391,7 @@ public sealed class XingQueryExecutor : IDisposable
             {
                 if (page.Result.TrySetException(AsQueryError(error, "response_error"))) Log(page, "response_error", error);
             }
-            finally { owner._scheduler.Complete(Code, page); }
+            finally { owner._scheduler.Complete(Code, page, page.Result.Task.IsFaulted ? "response_error" : "completed"); }
         }
 
         private Exception AsQueryError(Exception error, string category) =>

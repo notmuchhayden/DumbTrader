@@ -34,7 +34,7 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
     };
     internal bool BackfillEnabled => Environment.GetEnvironmentVariable("DUMBTRADER_BACKFILL") != "0";
     internal bool CollectionEnabled => Environment.GetEnvironmentVariable("DUMBTRADER_COLLECT") != "0";
-    internal async Task<bool> IsClosedAsync(SupervisorInstrument item,DateTimeOffset now,CancellationToken token)
+    internal async Task<bool> IsClosedAsync(SupervisorInstrument item,DateTimeOffset now,CancellationToken token, bool scheduledBreak = false)
     {
         var sessions = await SessionsAsync(item,now,token).ConfigureAwait(false);
         if (item.Market=="Stock")
@@ -45,6 +45,14 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
             return day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ||
                 now<MarketTime.KoreaStart(day).AddHours(9) || now>=MarketTime.KoreaStart(day).AddHours(15.5);
         }
+        if (MarketTime.FutureZone(item.Exchange) is { } zone)
+        {
+            var tradingDay = TimeZoneInfo.ConvertTime(now, zone).ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture);
+            var calendar = sessions.Where(s => s.Source.StartsWith("calendar/", StringComparison.Ordinal)).ToArray();
+            if (calendar.Any(s => s.StartUtc <= now && now < s.EndUtc)) return false;
+            if (calendar.Any(s => s.TradingDay == tradingDay)) return true;
+        }
+        if (scheduledBreak) return true;
         if (sessions.Any(s=>s.StartUtc<=now && s.EndUtc>now)) return false;
         var previous = sessions.Where(s=>s.EndUtc<=now).MaxBy(s=>s.EndUtc);
         return previous != null && sessions.Any(s=>s.StartUtc>now) && now-previous.EndUtc<=TimeSpan.FromDays(7);

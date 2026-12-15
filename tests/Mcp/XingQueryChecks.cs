@@ -177,7 +177,9 @@ internal static class XingQueryChecks
     private static async Task SchedulerBudgetAsync(CancellationToken token)
     {
         var clock = new SchedulerClock();
-        var scheduler = await Task.Run(() => new XingTrQuerySchedulerService(clock), token);
+        var logs = Directory.CreateTempSubdirectory("tr-events-");
+        using var journal = new XingTrafficLog(logs.FullName);
+        var scheduler = await Task.Run(() => new XingTrQuerySchedulerService(clock) { TrafficLog = journal }, token);
         for (var i = 0; i < 200; i++)
         {
             if (i==192)
@@ -186,7 +188,7 @@ internal static class XingQueryChecks
                 var held=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var leaked=false;
                 Check(scheduler.Enqueue("t1702",new object(),()=>{ leaked=true; return -1; },
-                    cancellationToken:background.Token,priority:XingRequestPriority.Research,
+                    cancellationToken:background.Token,priority:XingRequestPriority.AnalysisQuote,
                     onStatusChanged:status=>{ if (status=="주문·위험 관리용 전송 여력 확보") held.TrySetResult(); }),
                     "research admitted before protected capacity");
                 await held.Task.WaitAsync(token);
@@ -229,6 +231,15 @@ internal static class XingQueryChecks
         await orderSent.Task.WaitAsync(token);
         waiting.Cancel();
         Check(!unexpected, "next global permit at the window boundary was used by the higher-priority order");
+        journal.Dispose();
+        var events = logs.GetFiles("tr-*.jsonl").SelectMany(f => File.ReadLines(f.FullName))
+            .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+        Check(events.Count(e => e.GetProperty("outcome").GetString() == "sent") == scheduler.Transmissions &&
+            events.Any(e => e.GetProperty("outcome").GetString() == "refused") &&
+            events.Any(e => e.GetProperty("priority").GetString() == "AnalysisQuote" &&
+                e.GetProperty("outcome").GetString() == "cancelled_before_send") &&
+            events.All(e => e.GetProperty("waitMs").GetDouble() >= 0), "durable TR counters include queue and refusal");
+        logs.Delete(true);
     }
 
     private sealed class SchedulerClock : TimeProvider

@@ -343,6 +343,16 @@ internal sealed partial class XingSupervisorBroker
                 : null)
             .OfType<SupervisorCandidate>().ToArray(), token);
 
+    public Task<SupervisorCandidate[]> ReadAnalysisQuotesAsync(SupervisorInstrument[] items,
+        Func<SupervisorInstrument[]> beforeSend, CancellationToken token)
+    {
+        var epoch = RequireEpoch();
+        var symbols = items.ToDictionary(i => i.Symbol, StringComparer.Ordinal);
+        return items[0].Market == "Stock"
+            ? StockBatchQuotesAsync(items, symbols, epoch, token, beforeSend)
+            : FutureMoversAsync(items, symbols, epoch, "AI 호가", token, beforeSend);
+    }
+
     public async Task<SupervisorCandidate[]> ReadBatchQuotesAsync(SupervisorInstrument[] items, CancellationToken token)
     {
         var epoch = RequireEpoch();
@@ -354,10 +364,14 @@ internal sealed partial class XingSupervisorBroker
     }
 
     private Task<SupervisorCandidate[]> StockBatchQuotesAsync(SupervisorInstrument[] selected,
-        Dictionary<string, SupervisorInstrument> markets, long epoch, CancellationToken token) =>
-        OnceAsync("t8407", epoch, q => XingTrInput.Set(q, "t8407InBlock",
-            ("nrec", selected.Length.ToString(CultureInfo.InvariantCulture)),
-            ("shcode", string.Concat(selected.Select(s => s.Symbol)))),
+        Dictionary<string, SupervisorInstrument> markets, long epoch, CancellationToken token,
+        Func<SupervisorInstrument[]>? beforeSend = null) =>
+        OnceAsync("t8407", epoch, q =>
+        {
+            var targets = beforeSend?.Invoke() ?? selected;
+            XingTrInput.Set(q, "t8407InBlock", ("nrec", targets.Length.ToString(CultureInfo.InvariantCulture)),
+                ("shcode", string.Concat(targets.Select(s => s.Symbol))));
+        },
             q => Enumerable.Range(0, q.GetBlockCount("t8407OutBlock1"))
                 .Select(i => markets.TryGetValue(Text(q, "t8407OutBlock1", "shcode", i), out var item)
                     ? new SupervisorCandidate(item, SafeDecimal(q, "t8407OutBlock1", "price", i),
@@ -373,12 +387,14 @@ internal sealed partial class XingSupervisorBroker
                         IsWatchlist = true
                     }
                     : null)
-                .OfType<SupervisorCandidate>().ToArray(), token);
+                .OfType<SupervisorCandidate>().ToArray(), token, beforeSend is null ? XingRequestPriority.Background : XingRequestPriority.AnalysisQuote);
 
     private Task<SupervisorCandidate[]> FutureMoversAsync(SupervisorInstrument[] selected,
-        Dictionary<string, SupervisorInstrument> markets, long epoch, string sourceLabel, CancellationToken token) =>
+        Dictionary<string, SupervisorInstrument> markets, long epoch, string sourceLabel, CancellationToken token,
+        Func<SupervisorInstrument[]>? beforeSend = null) =>
         OnceAsync("o3107", epoch, q =>
         {
+            selected = beforeSend?.Invoke() ?? selected;
             q.ClearBlockdata("o3107InBlock");
             q.SetBlockCount("o3107InBlock", selected.Length);
             for (var i = 0; i < selected.Length; i++) q.SetFieldData("o3107InBlock", "symbol", i, selected[i].Symbol);
@@ -396,7 +412,7 @@ internal sealed partial class XingSupervisorBroker
                     IsWatchlist = item.IsWatchlist
                 }
                 : null)
-            .OfType<SupervisorCandidate>().ToArray(), token);
+            .OfType<SupervisorCandidate>().ToArray(), token, beforeSend is null ? XingRequestPriority.Background : XingRequestPriority.AnalysisQuote);
 
     internal static SupervisorInstrument? FutureInstrument(OFutureContract row, bool isWatchlist = false)
     {

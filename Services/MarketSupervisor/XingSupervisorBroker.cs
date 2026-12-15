@@ -33,7 +33,13 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
             }).OfType<SupervisorAccount>().ToArray();
         }, System.Windows.Threading.DispatcherPriority.Normal, token).Task;
 
-    public async Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account, CancellationToken token)
+    public Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account, CancellationToken token) =>
+        ReadAccountCoreAsync(account, XingRequestPriority.Order, token);
+
+    public Task<SupervisorAccountState> ReadRoutineAccountAsync(SupervisorAccount account, CancellationToken token) =>
+        ReadAccountCoreAsync(account, XingRequestPriority.Background, token);
+
+    private async Task<SupervisorAccountState> ReadAccountCoreAsync(SupervisorAccount account, XingRequestPriority priority, CancellationToken token)
     {
         var epoch = RequireEpoch();
         if (!(await ListAccountsAsync(token).ConfigureAwait(false)).Any(item => item.Key == account.Key))
@@ -43,21 +49,21 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
         var beginning = clock.GetUtcNow();
         if (account.Market == "Stock")
         {
-            var balances = await ReadStockBalancesAsync(account, password, epoch, token).ConfigureAwait(false);
-            var orders = await ReadStockOrdersAsync(account, password, date, epoch, token).ConfigureAwait(false);
+            var balances = await ReadStockBalancesAsync(account, password, epoch, priority, token).ConfigureAwait(false);
+            var orders = await ReadStockOrdersAsync(account, password, date, epoch, priority, token).ConfigureAwait(false);
             CheckEpoch(epoch);
             return new(account, epoch, beginning, balances.Positions, orders)
             { TradeDay = date, Funds = new Dictionary<string, decimal> { ["KRW"] = balances.Cash } };
         }
 
-        var cash = await ReadFutureCashAsync(account, password, epoch, token).ConfigureAwait(false);
+        var cash = await ReadFutureCashAsync(account, password, epoch, priority, token).ConfigureAwait(false);
         var days = cash.Select(item => item.Day).OfType<DateOnly>().Distinct().ToArray();
         if (days.Any(day => Math.Abs(day.DayNumber - date.DayNumber) > 1))
             throw new InvalidOperationException("해외선물 예탁금의 거래일을 확인할 수 없습니다.");
         if (days.Length > 0)
             date = days.Max();
-        var positions = await ReadFuturePositionsAsync(account, password, date, epoch, token).ConfigureAwait(false);
-        var history = await ReadFutureOrdersAsync(account, password, date, epoch, token).ConfigureAwait(false);
+        var positions = await ReadFuturePositionsAsync(account, password, date, epoch, priority, token).ConfigureAwait(false);
+        var history = await ReadFutureOrdersAsync(account, password, date, epoch, priority, token).ConfigureAwait(false);
         CheckEpoch(epoch);
         return new(account, epoch, beginning, positions, history)
         {
@@ -69,7 +75,7 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
     }
 
     private async Task<(IReadOnlyDictionary<string, SupervisorPosition> Positions, decimal Cash)> ReadStockBalancesAsync(
-        SupervisorAccount account, string password, long epoch, CancellationToken token)
+        SupervisorAccount account, string password, long epoch, XingRequestPriority priority, CancellationToken token)
     {
         var pages = await PagesAsync("CSPAQ12300", epoch, (q, _) => XingTrInput.Set(q, "CSPAQ12300InBlock1",
             ("RecCnt", "1"), ("AcntNo", account.Number), ("Pwd", password), ("BalCreTp", "0"), ("CmsnAppTpCode", "0"),
@@ -86,12 +92,12 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
                     Decimal(q, block, "AvrUprc", i));
             }).ToArray();
             return ((Rows: rows, Cash: Decimal(q, "CSPAQ12300OutBlock2", "MgnRat100pctOrdAbleAmt")), NextBlockB(q));
-        }, token, XingRequestPriority.Order).ConfigureAwait(false);
+        }, token, priority).ConfigureAwait(false);
         return (Positions(pages.SelectMany(page => page.Rows)), pages[0].Cash);
     }
 
     private async Task<SupervisorBrokerOrder[]> ReadStockOrdersAsync(SupervisorAccount account, string password,
-        DateOnly date, long epoch, CancellationToken token)
+        DateOnly date, long epoch, XingRequestPriority priority, CancellationToken token)
     {
         var pages = await PagesAsync("t0425", epoch, (q, cursor) => XingTrInput.Set(q, "t0425InBlock",
             ("accno", account.Number), ("passwd", password), ("expcode", ""), ("chegb", "0"), ("medosu", "0"),
@@ -103,16 +109,16 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
                 Integer(q, block, "qty", i), Decimal(q, block, "price", i), Integer(q, block, "ordrem", i),
                 KoreaTime(date, Text(q, block, "ordtime", i)))).OfType<SupervisorBrokerOrder>().ToArray();
             return (rows, Next(q, Text(q, "t0425OutBlock", "cts_ordno")));
-        }, token, XingRequestPriority.Order).ConfigureAwait(false);
+        }, token, priority).ConfigureAwait(false);
         return UniqueOrders(pages.SelectMany(page => page));
     }
 
     private async Task<(DateOnly? Day, string Currency, decimal Cash)[]> ReadFutureCashAsync(SupervisorAccount account,
-        string password, long epoch, CancellationToken token)
+        string password, long epoch, XingRequestPriority priority, CancellationToken token)
     {
         var pages = await PagesAsync("CIDBQ03000", epoch, (q, _) => XingTrInput.Set(q, "CIDBQ03000InBlock1",
             ("RecCnt", "1"), ("AcntTpCode", "1"), ("AcntNo", account.Number), ("AcntPwd", password), ("TrdDt", "")),
-            q => ParseFutureCashPage(q, account), token, XingRequestPriority.Order).ConfigureAwait(false);
+            q => ParseFutureCashPage(q, account), token, priority).ConfigureAwait(false);
         return pages.SelectMany(page => page).ToArray();
     }
 
@@ -134,12 +140,12 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
     }
 
     private async Task<IReadOnlyDictionary<string, SupervisorPosition>> ReadFuturePositionsAsync(SupervisorAccount account,
-        string password, DateOnly date, long epoch, CancellationToken token)
+        string password, DateOnly date, long epoch, XingRequestPriority priority, CancellationToken token)
     {
         var pages = await PagesAsync("CIDBQ01500", epoch, (q, _) => XingTrInput.Set(q, "CIDBQ01500InBlock1",
             ("RecCnt", "1"), ("AcntTpCode", "1"), ("AcntNo", account.Number), ("Pwd", password),
             ("QryDt", DateKey(date)), ("FcmAcntNo", "")), q => ParseFuturePositionsPage(q, account),
-            token, XingRequestPriority.Order).ConfigureAwait(false);
+            token, priority).ConfigureAwait(false);
         return Positions(pages.SelectMany(page => page));
     }
 
@@ -165,10 +171,10 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
     }
 
     private async Task<SupervisorBrokerOrder[]> ReadFutureOrdersAsync(SupervisorAccount account, string password,
-        DateOnly date, long epoch, CancellationToken token)
+        DateOnly date, long epoch, XingRequestPriority priority, CancellationToken token)
     {
         var pages = await PagesAsync("CIDBQ01800", epoch, (q, _) => PrepareFutureOrdersInput(q, account, password, date),
-            q => ParseFutureOrdersPage(q, account, date), token, XingRequestPriority.Order).ConfigureAwait(false);
+            q => ParseFutureOrdersPage(q, account, date), token, priority).ConfigureAwait(false);
         return UniqueOrders(pages.SelectMany(page => page));
     }
 

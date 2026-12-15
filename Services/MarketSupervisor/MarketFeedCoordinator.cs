@@ -13,6 +13,8 @@ internal sealed class MarketFeedCoordinator : IDisposable
     private sealed record Book(decimal Bid, decimal Ask, DateTimeOffset At);
     private sealed class Bucket
     {
+        internal long? Epoch;
+        internal readonly Queue<SupervisorBar> Closed = new();
         internal SupervisorBar? Bar;
         internal bool CompleteFromStart;
         internal DateTimeOffset FirstAt;
@@ -38,6 +40,25 @@ internal sealed class MarketFeedCoordinator : IDisposable
     {
         foreach(var item in items)_interest.AddOrUpdate(item.Id,(item,until),(_,prior)=>prior.Until>=until?prior:(item,until));
     }
+    private sealed class FutureReception(DateTimeOffset started)
+    {
+        public readonly DateTimeOffset Started = started;
+        public volatile string Trade = "등록 대기", Book = "등록 대기";
+        public long Trades, Books, LastTrade, LastBook;
+    }
+    private readonly ConcurrentDictionary<string, FutureReception> _reception = new(StringComparer.OrdinalIgnoreCase);
+
+    internal string FutureDiagnostics(string symbol, DateTimeOffset now)
+    {
+        if (!_reception.TryGetValue(symbol, out var state))
+            return _futureFeed is null ? "OVC·OVH 실시간 서비스 없음" : "OVC·OVH 분석 구독 미등록";
+        string Age(long ticks) => ticks == 0 ? "미수신" :
+            $"최근 {Math.Max(0, (now.UtcTicks - ticks) / (double)TimeSpan.TicksPerSecond):F1}초 전";
+        return $"구독 경과 {Math.Max(0, (now - state.Started).TotalSeconds):F1}초 · " +
+            $"OVC 체결 {state.Trade} {Interlocked.Read(ref state.Trades)}건 ({Age(Interlocked.Read(ref state.LastTrade))}) · " +
+            $"OVH 호가 {state.Book} {Interlocked.Read(ref state.Books)}건 ({Age(Interlocked.Read(ref state.LastBook))})";
+    }
+
     private readonly ConcurrentDictionary<string,(SupervisorInstrument Item,DateTimeOffset Until)> _analysisInterest = new();
     private readonly ConcurrentDictionary<(string Market, string Symbol), (long? Epoch, SupervisorBook Book)> _analysisBooks = new();
     private readonly XingQueryExecutor? _executor;
@@ -48,6 +69,10 @@ internal sealed class MarketFeedCoordinator : IDisposable
         _analysisInterest.Clear();
         // Keep current-session market data when only the analysis settings change.
     }
+
+    internal SupervisorInstrument[] AnalysisTargets(string market) =>
+        _analysisInterest.Values.Where(v => v.Item.Market == market && v.Until > _clock.GetUtcNow())
+            .Select(v => v.Item).ToArray();
 
     internal void TrackAnalysis(IEnumerable<SupervisorInstrument> items, DateTimeOffset until)
     {
@@ -60,6 +85,8 @@ internal sealed class MarketFeedCoordinator : IDisposable
         _analysisBooks.TryGetValue((item.Market, item.Symbol.ToUpperInvariant()), out var entry) &&
         (_executor is null || entry.Epoch == epoch) ? entry.Book : null;
 
+    internal event Action? AnalysisBookChanged;
+
     internal void RecordAnalysisBook(string market, string symbol, decimal bid, decimal ask,
         DateTimeOffset? at, DateTimeOffset received, string source)
     {
@@ -69,6 +96,7 @@ internal sealed class MarketFeedCoordinator : IDisposable
             old.Epoch == next.Item1 && (old.Book.ReceivedUtc > received ||
                 source == "시세 조회" && old.Book.Status == "실시간 수신" && old.Book.Recent(received) ||
                 old.Book.AsOfUtc > at && old.Book.ReceivedUtc >= received.AddSeconds(-5)) ? old : next);
+        AnalysisBookChanged?.Invoke();
     }
     private readonly object _subscriptionGate = new();
     private readonly Dictionary<string, SupervisorInstrument> _subscribed = new(StringComparer.Ordinal);
@@ -154,6 +182,7 @@ internal sealed class MarketFeedCoordinator : IDisposable
                 _reviewBooks.TryRemove((item.Market, item.Symbol), out _);
                 if (item.Market == "OFuture")
                 {
+                    _reception.TryRemove(item.Symbol, out _);
                     _futureExchanges.TryRemove(item.Symbol, out _);
                     _futureTimes.TryRemove(item.Symbol, out _);
                 }
@@ -191,8 +220,14 @@ internal sealed class MarketFeedCoordinator : IDisposable
                     else if (item.Market == "OFuture" && _futureFeed is not null)
                     {
                         _futureExchanges[item.Symbol] = item.Exchange;
-                        _futureFeed.SubscribeTrade(item.Symbol, OwnerName);
-                        _futureFeed.SubscribeOrderBook(item.Symbol, OwnerName);
+                        var status = _reception[item.Symbol] = new FutureReception(_clock.GetUtcNow());
+                        string Subscribe(Func<bool> register)
+                        {
+                            try { return register() ? "등록" : "거부"; }
+                            catch (Exception ex) { return $"실패({ex.GetType().Name})"; }
+                        }
+                        status.Trade = Subscribe(() => _futureFeed.SubscribeTrade(item.Symbol, OwnerName));
+                        status.Book = Subscribe(() => _futureFeed.SubscribeOrderBook(item.Symbol, OwnerName));
                     }
                 }
                 catch { }
@@ -338,6 +373,11 @@ internal sealed class MarketFeedCoordinator : IDisposable
         if (_disposed || string.IsNullOrWhiteSpace(data.Symbol) || data.Price <= 0 || !double.IsFinite(data.Price)) return;
         var symbol = data.Symbol.Trim().ToUpperInvariant();
         var now = _clock.GetUtcNow();
+        if (_reception.TryGetValue(symbol, out var status))
+        {
+            Interlocked.Exchange(ref status.LastTrade, now.UtcTicks);
+            Interlocked.Increment(ref status.Trades);
+        }
         var price = (decimal)data.Price;
         _latestTicks[("OFuture", symbol)] = new LiveTick(price, now);
         if (_futureExchanges.TryGetValue(symbol, out var exchange))
@@ -360,12 +400,27 @@ internal sealed class MarketFeedCoordinator : IDisposable
         var bid = book.BidPrices.Length > 0 && book.BidPrices[0] > 0 ? (decimal)book.BidPrices[0] : 0m;
         var ask = book.AskPrices.Length > 0 && book.AskPrices[0] > 0 ? (decimal)book.AskPrices[0] : 0m;
         var now = _clock.GetUtcNow();
+        if (_reception.TryGetValue(symbol, out var status))
+        {
+            Interlocked.Exchange(ref status.LastBook, now.UtcTicks);
+            Interlocked.Increment(ref status.Books);
+        }
         ObserveBook(("OFuture", symbol), bid, ask, now);
         var eventAt = _futureExchanges.TryGetValue(symbol, out var exchange)
             ? MonitoringTape.FutureBookTime(book.Time, _futureTimes.TryGetValue(symbol, out var at) ? at : null, exchange, now)
             : null;
         RecordAnalysisBook("OFuture", symbol, bid, ask, eventAt, now, "해외선물 호가");
         ObserveReviewBook(("OFuture", symbol), bid, ask, eventAt);
+    }
+
+    internal SupervisorBar[] AnalysisBars(SupervisorInstrument item, int interval, long epoch, DateTimeOffset now)
+    {
+        if (!_buckets.TryGetValue((item.Market, item.Symbol, interval), out var bucket)) return [];
+        lock (bucket)
+        {
+            if (_executor != null && (bucket.Epoch != epoch || _executor.SessionEpoch != epoch)) return [];
+            return bucket.Closed.Where(b => b.ClosedAt <= now && b.ClosedAt > now.AddMinutes(-interval * 21)).ToArray();
+        }
     }
 
     internal void ObserveTrade(string market, string symbol, decimal price, long quantity, DateTimeOffset at)
@@ -378,6 +433,14 @@ internal sealed class MarketFeedCoordinator : IDisposable
             SupervisorBar? completed = null;
             lock (bucket)
             {
+                var epoch = _executor?.SessionEpoch;
+                if (bucket.Epoch != epoch)
+                {
+                    bucket.Epoch = epoch;
+                    bucket.Bar = null;
+                    bucket.CompleteFromStart = false;
+                    bucket.Closed.Clear();
+                }
                 var old = bucket.Bar;
                 if (old is not null && close < old.ClosedAt) continue;
                 if (old?.ClosedAt == close)
@@ -390,7 +453,12 @@ internal sealed class MarketFeedCoordinator : IDisposable
                     continue;
                 }
                 if (bucket.CompleteFromStart) completed = old;
-                bucket.CompleteFromStart = old is not null || at.UtcTicks % span == 0;
+                if (completed is not null && interval is 1 or 5)
+                {
+                    bucket.Closed.Enqueue(completed);
+                    if (bucket.Closed.Count > 21) bucket.Closed.Dequeue();
+                }
+                bucket.CompleteFromStart = old?.ClosedAt == close.AddMinutes(-interval) || at.UtcTicks % span == 0;
                 bucket.FirstAt = bucket.LastAt = at;
                 bucket.Bar = new(close, price, price, price, price, quantity);
             }

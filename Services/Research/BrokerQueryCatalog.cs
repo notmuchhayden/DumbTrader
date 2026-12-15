@@ -274,7 +274,8 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
                         || response.GetBlockCount(definition.Output) == 0) return false;
                     continuation = response.GetFieldData(definition.ContinuationBlock, "cts_shcode", 0).Trim();
                     return continuation.Length == 6 && continuation.All(char.IsAsciiLetterOrDigit) && keys.Add(continuation);
-                }, token, XingRequestPriority.Research, paged: definition.ContinuationBlock is not null,
+                }, token, definition.Id is "stock.order_book" or "future.order_book" && MarketRequestTrace.Current?.Purpose is MarketUse.LiveAnalysis or MarketUse.Research
+                    ? XingRequestPriority.AnalysisQuote : XingRequestPriority.Research, paged: definition.ContinuationBlock is not null,
                 lifetime: TimeSpan.FromSeconds(25), beforeNextPage: beforeNextPage is null ? null :
                     deadline => beforeNextPage(Result(), deadline)).ConfigureAwait(false);
         }

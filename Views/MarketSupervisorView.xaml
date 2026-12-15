@@ -81,7 +81,7 @@
                                        Foreground="{DynamicResource Brush.TextSecondary}" TextWrapping="Wrap" Margin="0,5,0,12"/>
                             <Label Content="추론 강도" Target="{Binding ElementName=CodexEffort}" Padding="0" Margin="0,0,0,5"/>
                             <ComboBox x:Name="CodexEffort" DisplayMemberPath="Label" SelectedValuePath="Value"
-                                      AutomationProperties.Name="Codex 추론 강도"/>
+                                      ToolTip="기본값·medium·high 선택 시 정기 분석·가격 급변은 medium, 조건 재분석은 high를 사용합니다. 그 외 강도는 선택값을 유지합니다." AutomationProperties.Name="Codex 추론 강도"/>
                             <UniformGrid Columns="2" Margin="0,12,0,0">
                                 <StackPanel Margin="0,0,6,0">
                                     <Label Content="국내주식 매매 성향" Target="{Binding ElementName=StockStyle}" Padding="0,0,0,5"/>

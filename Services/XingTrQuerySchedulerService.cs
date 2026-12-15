@@ -3,7 +3,7 @@ using System.Windows.Threading;
 
 namespace DumbTrader.Services
 {
-    public enum XingRequestPriority { Order, Interactive, Background, Research }
+    public enum XingRequestPriority { Order, AnalysisQuote, Interactive, Background, Research }
 
     /// <summary>주식·해외선물의 일반 TR 전송을 앱 전체 예산으로 제한한다.</summary>
     public sealed class XingTrQuerySchedulerService
@@ -34,6 +34,8 @@ namespace DumbTrader.Services
             object? Sequence,
             Func<Action, int>? PrepareAndSend)
         {
+            public Guid Id { get; } = Guid.NewGuid();
+            public long? SentAt { get; set; }
             public MarketRequestTrace? Owner { get; } = MarketRequestTrace.Current;
             public long EnqueuedAt { get; init; }
             public int Rank => Priority switch
@@ -58,6 +60,17 @@ namespace DumbTrader.Services
         // Reserve actual transmission capacity too. Queue slots alone cannot protect
         // an order arriving after background readers have consumed the full window.
         private const int ProtectedTransmissions = 8;
+        internal XingTrafficLog? TrafficLog { get; init; }
+        private void Record(ScheduledRequest request, string outcome)
+        {
+            if (TrafficLog is not { } log) return;
+            var now = _clock.GetTimestamp();
+            log.Write(request.Id, request.TrCode, request.Priority, outcome,
+                _clock.GetElapsedTime(request.EnqueuedAt, request.SentAt ?? now).TotalMilliseconds,
+                request.SentAt is { } sent ? _clock.GetElapsedTime(sent, now).TotalMilliseconds : null,
+                PendingCount, request.LastStatus);
+        }
+
         private long _transmissions;
         private readonly Dictionary<string,(long Total,Queue<double> Delays)> _traffic = new();
         private long _refused;
@@ -100,12 +113,25 @@ namespace DumbTrader.Services
             }
         }
 
-        internal bool CanQueueResearch(TimeSpan budget, out string reason)
+        internal TimeSpan QuoteBudget()
+        {
+            var capacity = ResearchCapacity();
+            int ahead;
+            lock (_stateLock) ahead = _queue.Count(r => r.Priority is XingRequestPriority.Order or XingRequestPriority.AnalysisQuote);
+            return EstimateQuoteBudget(capacity.Earliest, ahead);
+        }
+
+        internal static TimeSpan EstimateQuoteBudget(TimeSpan delay, int ahead) =>
+            TimeSpan.FromSeconds(Math.Clamp(Math.Ceiling((delay + MinimumInterval * ahead).TotalSeconds + 2), 3, 7));
+
+        internal bool CanQueueResearch(TimeSpan budget, out string reason, bool quote = false)
         {
             var capacity = ResearchCapacity();
             // Estimate only. The actual scheduler still enforces every per-TR and order reserve limit.
-            var allowed = capacity.Remaining > capacity.Waiting &&
-                capacity.Earliest + MinimumInterval * capacity.Waiting < budget;
+            var ahead = capacity.Waiting;
+            if (quote)
+                lock (_stateLock) ahead = _queue.Count(r => r.Priority is XingRequestPriority.Order or XingRequestPriority.AnalysisQuote);
+            var allowed = capacity.Remaining > ahead && capacity.Earliest + MinimumInterval * ahead < budget;
             reason = allowed ? "" : $"혼잡으로 추가 TR 보류 · {capacity} · 조회 기한 {budget.TotalSeconds:F0}초";
             return allowed;
         }
@@ -162,9 +188,10 @@ namespace DumbTrader.Services
                     || priority == XingRequestPriority.Research && _queue.Count(row => row.Priority == priority) >= ResearchPendingLimit)
                 {
                     Interlocked.Increment(ref _refused);
+                    Record(request, "refused");
                     return false;
                 }
-                request.WakeOnCancel = cancellationToken.Register(Wake);
+                request.WakeOnCancel = cancellationToken.Register(() => { Record(request, "cancelled_before_send"); Wake(); });
                 _queue.Add(request);
                 _queueRevision++;
             }
@@ -174,12 +201,17 @@ namespace DumbTrader.Services
         }
 
         /// <summary>해당 Query 인스턴스의 응답 처리가 끝났을 때 호출한다.</summary>
-        public void Complete(string trCode, object queryIdentity)
+        public void Complete(string trCode, object queryIdentity, string outcome = "completed")
         {
             lock (_stateLock)
             {
                 if (_inFlight.TryGetValue(trCode, out var active) && ReferenceEquals(active.QueryIdentity, queryIdentity))
+                {
                     _inFlight.Remove(trCode);
+                    if (outcome != "rejected")
+                        Record(active, active.CancellationToken.IsCancellationRequested ? "cancelled" :
+                            active.SentAt is null ? "not_sent" : outcome);
+                }
             }
             Wake();
         }
@@ -270,7 +302,7 @@ namespace DumbTrader.Services
 
                 if (result < 0)
                 {
-                    Complete(request.TrCode, request.QueryIdentity);
+                    Complete(request.TrCode, request.QueryIdentity, "rejected");
                     var apiMessage = InvokeOnOwnerContext(() => GetRequestErrorMessage(request.QueryIdentity, result));
                     var description = result == -21 ? "TR 쿼터 초과" : "요청 거부";
                     Reject(request, $"{request.TrCode} Request 반환값 {result} ({description}){apiMessage}");
@@ -316,7 +348,7 @@ namespace DumbTrader.Services
                     NotifyWaiting(request, "호출 한도 대기");
                     continue;
                 }
-                if (request.Priority is XingRequestPriority.Research or XingRequestPriority.Background &&
+                if (request.Priority is XingRequestPriority.Research or XingRequestPriority.Background or XingRequestPriority.AnalysisQuote &&
                     researchDelay > TimeSpan.Zero)
                 {
                     if (wait == Timeout.InfiniteTimeSpan || researchDelay < wait) wait = researchDelay;
@@ -484,6 +516,8 @@ namespace DumbTrader.Services
 
         private void RecordSent(ScheduledRequest request, long sentTimestamp)
         {
+            request.SentAt = sentTimestamp;
+            Record(request, "sent");
             string trCode=request.TrCode;
             var name=request.Owner?.Purpose.ToString() ?? request.Priority.ToString();
             lock (_stateLock)
@@ -530,6 +564,7 @@ namespace DumbTrader.Services
 
         private void Reject(ScheduledRequest request, string reason)
         {
+            Record(request, reason.Contains("시간 초과") ? "timeout" : "rejected");
             try { request.OnRejected?.Invoke(reason); }
             catch (Exception ex) { Console.WriteLine($"[{request.TrCode} request rejected] {ex}"); }
             try { RequestRejected?.Invoke(this, $"{request.TrCode}: {reason}"); }

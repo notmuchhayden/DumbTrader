@@ -15,13 +15,13 @@ namespace DumbTrader.Services
     public class StockRealDataService
     {
         // KOSPI 체결
-        private XARealService _S3_ = new XARealService();
+        private readonly IXARealService _S3_;
         // KOSDAQ 체결
-        private XARealService _K3_ = new XARealService();
+        private readonly IXARealService _K3_;
         // KOSPI 호가잔량
-        private XARealService _H1_ = new XARealService();
+        private readonly IXARealService _H1_;
         // KOSDAQ 호가잔량
-        private XARealService _HA_ = new XARealService();
+        private readonly IXARealService _HA_;
         // Subscribed shcode 저장
         private Dictionary<string, MarketType> _subscribtions = new Dictionary<string, MarketType>();
         private readonly Dictionary<string, HashSet<string>> _subscriptionOwners = new();
@@ -32,9 +32,14 @@ namespace DumbTrader.Services
         // H1_/HA_ 실시간 호가잔량 업데이트 이벤트
         public event EventHandler<StockRealOrderBookData>? OrderBookUpdated;
 
-        public StockRealDataService()
+        public StockRealDataService() : this(() => new XARealService()) { }
+
+        internal StockRealDataService(Func<IXARealService> create)
         {
-            
+            _S3_ = create();
+            _K3_ = create();
+            _H1_ = create();
+            _HA_ = create();
             _S3_.LoadFromResFile("Res\\S3_.res");
             _K3_.LoadFromResFile("Res\\K3_.res");
             _H1_.LoadFromResFile("Res\\H1_.res");
@@ -54,19 +59,20 @@ namespace DumbTrader.Services
                 owners.Add(owner);
                 return;
             }
-            if (marketType == MarketType.KOSPI)
+            var trade = marketType == MarketType.KOSDAQ ? _K3_ : _S3_;
+            var book = marketType == MarketType.KOSDAQ ? _HA_ : _H1_;
+            trade.SetFieldData("InBlock", "shcode", shcode);
+            trade.AdviseRealData();
+            try
             {
-                _S3_.SetFieldData("InBlock", "shcode", shcode);
-                _S3_.AdviseRealData();
-                _H1_.SetFieldData("InBlock", "shcode", shcode);
-                _H1_.AdviseRealData();
+                book.SetFieldData("InBlock", "shcode", shcode);
+                book.AdviseRealData();
             }
-            else if (marketType == MarketType.KOSDAQ)
+            catch
             {
-                _K3_.SetFieldData("InBlock", "shcode", shcode);
-                _K3_.AdviseRealData();
-                _HA_.SetFieldData("InBlock", "shcode", shcode);
-                _HA_.AdviseRealData();
+                // Roll back only a new registration. A refresh may have other owners.
+                if (owners is null) trade.UnadviseRealDataWithKey(shcode);
+                throw;
             }
             _subscribtions[shcode] = marketType;
             if (owners is null) _subscriptionOwners.Add(shcode, [owner]);
@@ -78,18 +84,12 @@ namespace DumbTrader.Services
         {
             if (!_subscriptionOwners.TryGetValue(stockCode, out var owners) || !owners.Remove(owner) || owners.Count > 0)
                 return;
-            if (marketType == MarketType.KOSPI)
-            {
-                _S3_.UnadviseRealDataWithKey(stockCode);
-                _H1_.UnadviseRealDataWithKey(stockCode);
-            }
-            else if (marketType == MarketType.KOSDAQ)
-            {
-                _K3_.UnadviseRealDataWithKey(stockCode);
-                _HA_.UnadviseRealDataWithKey(stockCode);
-            }
+            var trade = marketType == MarketType.KOSDAQ ? _K3_ : _S3_;
+            var book = marketType == MarketType.KOSDAQ ? _HA_ : _H1_;
             _subscribtions.Remove(stockCode);
             _subscriptionOwners.Remove(stockCode);
+            try { trade.UnadviseRealDataWithKey(stockCode); }
+            finally { book.UnadviseRealDataWithKey(stockCode); }
         }
 
         public void UnsubscribeAll()
@@ -112,34 +112,40 @@ namespace DumbTrader.Services
         {
             // KOSPI/KOSDAQ 체결 데이터 수신 시 처리 로직
             var feed = trcode == "K3_" ? _K3_ : _S3_;
+            // Empty optional fields are common in the first tick after subscribing.
+            long Number(string field) => long.TryParse(feed.GetFieldData("OutBlock", field), out var n) ? n : 0;
+            float Rate(string field) => float.TryParse(feed.GetFieldData("OutBlock", field), out var n) && float.IsFinite(n) ? n : 0;
+            var code = feed.GetFieldData("OutBlock", "shcode")?.Trim();
+            var price = Number("price");
+            if (string.IsNullOrEmpty(code) || price <= 0) return;
             var realData = new RealS3_K3_Data
             {
                 chetime = feed.GetFieldData("OutBlock", "chetime").Trim(),
                 sign = feed.GetFieldData("OutBlock", "sign").Trim(),
-                change = long.Parse(feed.GetFieldData("OutBlock", "change").Trim()),
-                drate = float.Parse(feed.GetFieldData("OutBlock", "drate").Trim()),
-                price = long.Parse(feed.GetFieldData("OutBlock", "price").Trim()),
+                change = Number("change"),
+                drate = Rate("drate"),
+                price = price,
                 opentime = feed.GetFieldData("OutBlock", "opentime").Trim(),
-                open = long.Parse(feed.GetFieldData("OutBlock", "open").Trim()),
+                open = Number("open"),
                 hightime = feed.GetFieldData("OutBlock", "hightime").Trim(),
-                high = long.Parse(feed.GetFieldData("OutBlock", "high").Trim()),
+                high = Number("high"),
                 lowtime = feed.GetFieldData("OutBlock", "lowtime").Trim(),
-                low = long.Parse(feed.GetFieldData("OutBlock", "low").Trim()),
+                low = Number("low"),
                 cgubun = feed.GetFieldData("OutBlock", "cgubun").Trim(),
-                cvolume = long.Parse(feed.GetFieldData("OutBlock", "cvolume").Trim()),
-                volume = long.Parse(feed.GetFieldData("OutBlock", "volume").Trim()),
-                value = long.Parse(feed.GetFieldData("OutBlock", "value").Trim()),
-                mdvolume = long.Parse(feed.GetFieldData("OutBlock", "mdvolume").Trim()),
-                mdchecnt = long.Parse(feed.GetFieldData("OutBlock", "mdchecnt").Trim()),
-                msvolume = long.Parse(feed.GetFieldData("OutBlock", "msvolume").Trim()),
-                mschecnt = long.Parse(feed.GetFieldData("OutBlock", "mschecnt").Trim()),
-                cpower = float.Parse(feed.GetFieldData("OutBlock", "cpower").Trim()),
-                w_avrg = long.Parse(feed.GetFieldData("OutBlock", "w_avrg").Trim()),
-                offerho = long.Parse(feed.GetFieldData("OutBlock", "offerho").Trim()),
-                bidho = long.Parse(feed.GetFieldData("OutBlock", "bidho").Trim()),
+                cvolume = Number("cvolume"),
+                volume = Number("volume"),
+                value = Number("value"),
+                mdvolume = Number("mdvolume"),
+                mdchecnt = Number("mdchecnt"),
+                msvolume = Number("msvolume"),
+                mschecnt = Number("mschecnt"),
+                cpower = Rate("cpower"),
+                w_avrg = Number("w_avrg"),
+                offerho = Number("offerho"),
+                bidho = Number("bidho"),
                 status = feed.GetFieldData("OutBlock", "status").Trim(),
-                jnilvolume = long.Parse(feed.GetFieldData("OutBlock", "jnilvolume").Trim()),
-                shcode = feed.GetFieldData("OutBlock", "shcode").Trim(),
+                jnilvolume = Number("jnilvolume"),
+                shcode = code,
                 exchname = feed.GetFieldData("OutBlock", "exchname").Trim()
             };
 

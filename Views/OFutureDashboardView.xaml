@@ -42,13 +42,20 @@
             <Border Grid.Column="0" Style="{StaticResource PanelSurface}" Padding="8">
                 <Grid>
                     <Grid.RowDefinitions><RowDefinition Height="32" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-                    <TextBlock Text="관심계약" Style="{StaticResource TitleLarge}" FontSize="15" Margin="4,0" VerticalAlignment="Center" />
-                    <DataGrid Grid.Row="1" ItemsSource="{Binding OFutureWatchlist}" SelectedItem="{Binding SelectedOFutureContract, Mode=TwoWay}"
+                    <TextBlock Text="관심계약" ToolTip="[AI 임시]는 분석 중인 계약입니다. 선택하면 실시간 시세와 차트를 표시하며 관심계약에 저장되지 않습니다." Style="{StaticResource TitleLarge}" FontSize="15" Margin="4,0" VerticalAlignment="Center" />
+                    <DataGrid Grid.Row="1" x:Name="DashboardContracts" ItemsSource="{Binding OFutureCards}" SelectedItem="{Binding SelectedOFutureCard, Mode=TwoWay}"
                               AutoGenerateColumns="False" IsReadOnly="True" CanUserResizeColumns="True" HeadersVisibility="Column"
                               Foreground="{DynamicResource Brush.TextPrimary}" Background="{DynamicResource Brush.CardAlt}"
                               BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" SelectionMode="Single">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="계약명" Binding="{Binding Name}" Width="*" />
+                            <DataGridTextColumn Header="계약명" Binding="{Binding ListName}" Width="2*">
+                                <DataGridTextColumn.ElementStyle>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="ToolTip" Value="{Binding ListName}"/>
+                                        <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                    </Style>
+                                </DataGridTextColumn.ElementStyle>
+                            </DataGridTextColumn>
                             <DataGridTextColumn Header="계약코드" Binding="{Binding Symbol}" Width="*" />
                         </DataGrid.Columns>
                     </DataGrid>

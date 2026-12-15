@@ -11,6 +11,7 @@ internal static class SupervisorChecks
         var catalog = new SupervisorCatalog(Path.Combine(AppContext.BaseDirectory, "strategy", "supervisor"));
         var storePath = Path.Combine(folder, "supervisor.db");
         var store = new SupervisorStore(storePath);
+        await CheckAccountReadsAsync();
         await CheckSignalQualityAsync(catalog, store);
         var broker = new Broker();
         var analyst = new Analyst();
@@ -398,6 +399,10 @@ internal static class SupervisorChecks
             var bookClock = new FixtureClock(at);
             using (var feed = new MarketFeedCoordinator(clock: bookClock, executor: executor))
             {
+                feed.TrackAnalysis([Broker.Contract], at.AddSeconds(5));
+                Check(feed.AnalysisTargets("OFuture").Single().Id == Broker.Contract.Id &&
+                    feed.FutureDiagnostics(Broker.Contract.Symbol, at).Contains("서비스 없음"),
+                    "future interest is visible even when no real-time service is configured");
                 var probe = new CodexSupervisorAnalyst(new(options), options, new(new(executor, bookClock), history),
                     catalog, new NewsFixture(), bookClock, reopened, feed: feed, quoteBroker: broker);
                 var epoch = snapshot.Epoch;
@@ -407,12 +412,13 @@ internal static class SupervisorChecks
                 broker.BookWait = release.Task;
                 var first = probe.LoadBooksAsync(broker, [held, Broker.Equity], epoch, Guid.NewGuid(), page, token);
                 var duplicate = probe.ReadBookAsync("test", Broker.Equity, epoch, null,
-                    () => throw new Exception("duplicate single TR"), token);
+                    _ => throw new Exception("duplicate single TR"), token);
                 release.SetResult();
                 await first;
                 Check((await duplicate).Book?.Bid == 125 && broker.BookReads == 1 && page[held.Id].Bid == 120 &&
                     feed.AnalysisBook(held, epoch + 1) is null, "live preferred, pending batch shared and epoch isolated");
                 bookClock.Now = at.AddSeconds(7);
+                Check(feed.AnalysisTargets("OFuture").Length == 0, "expired future interest removed");
                 broker.BookWait = Task.FromException(new TimeoutException("미전송 테스트"));
                 await probe.LoadBooksAsync(broker, [held], epoch, Guid.NewGuid(), page, token);
                 var retained = page[held.Id];
@@ -420,9 +426,25 @@ internal static class SupervisorChecks
                     retained.Describe(bookClock.Now).Contains("참고 전용") && retained.Status.Contains("미전송 테스트"),
                     "failed refresh retains original receipt and failure reason");
                 var stale = await probe.ReadBookAsync("test", held, epoch, null,
-                    () => throw new Exception("cooldown bypassed"), token);
+                    _ => throw new Exception("cooldown bypassed"), token);
                 Check(!stale.SupportsEntry && stale.Book?.ReceivedUtc == at, "no repeated fallback during cooldown");
                 broker.BookWait = Task.CompletedTask;
+                var pending = probe.ReadBookAsync("test", Broker.Equity, epoch, null, async ct =>
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                    throw new Exception("single TR should be cancelled");
+                }, token);
+                feed.RecordAnalysisBook("Stock", Broker.Equity.Symbol, 122, 123, bookClock.Now, bookClock.Now, "H1/HA");
+                Check((await pending).Book is { Bid: 122, Ask: 123 }, "queued single replaced by feed");
+                var batch = new Dictionary<string, SupervisorBook>();
+                bookClock.Now = at.AddSeconds(30);
+                broker.DeferPreparation = true;
+                var queued = probe.LoadBooksAsync(broker, [held], epoch, Guid.NewGuid(), batch, token);
+                var readsBefore = broker.BookReads;
+                feed.RecordAnalysisBook("Stock", held.Symbol, 126, 127, bookClock.Now, bookClock.Now, "H1/HA");
+                await queued;
+                Check(batch[held.Id].Bid == 126 && readsBefore == broker.BookReads, "queued batch replaced before transmission");
+                broker.DeferPreparation = false;
             }
             var result = await planner.PlanAsync(snapshot, universe, token);
             Check(result.Any(row => row.Selection is { StrategyId: "defensive", Direction: "sell" }), "model sees held quantity");
@@ -465,6 +487,11 @@ internal static class SupervisorChecks
                 var item = held with { Id = $"Stock/KOSPI/22222{n}", Symbol = $"22222{n}" };
                 expanded.Add(item.Id, item);
             }
+            var busy = expanded.Values.Last();
+            var prioritized = CodexSupervisorAnalyst.AnalysisGroups(expanded.Keys, snapshot, universe with { Instruments = expanded },
+                new Dictionary<string, SupervisorCandidate> { [busy.Id] = new(busy, 100, 2, 5000) { TradingValue = 500000 } }, true);
+            Check(prioritized[0].SequenceEqual([held.Id, busy.Id]) && prioritized.SelectMany(g => g).Distinct().Count() == 8,
+                "held and most liquid contracts go first with full coverage");
             var streamed = new ConcurrentQueue<int>();
             var all = await planner.PlanAsync(snapshot, universe with
             {
@@ -482,6 +509,20 @@ internal static class SupervisorChecks
                 batchLog.Steps.Last().Detail?.Contains("관망(null)") == false, "split analysis retries only missing candidates");
             if (history is null)
             {
+                var many = Enumerable.Range(0, 31).Select(i =>
+                {
+                    var item = held with { Id = $"Stock/KOSPI/{300000+i}", Symbol = (300000+i).ToString() };
+                    return new SupervisorCandidate(item, 125, i is >=10 and <20 ? 5 : 0, i >=28 ? 999 : 1)
+                    { TradingValue = i < 10 ? 1000 : 1, VolumeSurgePercent = i is >=20 and <28 ? 500 : 0 };
+                }).ToArray();
+                var elapsed = System.Diagnostics.Stopwatch.StartNew();
+                long firstPublished = -1;
+                var timings = await planner.PlanAsync(snapshot with { Positions = new Dictionary<string, SupervisorPosition>() },
+                    new SupervisorUniverse(many.ToDictionary(m => m.Instrument.Id, m => m.Instrument), many, "timing-31")
+                    { OnPlansReady = plans => Interlocked.CompareExchange(ref firstPublished, elapsed.ElapsedMilliseconds, -1) }, token);
+                Check(firstPublished >= 0 && firstPublished < 30000 && elapsed.ElapsedMilliseconds < 90000 &&
+                    timings.Length == 31 && timings.All(p => !p.Omitted), "31 candidate fixture meets publication targets");
+                Console.WriteLine($"Mock CLI 31/31: first {firstPublished}ms, all {elapsed.ElapsedMilliseconds}ms.");
                 var timer = new AnalysisClock(at);
                 var partialLog = new SupervisorReasoningLogBuffer(Path.Combine(root, "partial"));
                 var timed = new CodexSupervisorAnalyst(new(options), options, new(new(executor, timer), null),
@@ -533,15 +574,25 @@ internal static class SupervisorChecks
 
     internal static async Task RespondAsync(string[] args, string input)
     {
-        Check(args.Contains("model_reasoning_effort=\"high\""), "selected reasoning effort reaches the Codex CLI");
+
         Check(input.Contains("매매 성향은 공격적") && !input.Contains("매매 성향은 보수적") &&
             input.Contains("0.5% 초과") && input.Contains("SupportsEntry == true"), "stock style preserves entry restrictions");
         Check(!input.Contains("FIXTURE_PRIVATE_NUMBER", StringComparison.Ordinal), "account number stays out of the model prompt");
         var body = input.Split('\n', StringSplitOptions.RemoveEmptyEntries).Last(line => line.StartsWith('{'));
         using var json = JsonDocument.Parse(body);
         var payload = json.RootElement;
+        var expectedEffort = payload.GetProperty("reviewContext").ValueKind == JsonValueKind.Null ? "medium" : "high";
+        Check(args.Contains($"model_reasoning_effort=\"{expectedEffort}\""), "regular and precise reasoning effort reaches CLI");
         Check(payload.GetProperty("candidates").EnumerateArray().All(c =>
             c.GetProperty("orderBook").GetString()!.Contains("양방향")), "preloaded quotes available before each analysis");
+        if (payload.GetProperty("universe").GetString() == "timing-31")
+        {
+            var selections = payload.GetProperty("candidates").EnumerateArray()
+                .Select(c => new SupervisorSelection(c.GetProperty("id").GetString()!, "watch", null, "모의 관망", []));
+            await File.WriteAllTextAsync(args[Array.IndexOf(args, "--output-last-message") + 1],
+                JsonSerializer.Serialize(new { Action = "finish", Selections = selections }));
+            return;
+        }
         if (payload.GetProperty("reviewContext").GetString() == "repair-book")
         {
             var trace = payload.GetProperty("toolResults");
@@ -620,13 +671,63 @@ internal static class SupervisorChecks
         await File.WriteAllTextAsync(args[Array.IndexOf(args, "--output-last-message") + 1], response.ToJsonString());
     }
 
+    private static async Task CheckAccountReadsAsync()
+    {
+        var at = new DateTimeOffset(2026, 12, 15, 4, 0, 0, TimeSpan.Zero);
+        var clock = new AnalysisClock(at);
+        var broker = new Broker { AccountClock = clock };
+        var reader = new SupervisorAccountReader(broker, clock);
+        var stock = Broker.Stock;
+        Task<SupervisorAccountState> Read(bool pending = false) =>
+            reader.ReadAsync(stock, CancellationToken.None, execution: true, unresolved: pending);
+        await Task.WhenAll(Enumerable.Range(0, 20).Select(_ => Read()));
+        Check(broker.AccountReads == 1, "idle execution wakes share a single account snapshot");
+        clock.Advance(45);
+        await Read();
+        Check(broker.AccountReads == 2 && broker.RoutineReads == 1, "flat refresh uses routine priority");
+        await Read(true);
+        reader.Invalidate(stock.Key);
+        await Read();
+        Check(broker.AccountReads == 4 && broker.RoutineReads == 1, "order and broker events force priority refresh");
+        await reader.ReadAsync(Broker.Future, default, true);
+        await reader.ReadAsync(Broker.Future, default, true);
+        broker.ClearFuturePending();
+        await reader.ReadAsync(Broker.Future, default, true);
+        await reader.ReadAsync(Broker.Future, default, true);
+        Check(broker.AccountReads == 8 && broker.RoutineReads == 1, "pending and held risk checks bypass reuse");
+        broker.Session++;
+        Check((await Read()).Epoch == 2 && broker.AccountReads == 9, "login boundary invalidates an idle snapshot");
+        var preflight = await reader.PreflightAsync(stock, default);
+        Check(preflight.StillCurrent() && broker.AccountReads == 10 && broker.RoutineReads == 1,
+            "entry preflight never reuses flat state");
+        reader.Invalidate(stock.Key);
+        Check(!preflight.StillCurrent(), "broker update during dispatch invalidates preflight");
+        Check(XingTrQuerySchedulerService.EstimateQuoteBudget(TimeSpan.Zero, 0).TotalSeconds == 3 &&
+            XingTrQuerySchedulerService.EstimateQuoteBudget(TimeSpan.Zero, 2).TotalSeconds == 5 &&
+            XingTrQuerySchedulerService.EstimateQuoteBudget(TimeSpan.FromSeconds(12), 5).TotalSeconds == 7,
+            "quote budget follows queue within bounds");
+        var index = Broker.Contract with { Exchange = "HKEX", Symbol = "HSIZ26" };
+        Check(CodexSupervisorAnalyst.IndexBreak(index, at) &&
+            !CodexSupervisorAnalyst.IndexBreak(index with { Symbol = "CUSF27" }, at) &&
+            !CodexSupervisorAnalyst.IndexBreak(index, at.AddMinutes(60)) &&
+            !CodexSupervisorAnalyst.IndexBreak(index, at.AddSeconds(-1)), "HKEX lunch by product and local time");
+        using var feed = new MarketFeedCoordinator();
+        for (int i = 0; i <= 5; i++)
+            feed.ObserveTrade("OFuture", index.Symbol, 100 + i, 2, at.AddMinutes(i));
+        Check(feed.AnalysisBars(index, 1, 1, at.AddMinutes(5)).Length == 5 &&
+            feed.AnalysisBars(index, 5, 1, at.AddMinutes(5)).Single() == new SupervisorBar(at.AddMinutes(5),100,104,100,104,10),
+            "unseeded analysis captures closed one and five minute bars only");
+        Console.WriteLine("Account sharing, urgent refresh, login isolation, quote budget, HKEX lunch and live bars passed.");
+    }
+
     private sealed class AnalysisClock(DateTimeOffset now) : TimeProvider
     {
+        internal void Advance(int seconds) => now = now.AddSeconds(seconds);
         private Action? _expire;
         public override DateTimeOffset GetUtcNow() => now;
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            if (dueTime != TimeSpan.FromMinutes(3)) return base.CreateTimer(callback, state, dueTime, period);
+            if (dueTime != TimeSpan.FromSeconds(90)) return base.CreateTimer(callback, state, dueTime, period);
             _expire = () => { now += dueTime; callback(state); };
             return base.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, period);
         }
@@ -669,18 +770,27 @@ internal static class SupervisorChecks
         internal readonly ConcurrentQueue<(string Instrument, SupervisorOrderSide Side, long Quantity)> Submissions = new();
         private int _pendingFuture = 1;
         internal void ClearFuturePending() => Interlocked.Exchange(ref _pendingFuture, 0);
-        internal long Session { get; init; } = 1;
+        internal long Session { get; set; } = 1;
         public long? Epoch => Session;
 
         public Task<SupervisorAccount[]> ListAccountsAsync(CancellationToken token) => Task.FromResult<SupervisorAccount[]>([Stock, Future]);
 
+        internal TimeProvider AccountClock { get; init; } = TimeProvider.System;
+        internal int AccountReads, RoutineReads;
+        public Task<SupervisorAccountState> ReadRoutineAccountAsync(SupervisorAccount account, CancellationToken token)
+        {
+            Interlocked.Increment(ref RoutineReads);
+            return ReadAccountAsync(account, token);
+        }
+
         public Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account, CancellationToken token)
         {
+            Interlocked.Increment(ref AccountReads);
             var positions = new Dictionary<string, SupervisorPosition>();
             if (account == Future) positions[Contract.Symbol] = new(Contract.Symbol, 0, 2, 0, 100);
             SupervisorBrokerOrder[] pending = account == Future && Volatile.Read(ref _pendingFuture) != 0
                 ? [new(Contract.Symbol, "42", SupervisorOrderSide.Buy, 1, 125, 1, DateTimeOffset.UtcNow)] : [];
-            return Task.FromResult(new SupervisorAccountState(account, 1, DateTimeOffset.UtcNow, positions, pending)
+            return Task.FromResult(new SupervisorAccountState(account, Session, AccountClock.GetUtcNow(), positions, pending)
             { Funds = new Dictionary<string, decimal> { ["KRW"] = 1000, ["USD"] = 1000 } });
         }
 
@@ -688,6 +798,14 @@ internal static class SupervisorChecks
         public Task<SupervisorUniverse> ReadUniverseAsync(CancellationToken token) =>
             Task.FromResult(Scan ?? new SupervisorUniverse(new Dictionary<string, SupervisorInstrument>
             { [Equity.Id] = Equity, [Contract.Id] = Contract }, [new(Equity, 125, 5, 1000)], "가상 시장"));
+
+        internal bool DeferPreparation;
+        public async Task<SupervisorCandidate[]> ReadAnalysisQuotesAsync(SupervisorInstrument[] items,
+            Func<SupervisorInstrument[]> beforeSend, CancellationToken token)
+        {
+            if (DeferPreparation) await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return await ((ISupervisorBroker)this).ReadBatchQuotesAsync(beforeSend(), token);
+        }
 
         internal Task BookWait = Task.CompletedTask;
         internal int BookReads;

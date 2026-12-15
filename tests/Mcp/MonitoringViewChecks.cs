@@ -35,6 +35,12 @@ internal static class MonitoringViewChecks
         public override DateTimeOffset GetUtcNow() => Now;
     }
 
+    private sealed class FutureList
+    {
+        public System.Collections.ObjectModel.ObservableCollection<OFutureCardViewModel> OFutureCards { get; } = [];
+        public OFutureCardViewModel? SelectedOFutureCard { get; set; }
+    }
+
     private static void Run(string folder)
     {
         // Load just the UI resources. Pumping the dispatcher must never start brokerage services.
@@ -45,6 +51,21 @@ internal static class MonitoringViewChecks
         var theme = new ApplicationTheme(app, Path.Combine(folder, "theme"));
         theme.Select(Appearance.Light);
         VerifyAccountPasswords(folder);
+        VerifyStockSubscriptions(folder);
+        var futureList = new FutureList();
+        var saved = new OFutureCardViewModel(new() { Symbol = "TESTZ26", Name = "저장 계약" });
+        var temp = new OFutureCardViewModel(new() { Symbol = "TESTH27", Name = "차근월" }) { IsTemporary = true };
+        futureList.OFutureCards.Add(saved);
+        futureList.OFutureCards.Add(temp);
+        var dashboard = new OFutureDashboardView { DataContext = futureList };
+        var contracts = (DataGrid)dashboard.FindName("DashboardContracts");
+        Render(dashboard, "");
+        contracts.SelectedIndex = 1;
+        dashboard.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+        Require(contracts.Items.Count == 2 && futureList.SelectedOFutureCard == temp &&
+            temp.ListName == "[AI 임시] 차근월" && saved.ListName == "저장 계약", $"AI future is selectable beside saved contracts ({contracts.Items.Count}, {futureList.SelectedOFutureCard?.Symbol}, {temp.ListName})");
+        futureList.OFutureCards.Remove(temp);
+        Require(contracts.Items.Count == 1 && contracts.Items[0] == saved, "AI future removed independently");
         var clock = new Clock();
         var store = new SupervisorStore(Path.Combine(folder, "monitoring-view.db"));
         var catalog = new SupervisorCatalog(Path.Combine(AppContext.BaseDirectory, "strategy", "supervisor"));
@@ -443,6 +464,94 @@ internal static class MonitoringViewChecks
             { Series=new Dictionary<string,MarketPoint[]> { [target.Main]=Samples("t8409",2500) } });
         Require(partial.Panels[0].Points.Length==90 && partial.Panels[1].Points.Length==0 &&
             partial.Panels[2].Points.Length==0,"no invented relative strength or investor data");
+    }
+
+    public class StockFeedProxy : System.Reflection.DispatchProxy
+    {
+        internal string Code = "";
+        internal List<string> Starts = [], Stops = [];
+        internal string? Fail;
+        internal Delegate? Tick;
+        protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args)
+        {
+            switch (method!.Name)
+            {
+                case "LoadFromResFile": return true;
+                case "AddReceiveRealDataEventHandler": Tick = (Delegate)args![0]!; break;
+                case "SetFieldData": Code = (string)args![2]!; break;
+                case "AdviseRealData":
+                    if (Fail == Code) throw new InvalidOperationException("fixture");
+                    Starts.Add(Code);
+                    break;
+                case "UnadviseRealDataWithKey": Stops.Add((string)args![0]!); break;
+                case "GetFieldData": return args![1] switch
+                {
+                    "shcode" => Code, "price" => "123", "chetime" => "090101", _ => ""
+                };
+            }
+            return null;
+        }
+    }
+
+    private static void VerifyStockSubscriptions(string folder)
+    {
+        var feeds = new List<StockFeedProxy>();
+        var real = new StockRealDataService(() =>
+        {
+            var feed = System.Reflection.DispatchProxy.Create<IXARealService, StockFeedProxy>();
+            feeds.Add((StockFeedProxy)feed);
+            return feed;
+        });
+        var dispatcher = Application.Current.Dispatcher;
+        void Drain() => dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+        var session = System.Reflection.DispatchProxy.Create<IXASessionService, XingQueryChecks.SessionProxy>();
+        var proxy = (XingQueryChecks.SessionProxy)session;
+        var log = new LoggingService();
+        using var queries = new XingQueryExecutor(new XingTrQuerySchedulerService(), session, log,
+            dispatcher, new XingQueryChecks.FakeBroker().CreateQuery);
+        var factory = new FixtureFactory(Path.Combine(folder, "stock-feed.db"));
+        using (var db = factory.CreateDbContext()) db.Database.EnsureCreated();
+        var data = new StockDataService(factory, queries);
+        var strategies = new StrategyService(factory, log, data);
+        var list = strategies.StrategyStocks;
+        list.Clear();
+        list.Add(new() { Stock = new() { shcode = "005930", gubun = "1", hname = "삼성전자" } });
+        var vm = new StockDashboardViewModel(strategies, factory, real, log, data, new StockMinuteBarStore(factory));
+        try
+        {
+            var first = vm.SelectedStockCard;
+            Require(vm.IsReceivingRealData && first?.shcode == "005930" &&
+                feeds[0].Starts.SequenceEqual(["005930"]) && feeds[2].Starts.Count == 1, "auto receive at startup");
+            feeds[3].Fail = "0091L0";
+            list.Add(new() { Stock = new() { shcode = "0091L0", gubun = "2" } });
+            list.Add(new() { Stock = new() { shcode = "041910", gubun = "2" } });
+            Drain();
+            feeds[0].Tick!.DynamicInvoke("S3_");
+            Require(first == vm.SelectedStockCard && first!.price == 123 && feeds[0].Starts.Count == 1 &&
+                feeds[1].Stops.SequenceEqual(["0091L0"]) && real.Subscriptions.ContainsKey("041910") &&
+                !real.Subscriptions.ContainsKey("0091L0"), "live additions retain selection, rollback and isolate failed feed");
+            feeds[3].Fail = null;
+            real.SubscribeStockRealData("005930", MarketType.KOSPI, "ai");
+            list.RemoveAt(0);
+            Drain();
+            Require(real.Subscriptions.Count == 3 && feeds[0].Stops.Count == 0 &&
+                vm.SelectedStockCard?.shcode == "0091L0", "AI owner preserved and failed symbol recovered");
+            proxy.Disconnect();
+            vm.MaintainSubscriptions();
+            Require(real.Subscriptions.Count == 1, "disconnect releases only dashboard");
+            proxy.Login();
+            vm.MaintainSubscriptions();
+            Require(real.Subscriptions.Count == 3, "login restores dashboard");
+            vm.StopReceivingCommand.Execute(null);
+            list.Add(new() { Stock = new() { shcode = "000660", gubun = "1" } });
+            Drain();
+            Require(!vm.IsReceivingRealData && real.Subscriptions.Count == 1 && vm.StockCards.Count == 3,
+                "manual stop remains effective while adding a stock");
+            vm.StartReceivingCommand.Execute(null);
+            Require(real.Subscriptions.Count == 4, "restart reconciles the updated list");
+        }
+        finally { vm.StopBackgroundStrategyWork(); }
+        Console.WriteLine("Stock dashboard startup, burst changes, partial failure, shared feeds and reconnect passed.");
     }
 
     private static void VerifyAccountPasswords(string folder)

@@ -76,7 +76,7 @@ namespace DumbTrader.ViewModels
         public string ConnectionStatus => _sessionService.IsConnected ? "Xing 연결" : "Xing 연결 끊김";
         public bool IsReceivingOFutureData => _isReceivingOFutureData;
         public string ReceivingStatus => !_isActive ? "화면 비활성" : !_isReceivingOFutureData ? "수신 정지"
-            : _dashboardSubscriptions.Count > 0 ? "OVC 구독 중" : "OVC 구독 대기";
+            : _dashboardSubscriptions.Count > 0 || _temporarySymbol != null ? "OVC 구독 중" : "OVC 구독 대기";
         public string LastTradeReceivedText => _lastLiveTradeReceivedAtUtc?.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture) ?? "없음";
         public string LastTradeStoredText => _lastStoredTradeAtUtc?.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture) ?? "없음";
         public bool IsTradeStale => !_isActive || !_isReceivingOFutureData || !_sessionService.IsConnected
@@ -110,8 +110,7 @@ namespace DumbTrader.ViewModels
             {
                 if (SelectedOFutureCard?.Symbol is not { Length: > 0 } sym) return null;
                 return OFutureWatchlist.FirstOrDefault(contract => string.Equals(contract.Symbol, sym, StringComparison.OrdinalIgnoreCase))
-                    ?? _oFutureDataService.FindMasterOrWatchlistContract(sym)
-                    ?? new OFutureContract { Symbol = sym, Name = SelectedOFutureCard.Name };
+                    ?? SelectedOFutureCard.Contract;
             }
             set
             {
@@ -195,6 +194,7 @@ namespace DumbTrader.ViewModels
             if (!_isActive) return;
             foreach (var symbol in _dashboardSubscriptions.Keys.ToArray())
                 _oFutureRealDataService.UnsubscribeTrade(symbol);
+            ReleaseTemporary();
             _dashboardSubscriptions.Clear();
             _isActive = false;
             _tradeFlushTimer.Stop();
@@ -351,11 +351,14 @@ namespace DumbTrader.ViewModels
 
         private void RebuildOFutureCards(string? selectedSymbol = null)
         {
-            var aiItems = _supervisor?.GetActiveMarketItems("OFuture") ?? [];
-            var aiBySymbol = aiItems.ToDictionary(x => x.Instrument.Symbol, StringComparer.OrdinalIgnoreCase);
+            var aiItems = _supervisor?.AnalysisEnabled == true ? _supervisor.GetActiveMarketItems("OFuture") : [];
+            var aiBySymbol = aiItems.DistinctBy(x => x.Instrument.Symbol, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(x => x.Instrument.Symbol, StringComparer.OrdinalIgnoreCase);
 
             var contracts = OFutureWatchlist.ToList();
-            foreach (var (inst, _) in aiItems)
+            var saved = contracts.Select(c => c.Symbol).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var temporary = aiItems.Select(x => x.Instrument).Concat(_supervisor?.PendingFutureItems() ?? []);
+            foreach (var inst in temporary.OrderBy(i => i.Symbol))
             {
                 if (contracts.Any(c => string.Equals(c.Symbol, inst.Symbol, StringComparison.OrdinalIgnoreCase)))
                     continue;
@@ -379,6 +382,7 @@ namespace DumbTrader.ViewModels
                     card = new OFutureCardViewModel(contract);
                     OFutureCards.Add(card);
                 }
+                card.IsTemporary = !saved.Contains(contract.Symbol);
                 card.Update(
                     _oFutureRealDataService.GetLatestTrade(contract.Symbol),
                     _oFutureRealDataService.GetLatestOrderBook(contract.Symbol));
@@ -395,12 +399,12 @@ namespace DumbTrader.ViewModels
                 }
             }
 
-            var nextSelection = selectedSymbol is null
-                ? SelectedOFutureCard ?? OFutureCards.FirstOrDefault()
-                : OFutureCards.FirstOrDefault(card => string.Equals(card.Symbol, selectedSymbol, StringComparison.OrdinalIgnoreCase))
-                    ?? SelectedOFutureCard ?? OFutureCards.FirstOrDefault();
+            selectedSymbol ??= SelectedOFutureCard?.Symbol;
+            var nextSelection = OFutureCards.FirstOrDefault(card => string.Equals(card.Symbol, selectedSymbol, StringComparison.OrdinalIgnoreCase))
+                ?? OFutureCards.FirstOrDefault();
             if (!ReferenceEquals(SelectedOFutureCard, nextSelection))
                 SelectedOFutureCard = nextSelection;
+            SyncTemporary();
             if (SelectedOFutureCard is null) LoadSelectedOFutureChartData();
         }
 
@@ -441,6 +445,7 @@ namespace DumbTrader.ViewModels
                 _oFutureRealDataService.UnsubscribeTrade(symbol);
                 _dashboardSubscriptions.TryRemove(symbol, out _);
             }
+            ReleaseTemporary();
             _isReceivingOFutureData = false;
             _completedBarStrategies.Clear();
             _minuteReconciliationTimer.Stop();
@@ -450,9 +455,37 @@ namespace DumbTrader.ViewModels
             _loggingService.Log("해외선물 실시간 데이터 수신 중지");
         }
 
+        // A display-only owner keeps temporary contracts out of manual strategies and reconciliation.
+        private const string TemporaryOwner = "dashboard-ai-selection";
+        private string? _temporarySymbol;
+        private void ReleaseTemporary()
+        {
+            if (_temporarySymbol is not { } symbol) return;
+            _oFutureRealDataService.UnsubscribeTrade(symbol, TemporaryOwner);
+            _oFutureRealDataService.UnsubscribeOrderBook(symbol, TemporaryOwner);
+            _temporarySymbol = null;
+        }
+
+        private void SyncTemporary()
+        {
+            var symbol = _isActive && _isReceivingOFutureData && SelectedOFutureCard is { IsTemporary: true } card
+                ? card.Symbol : null;
+            if (_temporarySymbol == symbol) return;
+            ReleaseTemporary();
+            if (symbol is null) return;
+            _temporarySymbol = symbol;
+            if (!_oFutureRealDataService.SubscribeTrade(symbol, TemporaryOwner) |
+                !_oFutureRealDataService.SubscribeOrderBook(symbol, TemporaryOwner))
+            {
+                ReleaseTemporary();
+                _loggingService.Log($"해외선물 AI 임시 계약 실시간 구독 실패 · {symbol}");
+            }
+        }
+
         private void SyncOFutureSubscriptions()
         {
             if (!_isActive || !_isReceivingOFutureData) return;
+            SyncTemporary();
             var watchlistSymbols = OFutureWatchlist.Select(contract => contract.Symbol)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 

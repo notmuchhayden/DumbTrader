@@ -154,7 +154,11 @@ internal interface ISupervisorBroker
     Func<string, string> PasswordRedactor(SupervisorAccount account) => static text => text;
     Task<SupervisorAccount[]> ListAccountsAsync(CancellationToken token);
     Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account, CancellationToken token);
+    Task<SupervisorAccountState> ReadRoutineAccountAsync(SupervisorAccount account, CancellationToken token) =>
+        ReadAccountAsync(account, token);
     Task<SupervisorUniverse> ReadUniverseAsync(CancellationToken token);
+    Task<SupervisorCandidate[]> ReadAnalysisQuotesAsync(SupervisorInstrument[] items,
+        Func<SupervisorInstrument[]> beforeSend, CancellationToken token) => ReadBatchQuotesAsync(beforeSend(), token);
     async Task<SupervisorCandidate[]> ReadBatchQuotesAsync(SupervisorInstrument[] items, CancellationToken token)
     {
         var rows = new List<SupervisorCandidate>();

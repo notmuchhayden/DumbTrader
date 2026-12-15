@@ -1,0 +1,89 @@
+using System.Collections.Concurrent;
+
+namespace DumbTrader.Services;
+
+internal sealed partial class CodexSupervisorAnalyst
+{
+    // HKEX equity index futures only. Currency futures trade through lunch.
+    internal static bool IndexBreak(SupervisorInstrument item, DateTimeOffset now)
+    {
+        if (item.Exchange is not ("HKEX" or "HKFE")) return false;
+        var local = now.ToOffset(TimeSpan.FromHours(8));
+        if (local.Hour != 12) return false;
+        var symbol = item.Symbol.ToUpperInvariant();
+        var product = symbol.Length > 3 && "FGHJKMNQUVXZ".Contains(symbol[^3]) &&
+            char.IsAsciiDigit(symbol[^2]) && char.IsAsciiDigit(symbol[^1]) ? symbol[..^3] : item.BaseProductCode;
+        return product is "HSI" or "MHI" or "HMH" or "HCEI" or "HHI" or "HMCE" or "MCH" or "HTI";
+    }
+
+    internal static string[][] AnalysisGroups(IEnumerable<string> ids, SupervisorAccountState account,
+        SupervisorUniverse universe, IReadOnlyDictionary<string, SupervisorCandidate> movers, bool regular)
+    {
+        var ordered = ids.ToArray();
+        if (!regular) return ordered.Chunk(6).DefaultIfEmpty([]).ToArray();
+        var pending = account.Orders.Where(o => o.Remaining > 0).Select(o => o.Symbol).ToHashSet();
+        ordered = ordered.OrderByDescending(id => universe.Instruments.TryGetValue(id, out var item) &&
+                (account.Positions.ContainsKey(item.Symbol) || pending.Contains(item.Symbol)))
+            .ThenByDescending(id => movers.GetValueOrDefault(id)?.TradingValue ?? 0)
+            .ThenByDescending(id => movers.GetValueOrDefault(id)?.Volume ?? 0)
+            .ThenByDescending(id => movers.GetValueOrDefault(id)?.VolumeSurgePercent ?? 0).ToArray();
+        return [ordered.Take(2).ToArray(), .. ordered.Skip(2).Chunk(6)];
+    }
+
+    private sealed record BarSnapshot(int Minutes, int Count, DateTimeOffset ClosedAt, decimal? High,
+        decimal? Low, decimal Close, long Volume, decimal? Average20, bool Complete, int LiveCount);
+
+    private async Task<Dictionary<string, BarSnapshot[]>> PrepareBarsAsync(SupervisorInstrument[] items, long epoch,
+        Func<bool> current, Func<bool> reserve, CancellationToken token)
+    {
+        if (_tools.Service is not { } service || items.Length == 0) return [];
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        budget.CancelAfter(TimeSpan.FromSeconds(3));
+        var snapshots = new ConcurrentDictionary<(string Id, int Minutes), BarSnapshot>();
+        var sends = 0;
+        bool ReserveBar() => Interlocked.Increment(ref sends) <= 2 && reserve();
+        async ValueTask Read((SupervisorInstrument Item, int Minutes) target, bool remote, CancellationToken ct)
+        {
+            var (item, minutes) = target;
+            var now = clock.GetUtcNow();
+            try
+            {
+                var result = await service.GetBarsAsync(new(item, minutes, 21),
+                    new(remote ? MarketUse.LiveAnalysis : MarketUse.LocalOnly, now, Reserve: ReserveBar,
+                        Authorized: current, Lifetime: ct), ct).ConfigureAwait(false);
+                var live = feed?.AnalysisBars(item, minutes, epoch, now) ?? [];
+                var bars = result.Items.Where(b => b.Valid && !b.DateOnly && b.ClosedUtc <= now &&
+                    b.ReceivedUtc <= clock.GetUtcNow())
+                    .Concat(live.Select(b => new MarketBar(b.ClosedAt.AddMinutes(-minutes), b.ClosedAt, b.Open,
+                        b.High, b.Low, b.Close, b.Volume, "live-analysis", now)))
+                    .DistinctBy(b => b.ClosedUtc).OrderBy(b => b.ClosedUtc).TakeLast(21).ToArray();
+                if (bars.LastOrDefault() is not { } last) return;
+                var prior = bars[..^1];
+                snapshots[(item.Id, minutes)] = new(minutes, bars.Length, last.ClosedUtc, prior.Max(b => (decimal?)b.High),
+                    prior.Min(b => (decimal?)b.Low), last.Close, last.Volume,
+                    bars.Length >= 20 ? bars.TakeLast(20).Average(b => b.Close) : null,
+                    result.Status == MarketStatus.Complete && bars.Length == 21 && bars.All(b => b.Source != "live-analysis"),
+                    bars.Count(b => b.Source == "live-analysis"));
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && IsToolFailure(ex))
+            {
+                System.Diagnostics.Trace.TraceWarning("사전 분봉 조회 실패 {0} {1}", item.Id, ex.Message);
+            }
+        }
+        var targets = items.SelectMany(i => new[] { (Item: i, Minutes: 1), (Item: i, Minutes: 5) }).ToArray();
+        try
+        {
+            var parallel = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = budget.Token };
+            await Parallel.ForEachAsync(targets, parallel, (p, ct) => Read(p, false, ct)).ConfigureAwait(false);
+            if (service.BackfillEnabled && scheduler?.CanQueueResearch(TimeSpan.FromSeconds(2), out _) == true)
+            {
+                var missing = targets.Where(p => !snapshots.ContainsKey((p.Item.Id, p.Minutes))).Take(2);
+                await Parallel.ForEachAsync(missing, parallel, (p, ct) => Read(p, true, ct)).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (budget.IsCancellationRequested && !token.IsCancellationRequested) { }
+        token.ThrowIfCancellationRequested();
+        return snapshots.GroupBy(p => p.Key.Id).ToDictionary(g => g.Key, g => g.Select(p => p.Value)
+            .OrderBy(b => b.Minutes).ToArray());
+    }
+}

@@ -84,7 +84,7 @@ internal sealed partial class CodexSupervisorAnalyst
     }
 
     internal async Task<SupervisorEvidence> ReadBookAsync(string key, SupervisorInstrument item, long epoch,
-        SupervisorBook? local, Func<Task<SupervisorEvidence>> read, CancellationToken token)
+        SupervisorBook? local, Func<CancellationToken, Task<SupervisorEvidence>> read, CancellationToken token)
     {
         var slot = Slot(epoch, item.Id);
         await slot.Gate.WaitAsync(token).ConfigureAwait(false);
@@ -93,13 +93,23 @@ internal sealed partial class CodexSupervisorAnalyst
             var book = Latest(item, epoch, local);
             var now = clock.GetUtcNow();
             var reason = "";
+            var budget = scheduler?.QuoteBudget() ?? TimeSpan.FromSeconds(4);
             if (book?.Recent(now) == true) reason = "최신 호가 재사용";
             else if (slot.RetryAt > now) reason = $"재시도 보류 · {slot.Failure}";
-            else if (scheduler is null || scheduler.CanQueueResearch(TimeSpan.FromSeconds(12), out reason))
+            else if (scheduler is null || scheduler.CanQueueResearch(budget, out reason, quote: true))
             {
+                using var waiting = CancellationTokenSource.CreateLinkedTokenSource(token);
+                waiting.CancelAfter(budget);
+                void CheckLive()
+                {
+                    if (feed?.AnalysisBook(item, epoch)?.Recent(clock.GetUtcNow()) != true) return;
+                    try { waiting.Cancel(); } catch (ObjectDisposedException) { }
+                }
+                if (feed is not null) feed.AnalysisBookChanged += CheckLive;
                 try
                 {
-                    var result = await read().ConfigureAwait(false);
+                    CheckLive();
+                    var result = await read(waiting.Token).ConfigureAwait(false);
                     if (result.Book is { } fetched && fetched.Recent(clock.GetUtcNow()))
                     {
                         slot.Snapshot = fetched;
@@ -114,8 +124,21 @@ internal sealed partial class CodexSupervisorAnalyst
                 {
                     reason = $"{ex.GetType().Name} · {ex.Message}";
                 }
+                finally
+                {
+                    if (feed is not null) feed.AnalysisBookChanged -= CheckLive;
+                }
                 token.ThrowIfCancellationRequested();
-                book = Unavailable(slot, book, "get_orderbook", reason);
+                if (feed?.AnalysisBook(item, epoch) is { } arrived && arrived.Recent(clock.GetUtcNow()))
+                {
+                    book = arrived;
+                    reason = "개별 조회 중 실시간 대체";
+                }
+                else
+                {
+                    if (waiting.IsCancellationRequested) reason = $"개별 호가 {budget.TotalSeconds:F0}초 제한 · {reason}";
+                    book = Unavailable(slot, book, "get_orderbook", reason);
+                }
             }
             now = clock.GetUtcNow();
             book = Latest(item, epoch, book) ?? new(null, null, null, null, "get_orderbook", reason);
@@ -131,10 +154,10 @@ internal sealed partial class CodexSupervisorAnalyst
     private Task<SupervisorEvidence> ReadCatalogBookAsync(string key, SupervisorInstrument item, long epoch,
         Func<bool> reserve, Func<bool> current, CancellationToken token, Action<BrokerQueryResult>? count)
     {
-        async Task<SupervisorEvidence> Fetch()
+        async Task<SupervisorEvidence> Fetch(CancellationToken lifetime)
         {
             var id = item.Market == "Stock" ? "stock.order_book" : "future.order_book";
-            var result = await _tools.ReadAsync(id, new(item.Id, null, null, null), reserve, token, current).ConfigureAwait(false);
+            var result = await _tools.ReadAsync(id, new(item.Id, null, null, null), reserve, lifetime, current).ConfigureAwait(false);
             count?.Invoke(result);
             var book = SupervisorBook.FromQuery(result);
             return new(key, item.DisplayLabel, null, book.AsOfUtc, book.ReceivedUtc ?? clock.GetUtcNow(),
@@ -156,10 +179,11 @@ internal sealed partial class CodexSupervisorAnalyst
         var stock = items[0].Market == "Stock";
         var source = stock ? "t8407" : "o3107";
         var requested = 0;
+        var replaced = 0;
         var reused = 0;
         var live = 0;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var budget = TimeSpan.FromSeconds(12);
+        var budget = scheduler?.QuoteBudget() ?? TimeSpan.FromSeconds(3);
         limit.CancelAfter(budget);
         foreach (var page in items.DistinctBy(i => i.Id).Chunk(stock ? 50 : 40))
         {
@@ -193,13 +217,58 @@ internal sealed partial class CodexSupervisorAnalyst
                     else pending.Add(item);
                 }
                 if (pending.Count > 0 && (scheduler is null ||
-                    scheduler.CanQueueResearch(budget - timer.Elapsed, out reason)))
+                    scheduler.CanQueueResearch(budget - timer.Elapsed, out reason, quote: true)))
                 {
                     reason = "응답 종목 누락";
                     limit.Token.ThrowIfCancellationRequested();
                     querying = true;
-                    requested += pending.Count;
-                    var rows = await broker.ReadBatchQuotesAsync(pending.ToArray(), limit.Token).ConfigureAwait(false);
+                    var targets = pending.ToArray();
+                    using var queued = CancellationTokenSource.CreateLinkedTokenSource(limit.Token);
+                    var stage = 0; // 0 queued, 1 preparing, 2 replaced by live data
+                    bool HasLive(SupervisorInstrument i) =>
+                        feed?.AnalysisBook(i, epoch)?.Recent(clock.GetUtcNow()) == true;
+                    void CheckLive()
+                    {
+                        if (Volatile.Read(ref stage) != 0 || !targets.All(HasLive) ||
+                            Interlocked.CompareExchange(ref stage, 2, 0) != 0) return;
+                        try { queued.Cancel(); } catch (ObjectDisposedException) { }
+                    }
+                    SupervisorInstrument[] BeforeSend()
+                    {
+                        if (Interlocked.CompareExchange(ref stage, 1, 0) != 0)
+                            throw new OperationCanceledException(queued.Token);
+                        var missing = targets.Where(i => !HasLive(i)).ToArray();
+                        if (missing.Length == 0)
+                        {
+                            Interlocked.Exchange(ref stage, 2);
+                            queued.Cancel();
+                            throw new OperationCanceledException(queued.Token);
+                        }
+                        return missing;
+                    }
+                    SupervisorCandidate[] rows;
+                    if (feed is not null) feed.AnalysisBookChanged += CheckLive;
+                    try
+                    {
+                        CheckLive();
+                        rows = await broker.ReadAnalysisQuotesAsync(targets, BeforeSend, queued.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (Volatile.Read(ref stage) == 2 && !token.IsCancellationRequested)
+                    {
+                        rows = [];
+                    }
+                    finally
+                    {
+                        if (feed is not null) feed.AnalysisBookChanged -= CheckLive;
+                        foreach (var i in targets)
+                        {
+                            if (feed?.AnalysisBook(i, epoch) is not { } arrived || !arrived.Recent(clock.GetUtcNow())) continue;
+                            books[i.Id] = arrived;
+                            pending.Remove(i);
+                            replaced++;
+                        }
+                        requested += targets.Length;
+                    }
                     var received = clock.GetUtcNow();
                     var byId = rows.DistinctBy(r => r.Instrument.Id).ToDictionary(r => r.Instrument.Id);
                     foreach (var item in pending.ToArray())
@@ -220,7 +289,7 @@ internal sealed partial class CodexSupervisorAnalyst
             }
             catch (Exception ex) when (!token.IsCancellationRequested && IsToolFailure(ex))
             {
-                reason = (limit.IsCancellationRequested ? "일괄 조회 시간 초과" : "일괄 조회 실패") +
+                reason = (limit.IsCancellationRequested ? $"일괄 조회 시간 초과({budget.TotalSeconds:F0}초)" : "일괄 조회 실패") +
                     $" · {(!querying ? "중복 요청 대기 중 미전송" : source)} · {ex.Message}";
             }
             finally
@@ -239,8 +308,9 @@ internal sealed partial class CodexSupervisorAnalyst
         var now = clock.GetUtcNow();
         reasoningSink?.AppendStep(sessionId, new AiReasoningStepLog(0, now, "batch_orderbook",
             $"후보 호가 일괄 조회 · 양방향 {items.Count(i => books[i.Id].Quality == "양방향" && books[i.Id].Recent(now))}/{items.Length}건" +
-            $" · 실시간 {live} · 캐시 {reused} · TR 요청 {requested}종목",
-            string.Join("\n", items.Select(i => $"{i.DisplayLabel} · {books[i.Id].Describe(now)}")), timer.ElapsedMilliseconds));
+            $" · 실시간 {live} · 캐시 {reused} · TR 대기 등록 {requested}종목 · 대기/조회 중 실시간 대체 {replaced}종목",
+            string.Join("\n", items.Select(i => $"{i.DisplayLabel} · {books[i.Id].Describe(now)}" +
+                (stock || feed is null ? "" : $" · {feed.FutureDiagnostics(i.Symbol, now)}"))), timer.ElapsedMilliseconds));
     }
 
     internal static string? LookupError(string? id, string market, SupervisorUniverse universe,

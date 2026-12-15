@@ -174,7 +174,7 @@ internal sealed partial class MarketSupervisor
             Monitoring.UpdateStage(account.Market, $"{kind} · {jobs.Length}종목 재분석");
             foreach (var job in jobs)
                 Monitoring.Record(account, job.Instrument.Id, "재분석", $"{kind} · {job.Cause}");
-            var state = await _broker.ReadAccountAsync(account, run.Token).ConfigureAwait(false);
+            var state = await _accounts.ReadAsync(account, run.Token).ConfigureAwait(false);
             var quotes = await _broker.ReadBatchQuotesAsync(jobs.Select(j => j.Instrument).ToArray(), run.Token)
                 .ConfigureAwait(false);
             if (state.Epoch != config.Epoch || !IsAnalysisCurrent(config)) return;
