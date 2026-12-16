@@ -12,7 +12,6 @@
     <TrInventoryOutput>$(BaseIntermediateOutputPath)$(Configuration)\$(TargetFramework)\broker-tr-inventory.json</TrInventoryOutput>
     <!-- Broker resource updates may carry older timestamps than the last local build. -->
     <TrResourceCopyMode>Always</TrResourceCopyMode>
-    <TrResourceCopyMode Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(MSBuildVersion)', '17.14'))">IfDifferent</TrResourceCopyMode>
   </PropertyGroup>
 
   <ItemGroup>
