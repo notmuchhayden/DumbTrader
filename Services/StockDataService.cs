@@ -63,7 +63,8 @@ namespace DumbTrader.Services
             if (bars.Count > 0) StockMinuteBarsUpdated?.Invoke(this, bars);
         }
 
-        private bool ExecuteStockChartRequest(string shcode, DateTime sdate, DateTime edate, XingRequestPriority priority)
+        internal bool ExecuteStockChartRequest(string shcode, DateTime sdate, DateTime edate, XingRequestPriority priority,
+            CancellationToken token = default, Action<string>? onError = null)
         {
             var origin=MarketData?.CaptureChart("Stock");
             return _queries.TryReadResource("t8410", query => XingTrInput.Set(query, "t8410InBlock",
@@ -71,7 +72,16 @@ namespace DumbTrader.Services
                 ("sdate", sdate.ToString("yyyyMMdd", CultureInfo.InvariantCulture)),
                 ("edate", edate.ToString("yyyyMMdd", CultureInfo.InvariantCulture)),
                 ("cts_date", ""), ("comp_yn", "Y"), ("sujung", "Y")),
-                result => t8410ReceiveData(result, shcode,origin), priority: priority, decompress: "t8410OutBlock1");
+                result =>
+                {
+                    if (result.GetFieldData("t8410OutBlock", "shcode", 0).Trim() != shcode.Trim() ||
+                        result.GetBlockCount("t8410OutBlock1") == 0)
+                    {
+                        onError?.Invoke("종목 불일치 또는 일봉 응답 없음");
+                        return;
+                    }
+                    t8410ReceiveData(result, shcode, origin);
+                }, token, onError, priority: priority, decompress: "t8410OutBlock1");
         }
 
         // 주식 현재가 호가 조회 (t1101)
@@ -185,7 +195,6 @@ namespace DumbTrader.Services
         // 주식차트(년월일) 데이터 수신 처리
         private void t8410ReceiveData(XingTrResponse t8410, string shcode,ChartOrigin? origin)
         {
-            if (t8410.GetFieldData("t8410OutBlock", "shcode", 0).Trim() != shcode.Trim()) return;
             StockChartDataInfo stockChartDataInfo = new StockChartDataInfo()
             {
                 // t8410OutBlock (단일 정보)

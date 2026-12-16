@@ -17,6 +17,15 @@ namespace DumbTrader.ViewModels
         private readonly StrategyService _strategyService;
         private readonly IDbContextFactory<DumbTraderDbContext> _dbFactory;
         private long _dailyLoadVersion;
+        private readonly Dictionary<string, CancellationTokenSource> _dailyRequests = new();
+        private readonly Dictionary<string, DateTime> _shortHistory = new();
+        private long? _dailyEpoch;
+        private string _dailyStatus = string.Empty;
+        public string DailyStatus
+        {
+            get => _dailyStatus;
+            private set => SetProperty(ref _dailyStatus, value);
+        }
         private readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
         private readonly StockRealDataService _stockRealDataService;
         private readonly LoggingService _loggingService;
@@ -145,6 +154,8 @@ namespace DumbTrader.ViewModels
             {
                 if (_shuttingDown) return;
                 MaintainSubscriptions();
+                if (SelectedStockCard != null && _dailyEpoch != _stockDataService.SessionEpoch)
+                    _ = LoadSelectedChartDataAsync();
                 MaintainMinutes();
                 foreach (var symbol in _pendingStrategyLevels.Keys)
                     if (_pendingStrategyLevels.TryRemove(symbol, out var result)
@@ -166,8 +177,10 @@ namespace DumbTrader.ViewModels
             stockDataService.CurrentAskBidPriceDataUpdated += OnAskBidDataUpdated;
             stockDataService.StockChartDataInfoUpdated += (_, chart) => _ = _dispatcher.InvokeAsync(() =>
             {
+                if (_shuttingDown) return;
+                FinishDailyRequest(chart.shcode);
                 if (SelectedStockCard?.shcode != chart.shcode) return;
-                _ = LoadSelectedChartDataAsync();
+                _ = LoadSelectedChartDataAsync(refresh: false);
             });
 
             // Watchlist 변경 감지
@@ -299,6 +312,7 @@ namespace DumbTrader.ViewModels
         internal void StopBackgroundStrategyWork()
         {
             _shuttingDown = true;
+            CancelDailyRequests();
             Watchlist.CollectionChanged -= OnWatchlistChanged;
             IsReceivingRealData = false;
             SyncSubscriptions();
@@ -539,9 +553,26 @@ namespace DumbTrader.ViewModels
                 combinedTraces, strategyName);
         }
 
-        private async Task LoadSelectedChartDataAsync()
+        private void FinishDailyRequest(string symbol)
+        {
+            if (!_dailyRequests.Remove(symbol, out var request)) return;
+            request.Cancel();
+            request.Dispose();
+        }
+
+        private void CancelDailyRequests()
+        {
+            foreach (var symbol in _dailyRequests.Keys.ToArray()) FinishDailyRequest(symbol);
+            _shortHistory.Clear();
+        }
+
+        private async Task LoadSelectedChartDataAsync(bool refresh = true)
         {
             var version = ++_dailyLoadVersion;
+            DailyStatus = string.Empty;
+            var epoch = _stockDataService.SessionEpoch;
+            if (_dailyEpoch != epoch) CancelDailyRequests();
+            _dailyEpoch = epoch;
             if (SelectedStockCard?.shcode is not { } symbol) return;
             var startDate = DateTime.Today.AddYears(-8).ToString("yyyyMMdd", CultureInfo.InvariantCulture);
             try
@@ -556,11 +587,62 @@ namespace DumbTrader.ViewModels
                 });
                 if (_shuttingDown || version != _dailyLoadVersion) return;
                 _selectedChartData = rows;
-                if (rows.Count == 0)
-                    _stockDataService.RequestStockChartData(symbol, DateTime.Today.AddYears(-1), DateTime.Today);
                 _chartDirty = true;
+                if (rows.Count > 1) return;
+                var today = StockMinuteBarStore.MarketNow.Date;
+                if (!refresh) _shortHistory[symbol] = today;
+                if (_shortHistory.GetValueOrDefault(symbol) == today || _dailyEpoch is null)
+                {
+                    DailyStatus = _dailyEpoch is null ? "일봉 조회 로그인 대기" : "과거 일봉 부족";
+                    return;
+                }
+                // Auto-roll changes selection every five seconds. Let queued history finish and cache it.
+                if (_dailyRequests.ContainsKey(symbol))
+                {
+                    DailyStatus = "일봉 조회 대기";
+                    return;
+                }
+                var request = new CancellationTokenSource();
+                _dailyRequests.Add(symbol, request);
+                RequestDailyHistory(symbol, request.Token, 1);
             }
-            catch (Exception ex) { _loggingService.Log($"[주식 차트] {symbol} · 일봉 조회 실패: {ex.Message}"); }
+            catch (Exception ex)
+            {
+                if (_shuttingDown || version != _dailyLoadVersion) return;
+                DailyStatus = "일봉 조회 실패";
+                _loggingService.Log($"[주식 차트] {symbol} · 일봉 조회 실패: {ex.Message}");
+            }
+        }
+
+        private void RequestDailyHistory(string symbol, CancellationToken token, int attempt)
+        {
+            if (token.IsCancellationRequested) return;
+            if (SelectedStockCard?.shcode != symbol || _dailyEpoch != _stockDataService.SessionEpoch)
+            {
+                FinishDailyRequest(symbol);
+                return;
+            }
+            DailyStatus = $"일봉 조회 중 ({attempt}/3)";
+            var today = StockMinuteBarStore.MarketNow.Date;
+            if (!_stockDataService.ExecuteStockChartRequest(symbol, today.AddYears(-1), today,
+                XingRequestPriority.Interactive, token, error => _ = RetryAsync(error)))
+                _ = RetryAsync("요청 등록 실패");
+
+            async Task RetryAsync(string error)
+            {
+                if (token.IsCancellationRequested) return;
+                _loggingService.Log($"[주식 차트] {symbol} · t8410 {attempt}/3 · {error}");
+                if (attempt == 3 || SelectedStockCard?.shcode != symbol)
+                {
+                    if (SelectedStockCard?.shcode == symbol) DailyStatus = "일봉 조회 실패";
+                    FinishDailyRequest(symbol);
+                    return;
+                }
+                DailyStatus = "일봉 재시도 대기";
+                try { await Task.Delay(TimeSpan.FromSeconds(attempt == 1 ? 5 : 15), token); }
+                catch (OperationCanceledException) { return; }
+                RequestDailyHistory(symbol, token, attempt + 1);
+            }
         }
 
         private void EnsureSession(DateTime date)

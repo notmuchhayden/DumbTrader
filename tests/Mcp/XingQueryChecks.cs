@@ -980,6 +980,18 @@ internal static class XingQueryChecks
             await quotesUpdated.Task.WaitAsync(token);
             Check(quoted.SequenceEqual(["005930", "000660"]), "all rows from the correct t8407 block are published");
 
+            var failed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Check(stock.ExecuteStockChartRequest("005930", new(2026, 10, 12), new(2026, 10, 15),
+                XingRequestPriority.Interactive, token, error => failed.TrySetResult(error)), "empty chart queued");
+            var empty = await sender.NextAsync(token);
+            await dispatcher.InvokeAsync(() =>
+            {
+                var header = ZeroRow("t8410", "t8410OutBlock");
+                header["shcode"] = "005930";
+                empty.Query.Output["t8410OutBlock"] = [header];
+                empty.Query.RespondRows("t8410OutBlock1");
+            }).Task;
+            Check((await failed.Task.WaitAsync(token)).Contains("일봉"), "empty history triggers explicit retry callback");
             const string date = "20261012";
             var chart = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             stock.StockChartDataInfoUpdated += (_, _) => chart.TrySetResult();

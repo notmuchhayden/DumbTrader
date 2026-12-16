@@ -712,6 +712,29 @@ internal static class SupervisorChecks
             "entry preflight never reuses flat state");
         reader.Invalidate(stock.Key);
         Check(!preflight.StillCurrent(), "broker update during dispatch invalidates preflight");
+        SupervisorBrokerOrder? Parse(string side, string kind, long remaining = 1, string number = "00042") =>
+            XingSupervisorBroker.StockOrder("005930", number, side, kind, 2, 100, remaining, at, 1);
+        Check(Parse("매도 정정","현금매도") is { Number: "42", Side: SupervisorOrderSide.Sell, Executed: 1 } &&
+            Parse("","현금매수")?.Side == SupervisorOrderSide.Buy &&
+            Parse("정정","",0) == null, "explicit correction direction and closed unknown row");
+        foreach (var (side, kind, number) in new[] { ("정정","","42"), ("매수","매도","42"), ("매도","","000") })
+        {
+            try { Parse(side, kind, 1, number); throw new Exception("accepted unidentified open order"); }
+            catch (StockOrderIdentityException) { }
+        }
+        broker.UnknownOrder = true;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            try { await Read(); throw new Exception("accepted invalid snapshot"); }
+            catch (XingQueryException ex) when (ex.InnerException is StockOrderIdentityException) { }
+            clock.Advance((2 << attempt) - 1);
+            try { await Read(); throw new Exception("expected retry delay"); }
+            catch (OrderReadDeferredException) { }
+            clock.Advance(1);
+        }
+        broker.UnknownOrder = false;
+        await Read();
+        Check(broker.AccountReads == 13, "failed reads back off and recover without a stale balance");
         Check(XingTrQuerySchedulerService.EstimateQuoteBudget(TimeSpan.Zero, 0).TotalSeconds == 3 &&
             XingTrQuerySchedulerService.EstimateQuoteBudget(TimeSpan.Zero, 2).TotalSeconds == 5 &&
             XingTrQuerySchedulerService.EstimateQuoteBudget(TimeSpan.FromSeconds(12), 5).TotalSeconds == 7,
@@ -787,6 +810,7 @@ internal static class SupervisorChecks
 
         internal TimeProvider AccountClock { get; init; } = TimeProvider.System;
         internal int AccountReads, RoutineReads;
+        internal bool UnknownOrder;
         public Task<SupervisorAccountState> ReadRoutineAccountAsync(SupervisorAccount account, CancellationToken token)
         {
             Interlocked.Increment(ref RoutineReads);
@@ -796,6 +820,8 @@ internal static class SupervisorChecks
         public Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account, CancellationToken token)
         {
             Interlocked.Increment(ref AccountReads);
+            if (UnknownOrder)
+                throw new XingQueryException("response_error", "test", new StockOrderIdentityException("test"));
             var positions = new Dictionary<string, SupervisorPosition>();
             if (account == Future) positions[Contract.Symbol] = new(Contract.Symbol, 0, 2, 0, 100);
             SupervisorBrokerOrder[] pending = account == Future && Volatile.Read(ref _pendingFuture) != 0

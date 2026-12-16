@@ -839,6 +839,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             if (urgent != default)
                 _urgentProtection.TryRemove(new KeyValuePair<string,DateTimeOffset>(account.Key,urgent));
         }
+        catch (OrderReadDeferredException) { /* The original response error was already reported. */ }
         catch (Exception ex) when (!token.IsCancellationRequested)
         {
             Report($"{account.Market} 계좌 조회", ex);

@@ -5,6 +5,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace DumbTrader.Services;
 
+internal sealed class StockOrderIdentityException(string reason)
+    : InvalidOperationException($"미체결 주문을 식별할 수 없습니다. ({reason})");
+
 internal sealed partial class XingSupervisorBroker(IXASessionService session, AccountService accounts,
     AccountQuerySession login, XingQueryExecutor queries, StockOrderService stocks, OFutureOrderService futures,
     IDbContextFactory<DumbTraderDbContext> factory, TimeProvider clock,
@@ -148,8 +151,8 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
             ("sortgb", "1"), ("cts_ordno", cursor ?? "")), q =>
         {
             const string block = "t0425OutBlock1";
-            var rows = Enumerable.Range(0, BlockCount(q, block)).Select(i => Order(
-                StockSymbol(Text(q, block, "expcode", i)), Text(q, block, "ordno", i), Text(q, block, "medosu", i),
+            var rows = Enumerable.Range(0, BlockCount(q, block)).Select(i => StockOrder(
+                StockSymbol(Text(q, block, "expcode", i)), Text(q, block, "ordno", i), Text(q, block, "medosu", i), Text(q, block, "ordgb", i),
                 Integer(q, block, "qty", i), Decimal(q, block, "price", i), Integer(q, block, "ordrem", i),
                 KoreaTime(date, Text(q, block, "ordtime", i)),OptionalInteger(q,block,"cheqty",i))).OfType<SupervisorBrokerOrder>().ToArray();
             return (rows, Next(q, Text(q, "t0425OutBlock", "cts_ordno")));
@@ -245,6 +248,31 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
                 KoreaTime(date, Text(q, block, "OrdTime", i)));
         }).OfType<SupervisorBrokerOrder>().ToArray();
         return (rows, NextBlockB(q));
+    }
+
+    internal static SupervisorBrokerOrder? StockOrder(string symbol, string number, string side, string kind,
+        long quantity, decimal price, long remaining, DateTimeOffset? at, long executed)
+    {
+        // Only explicit sides are usable. A correction alone does not tell us the direction.
+        static string? Direction(string value) => value.Replace(" ", "") switch
+        {
+            "2" or "02" or "매수" or "현금매수" or "신용매수" or "매수정정" or "정정매수" => "2",
+            "1" or "01" or "매도" or "현금매도" or "신용매도" or "매도정정" or "정정매도" => "1",
+            _ => null
+        };
+        var direction = Direction(side);
+        var other = Direction(kind);
+        if (side is "" or "정정") direction = other;
+        if (direction is null || other != null && other != direction || symbol.Length == 0 || number.TrimStart('0').Length == 0)
+        {
+            if (remaining <= 0) return null;
+            // Keep account, order numbers and arbitrary response text out of the log.
+            static string Label(string value) => value.Length == 0 ? "빈 값" :
+                value.Length <= 12 && value.All(c => c is >= '가' and <= '힣' or ' ') ? value : "기타";
+            throw new StockOrderIdentityException($"medosu={Label(side)}, ordgb={Label(kind)}, " +
+                $"종목코드 있음={symbol.Length > 0}, 주문번호 있음={number.TrimStart('0').Length > 0}");
+        }
+        return Order(symbol, number, direction, quantity, price, remaining, at, executed);
     }
 
     private static SupervisorBrokerOrder? Order(string symbol, string number, string side, long quantity, decimal price,

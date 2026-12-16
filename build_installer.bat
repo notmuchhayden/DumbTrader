@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 
 set "VERSION=%~1"
-if "%VERSION%"=="" set "VERSION=1.0.6"
+if "%VERSION%"=="" set "VERSION=1.0.7"
 
 echo Building DumbTrader installer (Version: %VERSION%)...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0installer\publish-win-x86.ps1" -Version "%VERSION%"

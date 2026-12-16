@@ -12,6 +12,8 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
     ISupervisorReasoningSink? reasoningSink = null, SupervisorResearchData? data = null, MarketFeedCoordinator? feed = null, SupervisorLab? lab = null,
     ISupervisorBroker? quoteBroker = null, XingTrQuerySchedulerService? scheduler = null) : ISupervisorAnalyst
 {
+    private static readonly string[] BreakoutStrategies =
+        ["opening-breakout", "breakout", "squeeze-breakout", RealtimeStrategies.Id];
     private readonly MarketResearchTools _tools = tools;
     internal static readonly string MarketSchema = Schema.Replace("\"search_tr\",\"describe_tr\",\"run_tr\"",MarketResearchTools.Actions)
         .Replace("\"QueryId\":{\"type\":[\"string\",\"null\"]},\"Version\":{\"type\":[\"string\",\"null\"]},","")
@@ -482,6 +484,8 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                     {
                         row.Id, row.Name, row.Exchange, row.ContractMonth, row.IsEtf, row.IsWatchlist,
                         Quote = movers.GetValueOrDefault(row.Id),
+                        BlockedBuyStrategies = universe.Candidates.FirstOrDefault(c => c.Instrument.Id == row.Id)?.ChangePercent >= 15
+                            ? BreakoutStrategies : Array.Empty<string>(),
                         FeedContext = profile.Horizon == "Scalp" ? universe.FeedContextFor?.Invoke(row,promptAt) : null,
                         OrderBook = books.GetValueOrDefault(row.Id)?.Describe(promptAt),
                         PreparedBars = prepared.GetValueOrDefault(row.Id)?.Select(b => new
@@ -528,6 +532,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                         참고 전용·지연 호가는 신규 진입 근거로 사용하지 않는다. 최신 호가가 있거나 조회 보류·실패가 표시되면 같은 호가를 반복 요청하지 않는다.
                         [행동 원칙 (Playbook) — 아래 5단계 체크리스트를 순서대로 적용]
                         1. 시장·유동성·시간대 필터 (신규 진입 필수 컷):
+                           - 각 후보의 BlockedBuyStrategies에 있는 전략은 buy로 선택할 수 없다. 허용된 진입 전략이 없으면 watch(StrategyId: null)를 선택한다.
                            - 스프레드가 과도하거나(0.5% 초과) 호가 공백·유동성 부족이 보이면 신규 진입(buy/short) 금지 → watch 선택.
                            - 국내주식(Stock)은 LocalTimeKst 기준 15:10 이후 장 마감 직전 신규 진입(buy)을 자제하고 기존 보유 관리만 수행한다.
                            - 근거가 부족하거나 시세·국면이 불분명하면 무리해서 고르지 말고 watch(StrategyId: null)로 둔다.
@@ -986,7 +991,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                 if (candidate.BestBid is > 0 && candidate.BestAsk is > 0 &&
                     (candidate.BestAsk <= candidate.BestBid || (candidate.BestAsk-candidate.BestBid)/candidate.BestBid > 0.005m))
                     return at + "호가 공백 또는 과도한 스프레드";
-                if (p.Direction == "buy" && active.Id is "opening-breakout" or "breakout" or "squeeze-breakout" or RealtimeStrategies.Id
+                if (p.Direction == "buy" && BreakoutStrategies.Contains(active.Id)
                     && candidate.ChangePercent >= 15) return at + "과열 구간 돌파 추격 금지";
             }
             if (profile.Style == "보수적" && p.Direction is "buy" or "short" &&

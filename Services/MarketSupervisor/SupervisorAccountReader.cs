@@ -2,12 +2,18 @@ using System.Collections.Concurrent;
 
 namespace DumbTrader.Services;
 
+internal sealed class OrderReadDeferredException() : InvalidOperationException("미체결 주문 재조회 대기 중");
+
 internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProvider clock)
 {
     private sealed class Entry
     {
         internal readonly SemaphoreSlim Gate = new(1);
         internal SupervisorAccountState? Snapshot;
+        internal int Failures;
+        internal DateTimeOffset RetryAt;
+        internal long? FailedEpoch;
+        internal long FailedGeneration;
     }
 
     private readonly ConcurrentDictionary<string, Entry> entries = new();
@@ -60,6 +66,9 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
                 if (entries.GetValueOrDefault(account.Key) != entry) continue;
                 var last = entry.Snapshot;
                 var now = clock.GetUtcNow();
+                if (entry.RetryAt > now && entry.FailedEpoch == broker.Epoch &&
+                    entry.FailedGeneration == broker.ConnectionGeneration)
+                    throw new OrderReadDeferredException();
                 var valid = last != null && !last.Incomplete && !last.EntryRestricted && last.Epoch == broker.Epoch && last.Account == account &&
                     last.ConnectionGeneration == broker.ConnectionGeneration &&
                     Day(last.ObservedAt) == Day(now) && last.ObservedAt <= now;
@@ -85,7 +94,19 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
                 // A burst of partial fills must not starve cancellation by restarting
                 // the full account read indefinitely. Never use this snapshot for orders.
                 if (entries.GetValueOrDefault(account.Key) != entry) return state with { Incomplete=true };
+                entry.Failures = 0;
+                entry.RetryAt = default;
                 return entry.Snapshot = state;
+            }
+            catch (XingQueryException ex) when (ex.InnerException is StockOrderIdentityException)
+            {
+                // Never serve an earlier balance after an unidentified open order.
+                entry.Snapshot = null;
+                entry.FailedEpoch = broker.Epoch;
+                entry.FailedGeneration = broker.ConnectionGeneration;
+                entry.Failures = Math.Min(4, entry.Failures + 1);
+                entry.RetryAt = clock.GetUtcNow().AddSeconds(1 << entry.Failures);
+                throw;
             }
             finally { entry.Gate.Release(); }
         }

@@ -129,6 +129,18 @@
                                 </Style>
                             </TextBlock.Style>
                         </TextBlock>
+                        <TextBlock Text="{Binding DailyStatus}" Margin="6,0,0,0" VerticalAlignment="Center"
+                                   FontSize="11" Foreground="{DynamicResource Brush.TextSecondary}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ChartPeriod}" Value="1분봉">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
                         <TextBlock x:Name="ChartSummaryText" Margin="12,0,0,0" VerticalAlignment="Center"
                                    FontSize="11" Foreground="{DynamicResource Brush.TextSecondary}"
                                    TextTrimming="CharacterEllipsis" />
