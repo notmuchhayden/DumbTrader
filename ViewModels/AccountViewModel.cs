@@ -537,13 +537,16 @@ namespace DumbTrader.ViewModels
 
         private void OnStockBalanceRefreshRequested(object? sender, AccountInfo account)
         {
-            if (SelectedAccount is not { } selected ||
-                !string.Equals(selected.AccountNumber, account.AccountNumber, StringComparison.Ordinal))
-                return;
             var dispatcher = Application.Current?.Dispatcher;
             if (dispatcher is not null && !dispatcher.CheckAccess())
-                _ = dispatcher.InvokeAsync(() => _ = RefreshHoldingsAsync());
-            else
+            {
+                _ = dispatcher.InvokeAsync(() => OnStockBalanceRefreshRequested(sender, account));
+                return;
+            }
+            var displayed = SelectedAccount is { } selected && AccountBalanceService.IsStock(selected)
+                ? selected : _accounts.FirstOrDefault(AccountBalanceService.IsStock);
+            if (displayed?.AccountNumber == account.AccountNumber ||
+                SelectedAccount?.AccountNumber == account.AccountNumber)
                 _ = RefreshHoldingsAsync();
         }
 

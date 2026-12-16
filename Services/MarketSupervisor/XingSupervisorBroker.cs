@@ -58,6 +58,22 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
     public Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account, CancellationToken token) =>
         ReadAccountCoreAsync(account, XingRequestPriority.Order, token);
 
+    public async Task<SupervisorAccountState> RecheckEntryAsync(SupervisorAccountState recent, CancellationToken token)
+    {
+        var account = recent.Account;
+        var epoch = RequireEpoch();
+        if (account.Market!="Stock" || !CanSubmitScalp(account,epoch) || recent.Epoch!=epoch ||
+            recent.ConnectionGeneration!=ConnectionGeneration || recent.TradeDay!=KoreaDay(clock.GetUtcNow()))
+            throw new InvalidOperationException("모의 계좌 세션 변경");
+        var orders = await ReadStockOrdersAsync(account,Password(account),recent.TradeDay,epoch,
+            XingRequestPriority.Order,token).ConfigureAwait(false);
+        CheckEpoch(epoch);
+        // A new order/fill between the balance and this read invalidates the optimization.
+        if (!orders.OrderBy(o=>o.Number).SequenceEqual(recent.Orders.OrderBy(o=>o.Number)))
+            return recent with { Orders=orders, Incomplete=true };
+        return recent with { Orders=orders };
+    }
+
     public Task<SupervisorAccountState> ReadRoutineAccountAsync(SupervisorAccount account, CancellationToken token) =>
         ReadAccountCoreAsync(account, XingRequestPriority.Background, token);
 
@@ -78,11 +94,31 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
         var beginning = clock.GetUtcNow();
         if (account.Market == "Stock")
         {
-            var balances = await ReadStockBalancesAsync(account, password, epoch, priority, token).ConfigureAwait(false);
             var orders = await ReadStockOrdersAsync(account, password, date, epoch, priority, token).ConfigureAwait(false);
+            var expected = orders.GroupBy(o => o.Symbol)
+                .Where(g => g.Sum(o => o.Side == SupervisorOrderSide.Buy ? o.Executed : -o.Executed) > 0)
+                .Select(g => g.Key).ToArray();
+            StockAccountSnapshot balances;
+            try
+            {
+                balances = await StockAccountSnapshot.ReadAsync(queries,account.Number,()=>password,CheckConnection,
+                    priority,token,expected,allowMaskedEcho:true).ConfigureAwait(false);
+            }
+            catch (XingQueryException error) when (error.Code is "timeout" or "busy" &&
+                orders.Any(o => o.Remaining > 0) && !token.IsCancellationRequested)
+            {
+                // t0425 succeeded. Permit only a verified cancellation while the balance is unavailable.
+                balances = new([],null,null,null,true);
+            }
             CheckConnection();
-            return new(account, epoch, beginning, balances.Positions, orders)
-            { ConnectionGeneration = generation, TradeDay = date, Funds = new Dictionary<string, decimal> { ["KRW"] = balances.Cash } };
+            var holdings = Positions(balances.Rows.Select(h => new SupervisorPosition(h.Symbol,h.Quantity,0,
+                h.SellableQuantity,(decimal)h.AveragePrice)));
+            return new(account, epoch, beginning, holdings, orders)
+            {
+                ConnectionGeneration=generation, TradeDay=date, StockEquity=balances.Equity,
+                Incomplete=balances.Incomplete, EntryRestricted=balances.Available is null || balances.Equity is null or <=0,
+                Funds = new Dictionary<string,decimal> { ["KRW"] = balances.Available ?? 0 }
+            };
         }
 
         var cash = await ReadFutureCashAsync(account, password, epoch, priority, token).ConfigureAwait(false);
@@ -104,28 +140,6 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
         };
     }
 
-    private async Task<(IReadOnlyDictionary<string, SupervisorPosition> Positions, decimal Cash)> ReadStockBalancesAsync(
-        SupervisorAccount account, string password, long epoch, XingRequestPriority priority, CancellationToken token)
-    {
-        var pages = await PagesAsync("CSPAQ12300", epoch, (q, _) => XingTrInput.Set(q, "CSPAQ12300InBlock1",
-            ("RecCnt", "1"), ("AcntNo", account.Number), ("Pwd", password), ("BalCreTp", "0"), ("CmsnAppTpCode", "0"),
-            ("D2balBaseQryTp", "0"), ("UprcTpCode", "0")), q =>
-        {
-            RequireAccount(Text(q, "CSPAQ12300OutBlock1", "AcntNo"), account);
-            const string block = "CSPAQ12300OutBlock3";
-            var rows = Enumerable.Range(0, BlockCount(q, block)).Select(i =>
-            {
-                var quantity = Integer(q, block, "BalQty", i);
-                var cashHolding = Text(q, block, "LoanDt", i) is "" or "00000000";
-                return new SupervisorPosition(StockSymbol(Text(q, block, "IsuNo", i)), quantity, 0,
-                    cashHolding ? Math.Min(quantity, Integer(q, block, "SellAbleQty", i)) : 0,
-                    Decimal(q, block, "AvrUprc", i));
-            }).ToArray();
-            return ((Rows: rows, Cash: Decimal(q, "CSPAQ12300OutBlock2", "MgnRat100pctOrdAbleAmt")), NextBlockB(q));
-        }, token, priority).ConfigureAwait(false);
-        return (Positions(pages.SelectMany(page => page.Rows)), pages[0].Cash);
-    }
-
     private async Task<SupervisorBrokerOrder[]> ReadStockOrdersAsync(SupervisorAccount account, string password,
         DateOnly date, long epoch, XingRequestPriority priority, CancellationToken token)
     {
@@ -137,7 +151,7 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
             var rows = Enumerable.Range(0, BlockCount(q, block)).Select(i => Order(
                 StockSymbol(Text(q, block, "expcode", i)), Text(q, block, "ordno", i), Text(q, block, "medosu", i),
                 Integer(q, block, "qty", i), Decimal(q, block, "price", i), Integer(q, block, "ordrem", i),
-                KoreaTime(date, Text(q, block, "ordtime", i)))).OfType<SupervisorBrokerOrder>().ToArray();
+                KoreaTime(date, Text(q, block, "ordtime", i)),OptionalInteger(q,block,"cheqty",i))).OfType<SupervisorBrokerOrder>().ToArray();
             return (rows, Next(q, Text(q, "t0425OutBlock", "cts_ordno")));
         }, token, priority).ConfigureAwait(false);
         return UniqueOrders(pages.SelectMany(page => page));
@@ -234,16 +248,16 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
     }
 
     private static SupervisorBrokerOrder? Order(string symbol, string number, string side, long quantity, decimal price,
-        long remaining, DateTimeOffset? at)
+        long remaining, DateTimeOffset? at, long executed = 0)
     {
-        var direction = side switch { "2" or "매수" => SupervisorOrderSide.Buy, "1" or "매도" => SupervisorOrderSide.Sell, _ => (SupervisorOrderSide?)null };
+        var direction = side switch { "2" or "매수" or "현금매수" => SupervisorOrderSide.Buy, "1" or "매도" or "현금매도" => SupervisorOrderSide.Sell, _ => (SupervisorOrderSide?)null };
         var id = number.TrimStart('0');
         if (direction is null || symbol.Length == 0 || id.Length == 0)
         {
             if (remaining > 0) throw new InvalidOperationException("미체결 주문을 식별할 수 없습니다.");
             return null;
         }
-        return new(symbol, id, direction.Value, quantity, price, remaining, at);
+        return new(symbol, id, direction.Value, quantity, price, remaining, at) { Executed=executed };
     }
 
     private static SupervisorBrokerOrder[] UniqueOrders(IEnumerable<SupervisorBrokerOrder> orders) =>
@@ -345,5 +359,5 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
         TryParseDay(value) ?? throw new InvalidOperationException("계좌 또는 시세 응답의 날짜 형식을 확인하세요.");
     private static DateTimeOffset? KoreaTime(DateOnly day, string time) =>
         time.Length >= 6 ? MarketReadState.KoreaTradeTime(DateKey(day), time[..6]) : null;
-    private static string StockSymbol(string value) => value.Length == 7 && value[0] == 'A' ? value[1..] : value;
+    private static string StockSymbol(string value) => StockAccountSnapshot.Symbol(value);
 }

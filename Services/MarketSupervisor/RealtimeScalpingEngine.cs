@@ -53,7 +53,9 @@ internal sealed class RealtimeScalpingEngine
     private Bucket? _tail;
     private int _count;
     private FeedSample? _last, _book;
-    private DateTimeOffset _began, _next;
+    private DateTimeOffset _began, _next, _nextOpposite;
+    private DateTimeOffset? _recoverBy;
+    internal const string RecheckingBook = "돌파 호가 재확인";
     private int _latched;
     private decimal _triggerLevel;
     private long _transition;
@@ -70,6 +72,7 @@ internal sealed class RealtimeScalpingEngine
 
     internal SignalFrame Reset(string reason)
     {
+        _recoverBy = null;
         _trades.Clear();
         _tail = null;
         _count = 0;
@@ -82,7 +85,7 @@ internal sealed class RealtimeScalpingEngine
     private SignalFrame Frame(string status) => new(_clock.GetUtcNow(), status, _last?.EventAt,
         _book?.EventAt, _book?.Bid ?? 0, _book?.Ask ?? 0, _last?.Price ?? 0, null, []);
 
-    internal SignalFrame Observe(FeedSample sample, decimal tick, RealtimeHolding? holding = null)
+    internal SignalFrame Observe(FeedSample sample, decimal tick, RealtimeHolding? holding = null, string? entryDirection = null)
     {
         var now = _clock.GetUtcNow();
         if (sample.Market switch
@@ -143,12 +146,16 @@ internal sealed class RealtimeScalpingEngine
             _expires = null;
             return Frame("체결·호가 지연");
         }
-        if (tick <= 0 || trade.Price % tick != 0 || book.Ask % tick != 0 || book.Bid % tick != 0 ||
-            book.Ask - book.Bid > tick * _policy.MaxSpreadTicks)
+        if (tick <= 0 || trade.Price % tick != 0 || book.Ask % tick != 0 || book.Bid % tick != 0)
         {
             _expires = null;
             return Frame("스프레드·틱 확인");
         }
+        if (_recoverBy <= now)
+        {
+            _expires = _recoverBy = null;
+        }
+        var wide = book.Ask - book.Bid > tick * _policy.MaxSpreadTicks;
         var end = trade.EventAt.Value;
         if (end - _began < _policy.Warmup || _count < _policy.MinTrades)
             return Frame($"관측 누적 {(end - _began).TotalSeconds:F0}/{_policy.Warmup.TotalSeconds:F0}초");
@@ -158,13 +165,30 @@ internal sealed class RealtimeScalpingEngine
         var direction = 0;
         if (recent.ReturnPct is { } change && recent.Low > 0 && recent.Pressure is { } pressure)
         {
-            direction = Rule.Evaluate(new(trade.Price,recent.High,recent.Low,windows[0].Rate,
+            var input = new RealtimeSignalInput(trade.Price,recent.High,recent.Low,windows[0].Rate,
                 recent.Rate,windows[2].Rate,windows[3].Rate,(windows[2].Rate*30-recent.Rate*10)/20,
                 change,pressure,imbalance,recent.UnknownRatio,(book.Ask-book.Bid)/tick,recent.Volume,windows[0].ReturnPct,windows[3].ReturnPct,
                 holding?.Side ?? 0, holding?.Entry ?? 0, holding?.Level ?? (_policy.Aggressive && _expires > now ? _triggerLevel : 0),
                 holding == null ? 0 : (now-holding.FirstFill).TotalSeconds, _policy.Aggressive ? 1 : 0,
-                holding == null && _policy.Aggressive && _expires > now ? _latched : 0));
+                holding == null && _policy.Aggressive && _expires > now ? _latched : 0);
+            direction = Rule.Evaluate(input);
+            // Preserve only the original edge during a brief book disturbance.
+            // A waiting frame is never executable and cannot extend the signal TTL.
+            if (_policy.BookRecoveryMs > 0 && input.PendingDirection != 0 &&
+                (wide || direction == 0) && direction != -_latched &&
+                (trade.Price - _triggerLevel) * _latched > 0 && pressure * _latched > 0 &&
+                input.UnknownRatio <= 0.2m && input.Rate10 >= input.ConfirmationRate)
+            {
+                _recoverBy ??= now.AddMilliseconds(_policy.BookRecoveryMs);
+                return Frame(RecheckingBook) with { Transition = _transition };
+            }
             if (direction is < -1 or > 1) return Reset("단타 스크립트 방향 오류");
+        }
+        _recoverBy = null;
+        if (wide)
+        {
+            _expires = null;
+            return Frame("스프레드·틱 확인");
         }
         var validUntil = sample.Received + (holding == null ? _policy.SignalTtl : ScalpingPolicy.Observation.SignalTtl);
         // A holding can only be reduced. An exit never inherits the entry cooldown.
@@ -177,13 +201,22 @@ internal sealed class RealtimeScalpingEngine
             return new(now,exit ? "전략 무효화 · 청산" : "보유 감시",trade.EventAt,book.EventAt,
                 book.Bid,book.Ask,trade.Price,imbalance,windows,_latched,changed,_transition,exit ? validUntil : null);
         }
-        var fire = direction != 0 && _latched != direction && now >= _next && now < validUntil;
+        var aligned = entryDirection == null || entryDirection == (direction > 0 ? "buy" : "short");
+        var fire = direction != 0 && _latched != direction && now >= (aligned ? _next : _nextOpposite) && now < validUntil;
         if (fire)
         {
             _transition++;
-            _triggerLevel = direction > 0 ? recent.High : recent.Low;
-            _expires = validUntil;
-            _next = now + _policy.Cooldown;
+            if (aligned)
+            {
+                _triggerLevel = direction > 0 ? recent.High : recent.Low;
+                _expires = validUntil;
+                _next = now + _policy.Cooldown;
+            }
+            else
+            {
+                _expires = null;
+                _nextOpposite = now + _policy.Cooldown;
+            }
         }
         if (direction != _latched && !fire) _expires = null;
         _latched = direction;

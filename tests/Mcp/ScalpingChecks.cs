@@ -25,7 +25,9 @@ internal static class ScalpingChecks
     private sealed class Simulation(Clock clock, SupervisorCatalog catalog) : ISupervisorBroker, IRealtimeSimulation, ISupervisorAnalyst
     {
         public long? Epoch { get; set; } = 1;
-        internal int Sent, Reads, Quotes;
+        internal int Sent, Reads, Quotes, Rechecks;
+        internal bool RevealOnCancel;
+        internal long Executed;
         internal bool ExpireOnPreflight, Holding, Pending;
         internal string StrategyId = RealtimeStrategies.Id;
         internal int Cancelled;
@@ -41,7 +43,12 @@ internal static class ScalpingChecks
             return Task.FromResult(new SupervisorAccountState(Account,1,clock.Now,
                 Holding ? new Dictionary<string,SupervisorPosition> { [Stock.Symbol]=new(Stock.Symbol,HeldUnits,0,Math.Min(2,HeldUnits),1001) } :
                     new Dictionary<string,SupervisorPosition>(),
-                Pending ? [new(Stock.Symbol,"123",SupervisorOrderSide.Buy,5,1001,2,clock.Now)] : []) { Funds = new Dictionary<string,decimal> {["KRW"]=1000000} });
+                Pending ? [new(Stock.Symbol,"123",SupervisorOrderSide.Buy,5,1001,2,clock.Now) { Executed=Executed }] : []) { Funds = new Dictionary<string,decimal> {["KRW"]=1000000} });
+        }
+        public Task<SupervisorAccountState> RecheckEntryAsync(SupervisorAccountState recent,CancellationToken token)
+        {
+            Rechecks++;
+            return Task.FromResult(recent);
         }
         public Task<SupervisorUniverse> ReadUniverseAsync(CancellationToken token) => Task.FromResult(new SupervisorUniverse(
             new Dictionary<string,SupervisorInstrument>{{Stock.Id,Stock}},[new(Stock,1000,1,1000000)],"test"));
@@ -59,13 +66,14 @@ internal static class ScalpingChecks
                 : order.Side==SupervisorOrderSide.Buy && order.LimitPrice==1001),"invalid dispatch");
             if (Holding) ExitTag=order.Tag;
             Interlocked.Increment(ref Sent);
-            return Task.FromResult(new SupervisorDispatch(true,"123"));
+            return Task.FromResult(new SupervisorDispatch(true,Holding ? "456" : "123"));
         }
         public Task<bool> CancelAsync(SupervisorAccountState account,SupervisorInstrument item,SupervisorBrokerOrder order,
             Func<bool> current,CancellationToken token)
         {
             Check(current() && Pending && order.Remaining==2 && Sent==0,"cancel first");
             Pending=false;
+            if (RevealOnCancel) Holding=true;
             Interlocked.Increment(ref Cancelled);
             return Task.FromResult(true);
         }
@@ -377,9 +385,57 @@ internal static class ScalpingChecks
         }
     }
 
+    private static async Task CheckStockBalanceAsync(string folder, SupervisorCatalog catalog)
+    {
+        var q = System.Reflection.DispatchProxy.Create<IXAQueryService,XingQueryChecks.QueryProxy>();
+        var tables = ((XingQueryChecks.QueryProxy)(object)q).Output;
+        tables["CSPAQ12300OutBlock2"] = [new() { ["DpsastTotamt"]="500025450", ["BalEvalAmt"]="7787700",
+            ["MgnRat100pctOrdAbleAmt"]="400002700" }];
+        tables["CSPAQ12300OutBlock3"] = [new() { ["IsuNo"]="A475040", ["BalQty"]="0", ["BnsBaseBalQty"]="2545",
+            ["SellAbleQty"]="2545", ["AvrUprc"]="3050", ["NowPrc"]="3060", ["EvalPnl"]="25450" }];
+        var primary = StockAccountSnapshot.Parse(q,false);
+        Check(!primary.Incomplete && primary.Rows.Single() is { Symbol:"475040", Quantity:2545, SellableQuantity:2545,
+            EvaluationAmount:7787700, ProfitLoss:25450 } && primary.Available==400002700,"intraday buy before settlement");
+        tables["CSPAQ12300OutBlock3"][0]["BnsBaseBalQty"]="0";
+        Check(StockAccountSnapshot.Parse(q,false).Incomplete,"inconsistent detail");
+        tables["t0424OutBlock"] = [new() { ["sunamt"]="500025450", ["tappamt"]="7787700" }];
+        tables["t0424OutBlock1"] = [new() { ["expcode"]="KR7475040002", ["janqty"]="2545", ["mdposqt"]="1000",
+            ["pamt"]="3050", ["price"]="3060" }];
+        Check(StockAccountSnapshot.Parse(q,true).Rows.Single() is { Symbol:"475040", Quantity:2545,
+            SellableQuantity:1000, ProfitLoss:25450 },"execution balance and sellable cap");
+
+        var clock = new Clock();
+        var broker = new Simulation(clock,catalog);
+        var reader = new SupervisorAccountReader(broker,clock);
+        var state = await reader.ReadAsync(Account,default);
+        var manager = new SupervisorOrderManager(new SupervisorStore(Path.Combine(folder,"equity.db")),new LoggingService());
+        bool Block(decimal? equity, decimal cash) => manager.IsKillSwitchActive(state with
+            { StockEquity=equity, Funds=new Dictionary<string,decimal> { ["KRW"]=cash } },SupervisorRiskSettings.Default);
+        Check(!Block(500000000,500000000) && !Block(primary.Equity,primary.Available!.Value) && !Block(null,0)
+            && Block(480000000,480000000) && Block(500000000,500000000),"reservation vs daily equity loss");
+        var fast = await reader.PreflightAsync(Account,default,true);
+        Check(fast.StillCurrent() && broker.Rechecks==1 && broker.Reads==1,"fresh orders with verified flat account");
+        reader.Invalidate(Account.Key);
+        Check(!fast.StillCurrent(),"fill invalidates preflight");
+        await reader.PreflightAsync(Account,default,true);
+        clock.Now = clock.Now.AddSeconds(4);
+        await reader.PreflightAsync(Account,default,true);
+        Check(broker.Rechecks==1 && broker.Reads==3,"invalidation and age force full reads");
+
+        var old = clock.Now.AddSeconds(-76);
+        var outstanding = new SupervisorSubmission(Account.Key,Stock.Id,1,old,
+            new(SupervisorOrderSide.Buy,2,1001),"123","accepted") { Opening=true, ScalpTradeId="unfilled" };
+        broker.Pending=true;
+        var pending = new SupervisorBrokerOrder(Stock.Symbol,"123",SupervisorOrderSide.Buy,2,1001,2,old);
+        var cancel = await manager.ManageUnfilledOrderAsync(broker,state,Stock,new(Stock.Symbol,0,0,0,0),
+            [pending],outstanding,SupervisorRiskSettings.Default,clock.Now,()=>true,default);
+        Check(cancel.UpdatedOrder?.State=="cancelled" && broker.Cancelled==1,"unfilled entry timeout");
+    }
+
     internal static async Task RunAsync(string folder)
     {
         var catalog = new SupervisorCatalog(Path.Combine(AppContext.BaseDirectory,"strategy","supervisor"));
+        await CheckStockBalanceAsync(folder,catalog);
         var old = JsonSerializer.Deserialize<SupervisorCodexSettings>("{}")!;
         Check(old.Profile("Stock") == TradingProfile.Default && old.Profile("OFuture") == TradingProfile.Default,"legacy settings");
         foreach (var market in new[]{"Stock","OFuture"})
@@ -459,6 +515,22 @@ internal static class ScalpingChecks
             MarketSupervisor.EntryPriceCurrent(signal,signal with { Price=1000 },true,1) &&
             !MarketSupervisor.EntryPriceCurrent(signal,signal with { Ask=1002 },true,1) &&
             !MarketSupervisor.EntryPriceCurrent(signal,signal with { Price=1000 },false,1),"OVC history, signal and no chasing");
+        var weakBook = ovcSamples[^3] with { BidSize=4,AskSize=6 };
+        Check(testEngine.Observe(weakBook,1) is { Direction:0,ValidUntil:null,Status:RealtimeScalpingEngine.RecheckingBook },
+            "transient book cannot dispatch");
+        testClock.Now=testClock.Now.AddMilliseconds(100);
+        var recovered = testEngine.Observe(ovcSamples[^3],1);
+        Check(!recovered.Triggered && recovered.Direction==1 && recovered.ValidUntil==signal.ValidUntil &&
+            recovered.Transition==signal.Transition,"same edge recovers with original expiry");
+        testEngine.Observe(weakBook,1);
+        testClock.Now=testClock.Now.AddMilliseconds(310);
+        Check(testEngine.Observe(ovcSamples[^3],1).ValidUntil==null,"sustained book reversal invalidates");
+        var opposite = new RealtimeScalpingEngine(aggressive,testClock,
+            RealtimeRule.Compile("return s.Imbalance > 0 ? 1 : -1;"));
+        var oppositeFrames = ovcSamples.Select(sample=>opposite.Observe(sample,1,entryDirection:"short")).ToArray();
+        Check(oppositeFrames.Any(frame=>frame.Triggered && frame.Direction==1 && frame.ValidUntil==null) &&
+            opposite.Observe(weakBook,1,entryDirection:"short") is { Triggered:true,Direction:-1 },
+            "opposite AI direction cannot consume the entry cooldown");
         Check(testEngine.Observe(ovcSamples[^1] with { Total=64 },1).Status.Contains("단절"),"OVC missing trade");
         Check(pullback.Evaluate(inputs)==1 && pullback.Evaluate(inputs with { Return60=-1 })==0 &&
             pullback.Evaluate(inputs with { Side=1,Level=1002 })==-1 &&
@@ -531,46 +603,68 @@ internal static class ScalpingChecks
             store.LastOrder("a","i") is { State:"reconciled", Filled:3 } && store.ReserveSignal(pending)==null &&
             store.ReserveSignal(pending with { SignalId="a/i/two" }) != null,"durable deduplication");
 
+        var correctedExit = pending with { Opening=false, BrokerNumber="456", PriorNumbers=["123"],
+            Order=new(SupervisorOrderSide.Sell,3,1000), Filled=1 };
+        Check(SupervisorOrderRules.Match(correctedExit,
+            [new(Stock.Symbol,"456",SupervisorOrderSide.Sell,2,1000,0,clock.Now)],Stock.Symbol)!=null,
+            "replaced exit reconciles only the remaining quantity");
+        var lateEntry = store.NoticeOrder("a","i",fill with { Number="00124" });
+        Check(lateEntry?.Bar==order!.Bar && store.NoticeOrder("a","i",fill with { Date="20261214" })==null,
+            "late notice resolves the original submission by trading day and number");
+
         // Restart with a historic partial fill, a different current preference and a pending remainder.
-        foreach (var mode in new[]{"deadline","stalled","disabled","rearm","stop"})
+        foreach (var mode in new[]{"lagged","cumulative","deadline","stalled","disabled","rearm","stop"})
         {
             var db = new SupervisorStore(Path.Combine(folder,mode+".db"));
-            var first = clock.Now.AddSeconds(mode=="stalled" ? -46 : -301);
-            var fake = new Simulation(clock,catalog){Holding=true,Pending=mode=="deadline"};
+            var lagged = mode is "lagged" or "cumulative";
+            var first = clock.Now.AddSeconds(lagged ? -3 : mode=="stalled" ? -46 : -301);
+            var fake = new Simulation(clock,catalog){Holding=!lagged,Pending=lagged || mode=="deadline",RevealOnCancel=lagged,Executed=lagged ? 3 : 0};
             if (mode is "rearm" or "stop")
             {
                 fake.HeldUnits=2;
                 if (mode=="rearm") db.SaveCodexSettings(old with { StockHorizon="Scalp" });
             }
             db.Assign(new(Account.Key,Stock.Id,RealtimeStrategies.Id,rule.Source,rule.Hash,first)
-                { Profile=Scalp, FirstFill=first, ExitBy=first+Policy.MaxHold,EntryLevel=1000,
+                { Profile=Scalp, FirstFill=lagged ? null : first, ExitBy=lagged ? clock.Now.AddHours(1) : first+Policy.MaxHold,
+                    ScalpTradeId=lagged ? "original" : null,EntryLevel=1000,
                     PolicyHash=catalog.PolicyHash(RealtimeStrategies.Breakout,Scalp,rule.Source) });
             if (fake.Pending)
-                db.ReserveSignal(new(Account.Key,Stock.Id,0,first,new(SupervisorOrderSide.Buy,5,1001),"123","accepted")
-                    { Opening=true,SignalId="original",FirstFill=first,Filled=3 });
+                db.ReserveSignal(new(Account.Key,Stock.Id,0,first,new(SupervisorOrderSide.Buy,5,1001)
+                    { StopLossPrice=lagged ? 1000 : null },"123","accepted")
+                    { Opening=true,SignalId="original",FirstFill=mode=="cumulative" ? null : first,Filled=mode=="cumulative" ? 0 : 3,
+                      ScalpTradeId=lagged ? "original" : null, QuantityBeforeScalpOrder=0 });
             await using var supervisor = new MarketSupervisor(fake,fake,db,catalog,clock,new LoggingService());
             supervisor.Configure([Account],mode!="disabled");
             supervisor.Start();
-            string Debug() => mode+" "+supervisor.Message+" "+string.Join(",",supervisor.GetStatus().Select(s=>s.State));
+            string Debug() => $"{mode} sent={fake.Sent} cancels={fake.Cancelled} {supervisor.Message} "+
+                string.Join(",",supervisor.GetStatus().Select(s=>s.State));
             if (mode=="deadline")
             {
                 await Until(()=>fake.Cancelled==1,Debug);
-                supervisor.EnqueueNotice(fill with { Code="SC3",Execution="",Quantity=2 });
+                supervisor.EnqueueNotice(fill with { Code="SC3",Number="124",Original="123",Execution="",Quantity=2 });
             }
             if (mode=="disabled") await Until(()=>supervisor.GetStatus().Any(s=>s.State.Contains("자동주문 꺼짐")),Debug);
             else await Until(()=>fake.Sent==1,Debug);
             Check(fake.Sent==(mode=="disabled"?0:1) && db.Assignments(Account.Key).Single().FirstFill==first,Debug());
+            if (lagged) Check(fake.Cancelled==1 && fake.ExitTag=="hard-stop-loss" &&
+                db.Assignments(Account.Key).Single().ExitBy==first+Policy.MaxHold,"partial before balance, cancel, protect, exit");
+            if (mode=="deadline")
+            {
+                await Until(()=>db.LastOrder(Account.Key,Stock.Id)?.BrokerNumber=="456",Debug);
+                Check(db.LastOrder(Account.Key,Stock.Id) is { Opening:false,State:"accepted" } && fake.Sent==1,
+                    "late buy cancellation cannot cancel a newer exit");
+            }
             if (mode=="stalled") Check(fake.ExitTag=="no-progress","failed trade exit");
             if (mode is "rearm" or "stop")
             {
                 await Until(()=>db.LastOrder(Account.Key,Stock.Id)?.State=="accepted",Debug);
                 fake.HeldUnits=1;
-                supervisor.EnqueueNotice(fill with { Side="1",Price=1000 });
+                supervisor.EnqueueNotice(fill with { Number="456",Side="1",Price=1000 });
                 await Until(()=>db.LastOrder(Account.Key,Stock.Id)?.Filled==1 &&
                     supervisor.GetStatus().Any(s=>s.Holding.Contains("매수 1 ")),Debug);
                 Check(supervisor.RealtimeDiagnostics.Contains("보유 보호"),"partial exit still protected");
                 fake.Holding=false;
-                supervisor.EnqueueNotice(fill with { Side="1",Price=1000,Execution="2" });
+                supervisor.EnqueueNotice(fill with { Number="456",Side="1",Price=1000,Execution="2" });
                 await Until(()=>db.LastOrder(Account.Key,Stock.Id)?.State=="reconciled" &&
                     supervisor.GetStatus().Any(s=>s.Holding=="보유 없음"),Debug);
                 if (mode=="rearm")

@@ -55,7 +55,7 @@ internal sealed record RecordedTick(string Instrument, string Venue, string? Mon
             else if (row.Sequence != prior.Sequence+1)
                 engine.Reset("기록 누락");
             yield return row.Gap ? engine.Reset(row.Decision?.Status ?? "기록 누락") :
-                engine.Observe(row.Sample with { Stamp = 0 },row.Tick,row.Holding);
+                engine.Observe(row.Sample with { Stamp = 0 },row.Tick,row.Holding,row.Direction);
             prior = row;
         }
     }
@@ -226,7 +226,7 @@ internal sealed partial class MarketSupervisor
                 if (w.Protecting && w.Invalid != null) w.Invalid = null;
                 _delayMs = (long)_clock.GetElapsedTime(s.Stamp).TotalMilliseconds;
                 var holding = w.Holding;
-                var frame = reason == null ? w.Engine.Observe(s,tick,holding) : w.Engine.Reset(reason);
+                var frame = reason == null ? w.Engine.Observe(s,tick,holding,w.Plan.Selection.Direction) : w.Engine.Reset(reason);
                 w.Frame = frame;
                 var config = Volatile.Read(ref _settings);
                 var observation = !config.Auto || !frame.Triggered || !CanSubmitScalp(w);
@@ -266,6 +266,14 @@ internal sealed partial class MarketSupervisor
                         Currency = item.Market == "Stock" ? "KRW" : item.Currency,
                         TickValue = item.Market == "Stock" ? tick : item.TickValue, Outcome = outcome,
                         Quality = frame.Windows.Length == 0 ? frame.Status : null })) Interlocked.Increment(ref _missingTape);
+                // A stop can be reached by the executable book before another trade prints.
+                if (!s.Trade && w.Protecting && config.Auto && reason == null && frame.Bid > 0 && frame.Ask > frame.Bid &&
+                    frame.BookAt <= frame.At && frame.At-frame.BookAt <= Policy.MaxBookAge &&
+                    _positionSnapshots.TryGetValue((w.Plan.AccountKey,item.Id),out var snapshot) &&
+                    _orderManager.CheckProtectiveStop(snapshot.Position,snapshot.Protection,
+                        snapshot.Position.LongQuantity > 0 ? frame.Bid : frame.Ask,tick) != null &&
+                    _urgentProtection.TryAdd(w.Plan.AccountKey,frame.At))
+                    WakeExecution();
                 if (!frame.Triggered || !Attached(w)) continue;
                 var account = Accounts.FirstOrDefault(a => a.Key == w.Plan.AccountKey);
                 if (account == null) continue;
@@ -308,6 +316,14 @@ internal sealed partial class MarketSupervisor
             (original.Direction > 0 ? latest.Ask == original.Ask : latest.Bid == original.Bid);
     }
 
+    private async Task WaitForBookAsync(Trigger signal, CancellationToken token)
+    {
+        for (int i = 0; i < 20 && signal.Frame.ValidUntil > _clock.GetUtcNow() &&
+            signal.Watch.Frame is { Status: RealtimeScalpingEngine.RecheckingBook } frame &&
+            frame.Transition == signal.Frame.Transition; i++)
+            await Task.Delay(15,token).ConfigureAwait(false);
+    }
+
     private bool SignalCurrent(Trigger t) => SignalCurrent(t, out _);
 
     private bool SignalCurrent(Trigger t, out SignalFrame? f)
@@ -348,6 +364,7 @@ internal sealed partial class MarketSupervisor
             try
             {
                 if (!IsCurrent(config) || !config.Auto) { signal.Outcome = "자동매매 설정 또는 로그인 변경"; return; }
+                await WaitForBookAsync(signal,token).ConfigureAwait(false);
                 if (!SignalCurrent(signal)) return;
                 if (!_lastAccountStates.TryGetValue(account.Key,out var state)) { signal.Outcome = "계좌 조회 결과 대기"; return; }
                 var assignment = _store.Assignments(account.Key).FirstOrDefault(a => a.InstrumentId == w.Item.Id);
@@ -502,7 +519,7 @@ internal sealed partial class MarketSupervisor
                     foreach (var (key,item) in _activeInstruments)
                     {
                         if (key.Account != account.Key || item.Symbol != n.Symbol) continue;
-                        var stored = _store.LastOrder(key.Account,key.Instrument);
+                        var stored = _store.NoticeOrder(key.Account,key.Instrument,n);
                         if (stored == null || !_store.ApplyNotice(stored,n)) continue;
                         if (n.Code is "SC1" or "TC3")
                         {

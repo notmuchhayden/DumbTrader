@@ -16,16 +16,29 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
 
     // Replace the entry so a queued routine read can never hold up preflight.
     internal async Task<(SupervisorAccountState State, Func<bool> StillCurrent)> PreflightAsync(
-        SupervisorAccount account, CancellationToken token)
+        SupervisorAccount account, CancellationToken token, bool fastDemo = false)
     {
         var entry = new Entry();
         await entry.Gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            entries[account.Key] = entry;
-            var state = await broker.ReadAccountAsync(account, token).ConfigureAwait(false);
+            // Exact entry replacement ties the fast path to notice invalidation. Never
+            // dispatch from the routine 45 s cache. A fresh order query is mandatory.
+            var old = entries.GetValueOrDefault(account.Key);
+            var recent = old?.Snapshot;
+            var now = clock.GetUtcNow();
+            var reuse = fastDemo && account.Market=="Stock" && recent is { Incomplete:false, EntryRestricted:false } &&
+                recent.Account==account && recent.Epoch==broker.Epoch && broker.CanSubmitScalp(account,recent.Epoch) &&
+                recent.ConnectionGeneration==broker.ConnectionGeneration && recent.ObservedAt<=now &&
+                now-recent.ObservedAt <= TimeSpan.FromSeconds(3) && Day(recent.ObservedAt)==Day(now) &&
+                recent.Positions.Count==0 && !recent.Orders.Any(o=>o.Remaining>0) &&
+                entries.TryUpdate(account.Key,entry,old!);
+            if (!reuse) entries[account.Key] = entry;
+            var state = await (reuse ? broker.RecheckEntryAsync(recent!,token) :
+                broker.ReadAccountAsync(account, token)).ConfigureAwait(false);
             entry.Snapshot = state;
             bool Current() => entries.GetValueOrDefault(account.Key) == entry && state.Epoch == broker.Epoch &&
+                (!reuse || clock.GetUtcNow()-state.ObservedAt <= TimeSpan.FromSeconds(6)) &&
                 state.ConnectionGeneration == broker.ConnectionGeneration &&
                 state.Account.Key == account.Key && Day(state.ObservedAt) == Day(clock.GetUtcNow());
             return (state, Current);
@@ -47,7 +60,7 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
                 if (entries.GetValueOrDefault(account.Key) != entry) continue;
                 var last = entry.Snapshot;
                 var now = clock.GetUtcNow();
-                var valid = last != null && last.Epoch == broker.Epoch && last.Account == account &&
+                var valid = last != null && !last.Incomplete && !last.EntryRestricted && last.Epoch == broker.Epoch && last.Account == account &&
                     last.ConnectionGeneration == broker.ConnectionGeneration &&
                     Day(last.ObservedAt) == Day(now) && last.ObservedAt <= now;
                 var idle = valid && !unresolved && !last!.Positions.Values.Any(p => p.LongQuantity != 0 || p.ShortQuantity != 0)
@@ -65,10 +78,13 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
                     state = await broker.ReadRoutineAccountAsync(account, budget.Token).ConfigureAwait(false);
                 }
                 else state = await broker.ReadAccountAsync(account, token).ConfigureAwait(false);
-                if (entries.GetValueOrDefault(account.Key) != entry) continue;
+                if (entries.GetValueOrDefault(account.Key) != entry && !(execution && unresolved)) continue;
                 if (state.Epoch != broker.Epoch || state.ConnectionGeneration != broker.ConnectionGeneration || state.Account.Key != account.Key ||
                     Day(state.ObservedAt) != Day(clock.GetUtcNow()))
                     throw new InvalidOperationException("계좌 조회 중 로그인 또는 기준일 변경");
+                // A burst of partial fills must not starve cancellation by restarting
+                // the full account read indefinitely. Never use this snapshot for orders.
+                if (entries.GetValueOrDefault(account.Key) != entry) return state with { Incomplete=true };
                 return entry.Snapshot = state;
             }
             finally { entry.Gate.Release(); }

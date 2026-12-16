@@ -501,7 +501,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
 
     private void OnStockBrokerEvent(object? sender, StockBrokerOrderEvent update)
     {
-        var symbol = update.Symbol.Length == 7 && update.Symbol[0] == 'A' ? update.Symbol[1..] : update.Symbol;
+        var symbol = StockAccountSnapshot.Symbol(update.Symbol);
         EnqueueNotice(new("Stock",update.Account,symbol,update.TradeDate,update.Code,
             update.OrderNumber.ToString(),update.OriginalOrderNumber.ToString(),update.ExecutionNumber.ToString(),
             update.Quantity,update.Price,update.Side,update.Code == "SC4",_clock.GetUtcNow()));
@@ -857,22 +857,34 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         var pendingBuy = orders.Where(row => row.Side == SupervisorOrderSide.Buy).Sum(row => row.Remaining);
         var pendingSell = orders.Where(row => row.Side == SupervisorOrderSide.Sell).Sum(row => row.Remaining);
         var storedOrder = _store.LastOrder(key.Key, key.Id);
-        if (storedOrder is { ScalpTradeId: not null, QuantityBeforeScalpOrder: not null } filledOrder &&
-            filledOrder.Filled > filledOrder.BalanceConfirmedFills)
+        if (SupervisorOrderRules.InFlight(storedOrder))
         {
-            if (SupervisorOrderRules.AwaitingScalpBalance(filledOrder,position))
+            if ((account.TradeDay == default || storedOrder!.TradingDay == null ||
+                storedOrder.TradingDay == account.TradeDay.ToString("yyyyMMdd")) &&
+                SupervisorOrderRules.Match(storedOrder!, orders, instrument.Symbol) is { } confirmed)
             {
-                _accounts.Invalidate(key.Key);
-                const string waiting = "단타 체결 통보 수신 · 잔고 반영 대기";
-                if (signal != null) signal.Outcome = waiting;
-                _rows[key] = Status(account,instrument,plan,assignment,position,
-                    _store.LoadProtection(key.Key,key.Id),null,waiting,filledOrder);
-                return;
+                storedOrder = storedOrder! with
+                {
+                    State = confirmed.Remaining == 0 ? "reconciled" : "accepted",
+                    ReportedFilled = confirmed.Executed <= storedOrder.Order.Quantity
+                        ? Math.Max(storedOrder.ReportedFilled,confirmed.Executed) : storedOrder.ReportedFilled,
+                    BrokerNumber = confirmed.Number
+                };
+                _store.RecordOrder(storedOrder);
             }
-            storedOrder = filledOrder with { BalanceConfirmedFills = filledOrder.Filled };
-            _store.RecordOrder(storedOrder);
+            else if (storedOrder!.State == "accepted" && storedOrder.SignalId == null && (storedOrder.ScalpTradeId == null || !hasPosition && !account.Incomplete) && now - storedOrder.At > TimeSpan.FromSeconds(45) && orders.All(o => o.Remaining == 0))
+            {
+                // 당일 미체결 목록에 더 이상 남아있지 않고 충분한 대사 시간이 지난 주문은 정리 완료 처리
+                storedOrder = storedOrder with { State = "reconciled" };
+                _store.RecordOrder(storedOrder);
+            }
         }
-        if (hasPosition && assignment?.Profile is { Horizon: not "Auto" } held && assignment.FirstFill == null)
+
+        // Start the holding clock from the first execution even when balances lag SC1/TC3.
+        var entryFill = storedOrder is { Opening:true, KnownFilled: >0 } &&
+            storedOrder.ScalpTradeId != null && storedOrder.ScalpTradeId == assignment?.ScalpTradeId;
+        if ((hasPosition || entryFill) && assignment?.Profile is { Horizon: not "Auto" } held &&
+            assignment.FirstFill == null)
         {
             var first = storedOrder?.FirstFill ?? storedOrder?.At ?? now;
             var deadline = assignment.ExitBy;
@@ -881,31 +893,20 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             assignment = assignment with { FirstFill = first, ExitBy = deadline };
             _store.Assign(assignment);
         }
-        if ((hasPosition || pendingBuy + pendingSell > 0) && assignment?.ExitBy is { } due)
-            _deadlines[key] = due;
+        if ((hasPosition || entryFill || pendingBuy + pendingSell > 0) && assignment?.ExitBy is { } due)
+            _deadlines[key] = assignment.Profile?.Horizon == "Scalp" && assignment.FirstFill is { } start &&
+                start.AddSeconds(45) > now && start.AddSeconds(45) < due ? start.AddSeconds(45) : due;
         else _deadlines.TryRemove(key,out _);
-
-        if (SupervisorOrderRules.InFlight(storedOrder))
+        if (storedOrder is { Opening:true, State:"accepted" } pendingEntry)
         {
-            if (SupervisorOrderRules.Match(storedOrder!, orders, instrument.Symbol) is { } confirmed)
-            {
-                storedOrder = storedOrder! with
-                {
-                    State = confirmed.Remaining == 0 ? "reconciled" : "accepted",
-                    BrokerNumber = confirmed.Number
-                };
-                _store.RecordOrder(storedOrder);
-            }
-            else if (storedOrder!.State == "accepted" && storedOrder.SignalId == null && now - storedOrder.At > TimeSpan.FromSeconds(45) && orders.All(o => o.Remaining == 0))
-            {
-                // 당일 미체결 목록에 더 이상 남아있지 않고 충분한 대사 시간이 지난 주문은 정리 완료 처리
-                storedOrder = storedOrder with { State = "reconciled" };
-                _store.RecordOrder(storedOrder);
-            }
+            var cancelAt = pendingEntry.At.AddSeconds(risk.UnfilledEntryCancelSeconds);
+            if (cancelAt > now && (!_deadlines.TryGetValue(key,out var existing) || cancelAt < existing))
+                _deadlines[key] = cancelAt;
         }
 
-        // 미체결 자동 취소(신규 진입 타임아웃) 및 호가 정정(청산 타임아웃)
+        // Cancellation uses a positively identified outstanding order, not the lagging balance.
         bool CanManageOrder() => IsCurrent(config) && config.Auto &&
+            account.ConnectionGeneration == _broker.ConnectionGeneration &&
             ((RealtimeStrategies.Find(storedOrder?.StrategyId) == null && storedOrder?.SignalId == null &&
               assignment?.Profile?.Horizon != "Scalp") || _broker.CanSubmitScalp(account.Account,account.Epoch));
         if (CanManageOrder() && (pendingBuy > 0 || pendingSell > 0))
@@ -917,13 +918,37 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             storedOrder = managedOrder;
             if (actionStatus is not null)
             {
-                _accountService?.NotifyAccountTraded(account.Account.Number);
+                if (managedOrder?.State == "cancelled" || managedOrder?.ReplaceAttempts > 0)
+                {
+                    _accountService?.NotifyAccountTraded(account.Account.Number);
+                    WakeExecution();
+                }
                 var livePrice = _feedCoordinator?.LatestPrice(instrument.Market, instrument.Symbol);
                 _rows[key] = Status(account, instrument, plan, assignment, position,
                     _store.LoadProtection(key.Key, key.Id), livePrice, actionStatus, storedOrder);
                 return;
             }
         }
+
+        if (account.Incomplete || storedOrder != null && SupervisorOrderRules.AwaitingScalpBalance(storedOrder,position))
+        {
+            _accounts.Invalidate(key.Key);
+            var waiting = account.Incomplete ? "계좌 잔고 재확인 대기" : "단타 체결 통보 수신 · 잔고 반영 대기";
+            if (signal != null) signal.Outcome = waiting;
+            _rows[key] = Status(account,instrument,plan,assignment,position,
+                _store.LoadProtection(key.Key,key.Id),null,waiting,storedOrder);
+            return;
+        }
+        if (storedOrder is { ScalpTradeId: not null, QuantityBeforeScalpOrder: not null } filledOrder &&
+            filledOrder.KnownFilled > filledOrder.BalanceConfirmedFills)
+        {
+            var visible = filledOrder.Order.Side == SupervisorOrderSide.Buy ? position.LongQuantity : position.ShortQuantity;
+            var confirmed = filledOrder.Opening ? Math.Min(visible,filledOrder.KnownFilled) : filledOrder.KnownFilled;
+            storedOrder = filledOrder with { BalanceConfirmedFills = Math.Max(filledOrder.BalanceConfirmedFills,confirmed) };
+            _store.RecordOrder(storedOrder);
+        }
+        if (entryFill && hasPosition && _store.LoadProtection(key.Key,key.Id)==null)
+            _orderManager.RecordEntryProtection(key.Key,key.Id,storedOrder!.Order.LimitPrice,storedOrder.Order,now);
 
         var profile = plan?.Profile ?? TradingProfile.Default;
         var scalp = profile.Horizon == "Scalp";
@@ -1124,7 +1149,11 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         if (hasPosition)
         {
             var tickSize = instrument.Market == "Stock" ? SupervisorOrderRules.StockTick(quote.LastPrice, quote.IsFund) : quote.TickSize;
-            order = _orderManager.CheckProtectiveStop(position, protection, quote.LastPrice, tickSize);
+            var stopPrice = applied.Horizon != "Scalp" ? quote.LastPrice :
+                position.LongQuantity > 0 ? Math.Min(quote.LastPrice,quote.BestBid) : Math.Max(quote.LastPrice,quote.BestAsk);
+            order = _orderManager.CheckProtectiveStop(position, protection, stopPrice, tickSize);
+            if (applied.Horizon == "Scalp" && order != null)
+                order = order with { LimitPrice = order.Side == SupervisorOrderSide.Sell ? quote.BestBid : quote.BestAsk };
             var reverse = applied.Horizon == "Scalp" && _watches.TryGetValue(watchKey,out var currentWatch) &&
                 currentWatch is { Protecting: true, Invalid: null, Frame: { } latest } && latest.ValidUntil > now &&
                 latest.Direction == (position.LongQuantity > 0 ? -1 : 1);
@@ -1138,6 +1167,11 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                  quote.BestBid <= 0 || quote.BestAsk <= quote.BestBid))
             {
                 Publish("단타 미청산 · 신선한 양방향 호가 대기");
+                return;
+            }
+            if (applied.Horizon == "Scalp" && position.LongQuantity > 0 && position.SellableQuantity <= 0)
+            {
+                Publish("단타 보유 · 매도 가능 수량 대기",quote.LastPrice);
                 return;
             }
             if (order == null && (reverse || stalled || assignment.ExitBy <= now ||
@@ -1198,17 +1232,19 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
 
             if (!hasPosition)
             {
-                // Never size or send an entry from a cached flat snapshot.
+                // Revalidate the order history before sizing, even on the fast demo path.
                 if (signal != null) signal.Preflight = _clock.GetUtcNow();
-                var (fresh, current) = await _accounts.PreflightAsync(account.Account, token).ConfigureAwait(false);
+                var (fresh, current) = await _accounts.PreflightAsync(account.Account, token,
+                    fastDemo: signal != null && profile.Style == "공격적" && !_store.HasUnresolvedOrder(account.Account.Key))
+                    .ConfigureAwait(false);
                 accountCurrent = current;
-                if (!current() || fresh.Epoch != config.Epoch || fresh.Account.Key != key.Key || fresh.TradeDay != account.TradeDay ||
+                if (fresh.Incomplete || fresh.EntryRestricted || !current() || fresh.Epoch != config.Epoch || fresh.Account.Key != key.Key || fresh.TradeDay != account.TradeDay ||
                     fresh.Positions.GetValueOrDefault(instrument.Symbol) is { LongQuantity: not 0 } or { ShortQuantity: not 0 } ||
                     fresh.Orders.Any(o => o.Symbol == instrument.Symbol && o.Remaining > 0) ||
                     risk != RiskSettings || _orderManager.IsKillSwitchActive(fresh, risk))
                 {
                     _accounts.Invalidate(key.Key);
-                    Publish(fresh.Epoch != config.Epoch || fresh.Account.Key != key.Key || fresh.TradeDay != account.TradeDay
+                    Publish(fresh.Incomplete || fresh.EntryRestricted ? "계좌 평가액·잔고 확인 대기" : fresh.Epoch != config.Epoch || fresh.Account.Key != key.Key || fresh.TradeDay != account.TradeDay
                         ? "계좌 또는 거래일 변경" :
                         fresh.Positions.GetValueOrDefault(instrument.Symbol) is { LongQuantity: not 0 } or { ShortQuantity: not 0 }
                         ? "계좌 재조회 시 이미 보유 중" :
@@ -1220,6 +1256,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 _lastAccountStates[key.Key] = account = fresh;
                 if (signal != null)
                 {
+                    await WaitForBookAsync(signal,token).ConfigureAwait(false);
                     if (!SignalCurrent(signal, out var latest)) return;
                     quote = ApplyFrame(quote,latest!);
                 }
@@ -1263,6 +1300,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 return false;
             }
 
+            if (account.Incomplete || opening && account.EntryRestricted) return Block("계좌 평가액·잔고 확인 대기");
             if (account.ConnectionGeneration != _broker.ConnectionGeneration) return Block("통신 복구 후 계좌 재조회 필요");
             if (!IsCurrent(config) || !config.Auto) return Block("자동매매 설정 또는 로그인 변경");
             var at = _clock.GetUtcNow();
@@ -1340,6 +1378,11 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 signal.Watch.PendingEntry = true;
             if (storedOrder.State == "accepted")
             {
+                if (opening)
+                {
+                    var cancelAt = storedOrder.At.AddSeconds(risk.UnfilledEntryCancelSeconds);
+                    if (!_deadlines.TryGetValue(key,out var existing) || existing > cancelAt) _deadlines[key] = cancelAt;
+                }
                 Monitoring.Record(account.Account, instrument.Id, "주문 접수",
                     order!.Side == SupervisorOrderSide.Buy ? "매수 접수" : "매도 접수");
                 if (opening)

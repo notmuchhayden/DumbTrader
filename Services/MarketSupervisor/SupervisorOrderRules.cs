@@ -49,11 +49,11 @@ internal static class SupervisorOrderRules
     internal static bool AwaitingScalpBalance(SupervisorSubmission order, SupervisorPosition position)
     {
         if (order.ScalpTradeId == null || order.QuantityBeforeScalpOrder is not { } before ||
-            order.Filled <= order.BalanceConfirmedFills) return false;
+            order.KnownFilled <= order.BalanceConfirmedFills) return false;
         var buy = order.Order.Side == SupervisorOrderSide.Buy;
         var quantity = buy == order.Opening ? position.LongQuantity : position.ShortQuantity;
         // Protect any visible position immediately, even on a partial entry.
-        return order.Opening ? quantity == 0 : quantity > Math.Max(0, before - order.Filled);
+        return order.Opening ? quantity == 0 : quantity > Math.Max(0, before - order.KnownFilled);
     }
 
     internal static bool InFlight(SupervisorSubmission? order) => order?.State is "pending" or "accepted" or "unknown";
@@ -62,9 +62,12 @@ internal static class SupervisorOrderRules
         string symbol)
     {
         var candidates = orders.Where(row => row.Symbol == symbol && row.Side == local.Order.Side &&
-            row.Quantity == local.Order.Quantity && row.Price == local.Order.LimitPrice);
+            (row.Quantity == local.Order.Quantity ||
+                !local.Opening && local.BrokerNumber != null && local.PriorNumbers.Length > 0 &&
+                row.Quantity > 0 && row.Quantity < local.Order.Quantity) &&
+            row.Price == local.Order.LimitPrice);
         if (local.BrokerNumber is { } number)
-            return candidates.FirstOrDefault(row => row.Number == number);
+            return candidates.FirstOrDefault(row => row.Number.TrimStart('0') == number.TrimStart('0'));
         var matching = candidates.Where(row => row.SubmittedAt is { } at &&
             at >= local.At.AddSeconds(-2) && at <= local.At.AddSeconds(30)).Take(2).ToArray();
         return matching.Length == 1 ? matching[0] : null;

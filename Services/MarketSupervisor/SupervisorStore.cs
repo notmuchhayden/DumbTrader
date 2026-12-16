@@ -19,6 +19,9 @@ internal sealed record SupervisorSubmission(string AccountKey, string Instrument
     public string? TradingDay { get; init; }
     public string[] PriorNumbers { get; init; } = [];
     public long Filled { get; init; }
+    // Broker snapshots are cumulative. Never add them to individual execution notices.
+    public long ReportedFilled { get; init; }
+    internal long KnownFilled => Math.Max(Filled, ReportedFilled);
     public long? QuantityBeforeScalpOrder { get; init; }
     public long BalanceConfirmedFills { get; init; }
     public DateTimeOffset? FirstFill { get; init; }

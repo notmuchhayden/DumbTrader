@@ -25,12 +25,18 @@ internal sealed record SupervisorPosition(string Symbol, long LongQuantity, long
     long SellableQuantity, decimal AveragePrice);
 
 internal sealed record SupervisorBrokerOrder(string Symbol, string Number, SupervisorOrderSide Side, long Quantity,
-    decimal Price, long Remaining, DateTimeOffset? SubmittedAt);
+    decimal Price, long Remaining, DateTimeOffset? SubmittedAt)
+{
+    internal long Executed { get; init; }
+}
 
 internal sealed record SupervisorAccountState(SupervisorAccount Account, long Epoch, DateTimeOffset ObservedAt,
     IReadOnlyDictionary<string, SupervisorPosition> Positions, IReadOnlyList<SupervisorBrokerOrder> Orders)
 {
     internal long ConnectionGeneration { get; init; }
+    internal decimal? StockEquity { get; init; }
+    internal bool Incomplete { get; init; }
+    internal bool EntryRestricted { get; init; }
     internal DateOnly TradeDay { get; init; }
     internal IReadOnlyDictionary<string, decimal> Funds { get; init; } = new Dictionary<string, decimal>();
 }
@@ -189,6 +195,8 @@ internal interface ISupervisorBroker
     Func<string, string> PasswordRedactor(SupervisorAccount account) => static text => text;
     Task<SupervisorAccount[]> ListAccountsAsync(CancellationToken token);
     Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account, CancellationToken token);
+    Task<SupervisorAccountState> RecheckEntryAsync(SupervisorAccountState recent, CancellationToken token) =>
+        ReadAccountAsync(recent.Account,token);
     Task<SupervisorAccountState> ReadRoutineAccountAsync(SupervisorAccount account, CancellationToken token) =>
         ReadAccountAsync(account, token);
     Task<SupervisorUniverse> ReadUniverseAsync(CancellationToken token);

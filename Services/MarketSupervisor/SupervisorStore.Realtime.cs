@@ -5,6 +5,33 @@ namespace DumbTrader.Services;
 
 internal sealed partial class SupervisorStore
 {
+    // A delayed entry fill can arrive after the exit has already been reserved.
+    internal SupervisorSubmission? NoticeOrder(string account, string instrument, ExecutionNotice notice)
+    {
+        var incoming = notice.Number.TrimStart('0');
+        var prior = notice.Original.TrimStart('0');
+        if (incoming.Length == 0) return null;
+        using var db = Open();
+        using var command = Sql(db, """
+            SELECT Body FROM SupervisorOrders WHERE Account=$a AND Instrument=$i
+            AND (json_extract(Body,'$.TradingDay')=$d OR json_extract(Body,'$.TradingDay') IS NULL)
+            ORDER BY Bar DESC
+            """, ("$a",account),("$i",instrument),("$d",notice.Date));
+        using var rows = command.ExecuteReader();
+        while (rows.Read())
+        {
+            var order = JsonSerializer.Deserialize<SupervisorSubmission>(rows.GetString(0))!;
+            var number = order.BrokerNumber?.TrimStart('0');
+            if (string.IsNullOrEmpty(number)) continue;
+            if (order.TradingDay == null && notice.Market == "Stock" &&
+                order.At.ToOffset(TimeSpan.FromHours(9)).ToString("yyyyMMdd") != notice.Date) continue;
+            if ((notice.Market == "Stock" || notice.Code == "TC3") && notice.Side is "1" or "2" &&
+                (notice.Side == "2") != (order.Order.Side == DumbTrader.Models.SupervisorOrderSide.Buy)) continue;
+            if (number == incoming || number == prior || order.PriorNumbers.Contains(incoming)) return order;
+        }
+        return null;
+    }
+
     internal bool ApplyNotice(SupervisorSubmission original, ExecutionNotice notice)
     {
         using var db = Open();

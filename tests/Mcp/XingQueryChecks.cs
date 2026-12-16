@@ -98,7 +98,7 @@ internal static class XingQueryChecks
 
     private static readonly string[] Resources = ["t1101", "t8407", "t1302", "t8410", "t8430", "o3101", "o3103", "o3104",
         "o3105", "o3106", "o3107", "o3108", "CSPAQ12300", "CFOBQ10500", "CIDBQ03000", "FOCCQ33600", "t1702", "t1901", "t1405",
-        "t1452", "t8412", "t0425", "CIDBQ01500", "CIDBQ01800", "CSPAT00600", "CIDBT00100"];
+        "t1452", "t8412", "t0424", "t0425", "CSPAT00800", "CIDBQ01500", "CIDBQ01800", "CSPAT00600", "CIDBT00100"];
 
     private static void VerifyResourceDirectory()
     {
@@ -653,6 +653,23 @@ internal static class XingQueryChecks
         await ReplyAsync("CSPAQ12300", stock.AccountNumber, "Pwd", new() { ["Dps"] = "12345" });
         Check((await stockResult).Sections is [{ Currency: "KRW", Items: [{ Label: "예수금", Value: "12,345" }] }],
             "stock balance is mapped to its own account");
+
+        // The summary has a non-zero valuation but settlement detail has not arrived.
+        var detail = service.QueryStockHoldingsAsync(stock,token);
+        await ReplyAsync("CSPAQ12300",stock.AccountNumber,"Pwd",new()
+            { ["BalEvalAmt"]="7787700", ["DpsastTotamt"]="500025450", ["MgnRat100pctOrdAbleAmt"]="400002700" });
+        var intraday = await sender.NextAsync(token);
+        Check(intraday.Code=="t0424" && intraday.Input["accno"]==stock.AccountNumber &&
+            intraday.Input["passwd"]==stockPassword && intraday.Input["chegb"]=="2","execution-basis stock fallback");
+        await dispatcher.InvokeAsync(() =>
+        {
+            intraday.Query.Output["t0424OutBlock"] = [new() { ["tappamt"]="7787700", ["sunamt"]="500025450" }];
+            intraday.Query.Respond("t0424OutBlock1",new() { ["expcode"]="A475040", ["janqty"]="2545",
+                ["mdposqt"]="2545", ["pamt"]="3050", ["price"]="3060", ["dtsunik"]="25450" });
+        }).Task;
+        Check(await detail is { Holdings:[{Symbol:"475040",Quantity:2545,SellableQuantity:2545}],
+            Summary:{TotalPurchaseAmount:7762250,TotalEvaluationAmount:7787700,TotalProfitLoss:25450} },
+            "account holdings restore same-day partial fill and totals");
 
         var domesticResult = service.QueryAsync(domestic, token);
         await ReplyAsync("CFOBQ10500", domestic.AccountNumber, "Pwd", new() { ["Mgn"] = "5678" });

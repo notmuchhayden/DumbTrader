@@ -16,25 +16,22 @@ internal sealed class SupervisorOrderManager(SupervisorStore store, LoggingServi
             return true;
 
         var currency = account.Account.Market == "Stock" ? "KRW" : account.Funds.Keys.FirstOrDefault() ?? "USD";
-        if (!account.Funds.TryGetValue(currency, out var cash) || cash <= 0)
-            return false;
-
+        // Orderable cash drops by the entire pending buy. Only compare broker equity
+        // (including unsettled assets) with the day's equity high-water mark.
         var currentEquity = account.Account.Market == "Stock"
-            ? cash + account.Positions.Values.Sum(p => (p.LongQuantity + p.ShortQuantity) * p.AveragePrice)
-            : cash;
-
-        if (currentEquity <= 0)
-            return false;
+            ? account.StockEquity
+            : account.Funds.TryGetValue(currency,out var cash) ? cash : null;
+        if (account.Incomplete || currentEquity is not { } equity || equity <= 0) return false;
 
         var baseKey = (account.Account.Key, account.TradeDay, currency);
-        var baseline = _dayBaselineEquity.GetOrAdd(baseKey, currentEquity);
-        if (currentEquity > baseline)
+        var baseline = _dayBaselineEquity.GetOrAdd(baseKey, equity);
+        if (equity > baseline)
         {
             // 장중 입금 또는 초기 미반영 잔고 상승 보정
-            _dayBaselineEquity[baseKey] = baseline = currentEquity;
+            _dayBaselineEquity[baseKey] = baseline = equity;
         }
 
-        if (baseline > 0 && (baseline - currentEquity) / baseline >= settings.DailyLossLimitPercent)
+        if (baseline > 0 && (baseline - equity) / baseline >= settings.DailyLossLimitPercent)
         {
             if (_killSwitchTripped.TryAdd(key, true))
                 log.Log($"[AI 운용 킬스위치] {account.Account.Label} 일일 손실 한도({settings.DailyLossLimitPercent:P1}) 도달 · 신규 진입 자동 차단");
@@ -169,37 +166,53 @@ internal sealed class SupervisorOrderManager(SupervisorStore store, LoggingServi
         Func<bool> stillCurrent,
         CancellationToken token, bool deadline = false)
     {
-        if (storedOrder is null || symbolOrders.Length == 0)
+        if (storedOrder is null || symbolOrders.Length == 0 || !SupervisorOrderRules.InFlight(storedOrder) ||
+            string.IsNullOrEmpty(storedOrder.BrokerNumber?.TrimStart('0')) ||
+            account.TradeDay != default && storedOrder.TradingDay is { Length: 8 } day && day != account.TradeDay.ToString("yyyyMMdd"))
             return (storedOrder, null);
 
         var matched = SupervisorOrderRules.Match(storedOrder, symbolOrders, instrument.Symbol)
-            ?? symbolOrders.FirstOrDefault(o => storedOrder.BrokerNumber is not null && o.Number == storedOrder.BrokerNumber);
+            ?? symbolOrders.FirstOrDefault(o => storedOrder.BrokerNumber is { Length: > 0 } number &&
+                o.Symbol == instrument.Symbol && o.Side == storedOrder.Order.Side &&
+                o.Number.TrimStart('0') == number.TrimStart('0'));
         if (matched is null || matched.Remaining <= 0)
             return (storedOrder, null);
 
         var settings = rawSettings.Normalize();
         var ageSeconds = (now - (matched.SubmittedAt ?? storedOrder.At)).TotalSeconds;
-        var isEntry = storedOrder.Opening || position.LongQuantity == 0 && position.ShortQuantity == 0;
+        var isEntry = storedOrder.Opening || !account.Incomplete && storedOrder.ScalpTradeId == null &&
+            position.LongQuantity == 0 && position.ShortQuantity == 0;
 
         if (isEntry)
         {
-            if (!deadline && ageSeconds < settings.UnfilledEntryCancelSeconds)
+            if (matched.Quantity != storedOrder.Order.Quantity || matched.Price != storedOrder.Order.LimitPrice || !stillCurrent()) return (storedOrder,null);
+            var partial = (storedOrder.ScalpTradeId != null || storedOrder.SignalId != null) &&
+                (storedOrder.KnownFilled > 0 || matched.Executed > 0 || matched.Remaining < matched.Quantity);
+            if (!deadline && !partial && ageSeconds < settings.UnfilledEntryCancelSeconds)
                 return (storedOrder, null);
 
-            var cancelled = await broker.CancelAsync(account, instrument, matched, stillCurrent, token).ConfigureAwait(false);
+            var remaining = Math.Min(matched.Remaining, storedOrder.Order.Quantity - storedOrder.KnownFilled);
+            if (remaining <= 0 || remaining > matched.Quantity) return (storedOrder,null);
+            var cancelled = await broker.CancelAsync(account, instrument, matched with { Remaining=remaining },
+                stillCurrent, token).ConfigureAwait(false);
             if (!cancelled)
-                return (storedOrder, null);
+                return (storedOrder, "진입 취소 미확인 · 미체결 재조회 대기");
 
             var updated = storedOrder with { State = "cancelled", BrokerNumber = matched.Number };
             store.RecordOrder(updated);
             log.Log($"[AI 운용 미체결 정리] {instrument.Name}({instrument.Symbol}) 신규 진입 미체결({ageSeconds:N0}초 경과) 자동 취소 · 주문번호 {matched.Number}");
-            return (updated, "미체결 진입 주문 시간초과 자동 취소");
+            return (updated, partial ? "단타 부분 체결 · 잔여 진입 취소 후 대사 대기" : "미체결 진입 주문 시간초과 자동 취소");
         }
 
         // 보유 청산·방어 미체결 주문은 호가 정정으로 빠른 체결 유도
-        if (ageSeconds >= settings.UnfilledExitReplaceSeconds && storedOrder.ReplaceAttempts < 3)
+        if (!account.Incomplete && ageSeconds >= settings.UnfilledExitReplaceSeconds && storedOrder.ReplaceAttempts < 3)
         {
-            var quote = await broker.ReadQuoteAsync(instrument, 5, token).ConfigureAwait(false);
+            var scalp = storedOrder.ScalpTradeId != null;
+            var quote = scalp ? await broker.ReadScalpQuoteAsync(instrument, account.Epoch, token).ConfigureAwait(false)
+                : await broker.ReadQuoteAsync(instrument, 5, token).ConfigureAwait(false);
+            if (scalp && (quote.BestBid <= 0 || quote.BestAsk <= quote.BestBid ||
+                quote.BookObservedAt is not { } observed || now-observed > ScalpingPolicy.Observation.MaxBookAge ||
+                !stillCurrent())) return (storedOrder,null);
             if (!quote.Tradable || quote.TickSize <= 0)
                 return (storedOrder, null);
 
