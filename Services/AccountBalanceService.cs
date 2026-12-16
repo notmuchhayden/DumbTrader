@@ -131,6 +131,11 @@ internal sealed class AccountBalanceService(XingQueryExecutor queries, IXASessio
         }
     }
 
+    internal static void PrepareFutureHoldingsInput(IXAQueryService query, string number, string password, string queryDate) =>
+        XingTrInput.Set(query, OFutureHoldingsTr + "InBlock1",
+            ("RecCnt", "1"), ("AcntTpCode", "1"), ("AcntNo", number), ("Pwd", password),
+            ("QryDt", queryDate), ("FcmAcntNo", " "), ("BalTpCode", "1")); // 종목별 합산
+
     internal async Task<OFutureHoldingsResult> QueryOFutureHoldingsAsync(AccountInfo account, CancellationToken token)
     {
         if (!IsOFuture(account))
@@ -144,9 +149,7 @@ internal sealed class AccountBalanceService(XingQueryExecutor queries, IXASessio
             await queries.ReadAsync(OFutureHoldingsTr, (query, _) =>
                 {
                     number = XingAccountAccess.RequireMember(session, account.AccountNumber);
-                    XingTrInput.Set(query, OFutureHoldingsTr + "InBlock1",
-                        ("RecCnt", "1"), ("AcntTpCode", "1"), ("AcntNo", number),
-                        ("Pwd", login.RequirePassword(number)), ("QryDt", queryDate), ("FcmAcntNo", ""));
+                    PrepareFutureHoldingsInput(query, number, login.RequirePassword(number), queryDate);
                 }, query => new XingTrResponse(OFutureHoldingsTr, query), response =>
                 {
                     var echo = response.GetFieldData(OFutureHoldingsTr + "OutBlock1", "AcntNo", 0);

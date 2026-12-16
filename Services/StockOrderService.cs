@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.IO;
 using DumbTrader.Models;
 
 namespace DumbTrader.Services
@@ -31,9 +30,9 @@ namespace DumbTrader.Services
             _loggingService = loggingService;
             _queryScheduler = queryScheduler;
 
-            _newOrderQueryService = CreateQueryService(@"Res\CSPAT00600.res", ReceiveNewOrderData);
-            _modifyOrderQueryService = CreateQueryService(@"Res\CSPAT00700.res", ReceiveModifyOrderData);
-            _cancelOrderQueryService = CreateQueryService(@"Res\CSPAT00800.res", ReceiveCancelOrderData);
+            _newOrderQueryService = CreateQueryService(NewOrderTrCode, ReceiveNewOrderData);
+            _modifyOrderQueryService = CreateQueryService(ModifyOrderTrCode, ReceiveModifyOrderData);
+            _cancelOrderQueryService = CreateQueryService(CancelOrderTrCode, ReceiveCancelOrderData);
         }
 
         public Task<CSPAT00600OrderResult> BuyAsync(
@@ -276,28 +275,24 @@ namespace DumbTrader.Services
             }
         }
 
-        private IXAQueryService CreateQueryService(string resFilePath, XA_DATASETLib._IXAQueryEvents_ReceiveDataEventHandler receiveDataHandler)
+        private IXAQueryService CreateQueryService(string trCode, XA_DATASETLib._IXAQueryEvents_ReceiveDataEventHandler receiveDataHandler)
         {
             var queryService = XingBridge.Query();
+            var resFilePath = XingTrResource.ResourcePath(trCode);
             if (!queryService.LoadFromResFile(resFilePath))
+                throw new InvalidOperationException($"주식 주문 TR 리소스 로드 실패: {resFilePath}");
+
+            queryService.AddReceiveDataEventHandler(code =>
             {
-                _loggingService.Log($"{resFilePath} load failed.");
-            }
-            else
+                if (!ReferenceEquals(GetOrderQuery(trCode), queryService)) return;
+                try { receiveDataHandler(code); }
+                finally { _queryScheduler.Complete(trCode, queryService); }
+            });
+            queryService.AddReceiveMessageEventHandler((bool isSystemError, string messageCode, string message) =>
             {
-                var trCode = Path.GetFileNameWithoutExtension(resFilePath);
-                queryService.AddReceiveDataEventHandler(code =>
-                {
-                    if (!ReferenceEquals(GetOrderQuery(trCode), queryService)) return;
-                    try { receiveDataHandler(code); }
-                    finally { _queryScheduler.Complete(trCode, queryService); }
-                });
-                queryService.AddReceiveMessageEventHandler((bool isSystemError, string messageCode, string message) =>
-                {
-                    if (isSystemError && ReferenceEquals(GetOrderQuery(trCode), queryService))
-                        _queryScheduler.Fail(trCode, queryService, $"{messageCode}: {message}");
-                });
-            }
+                if (isSystemError && ReferenceEquals(GetOrderQuery(trCode), queryService))
+                    _queryScheduler.Fail(trCode, queryService, $"{messageCode}: {message}");
+            });
 
             return queryService;
         }
@@ -312,19 +307,13 @@ namespace DumbTrader.Services
         private void ReplaceOrderQuery(string trCode, IXAQueryService expectedQuery)
         {
             if (!ReferenceEquals(GetOrderQuery(trCode), expectedQuery)) return;
-            var path = trCode switch
-            {
-                NewOrderTrCode => @"Res\CSPAT00600.res",
-                ModifyOrderTrCode => @"Res\CSPAT00700.res",
-                _ => @"Res\CSPAT00800.res"
-            };
             var callback = trCode switch
             {
                 NewOrderTrCode => (XA_DATASETLib._IXAQueryEvents_ReceiveDataEventHandler)ReceiveNewOrderData,
                 ModifyOrderTrCode => ReceiveModifyOrderData,
                 _ => ReceiveCancelOrderData
             };
-            var replacement = CreateQueryService(path, callback);
+            var replacement = CreateQueryService(trCode, callback);
             switch (trCode)
             {
                 case NewOrderTrCode: _newOrderQueryService = replacement; break;

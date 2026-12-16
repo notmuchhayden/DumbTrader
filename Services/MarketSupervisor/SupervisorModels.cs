@@ -27,7 +27,6 @@ internal sealed record SupervisorPosition(string Symbol, long LongQuantity, long
 internal sealed record SupervisorBrokerOrder(string Symbol, string Number, SupervisorOrderSide Side, long Quantity,
     decimal Price, long Remaining, DateTimeOffset? SubmittedAt)
 {
-    internal string? RegisteredBranch { get; init; }
     internal long Executed { get; init; }
     internal long? ExecutionAmount { get; init; }
 }

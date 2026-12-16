@@ -43,7 +43,7 @@ namespace DumbTrader.Services
             _HA_ = create();
             void Load(IXARealService feed, string code, params string[] fields)
             {
-                var path = feed is XARealService or XingProxy ? XingTrInventory.FeedPath(code, "shcode", fields) : $"Res\\{code}.res";
+                var path = feed is XARealService or XingProxy ? XingTrInventory.FeedPath(code, "shcode", fields) : XingTrResource.ResourcePath(code);
                 if (!feed.LoadFromResFile(path)) throw new InvalidOperationException($"실시간 TR 로드 실패 {code}");
             }
             Load(_S3_, "S3_", "price", "chetime", "volume", "cvolume");

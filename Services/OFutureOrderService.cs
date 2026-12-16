@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.IO;
 using System.Text.RegularExpressions;
 using DumbTrader.Models;
 
@@ -49,110 +48,86 @@ namespace DumbTrader.Services
             _sessionService = sessionService;
             _loggingService = loggingService;
             _queryScheduler = queryScheduler;
-            _newOrderQuery = CreateQuery("Res\\CIDBT00100.res", ReceiveNewOrderData);
-            _modifyOrderQuery = CreateQuery("Res\\CIDBT00900.res", ReceiveModifyOrderData);
-            _cancelOrderQuery = CreateQuery("Res\\CIDBT01000.res", ReceiveCancelOrderData);
+            _newOrderQuery = CreateQuery(NewOrderTrCode, ReceiveNewOrderData);
+            _modifyOrderQuery = CreateQuery(ModifyOrderTrCode, ReceiveModifyOrderData);
+            _cancelOrderQuery = CreateQuery(CancelOrderTrCode, ReceiveCancelOrderData);
         }
 
         public Task<OFutureOrderResult> PlaceOrderAsync(OFutureOrderRequest request, CancellationToken cancellationToken = default) =>
-            PlaceCoreAsync(request, null, null, cancellationToken);
+            ExecuteAsync(NewOrderTrCode, request, cancellationToken);
 
         internal Task<OFutureOrderResult> PlaceGuardedOrderAsync(OFutureOrderRequest request,
             Func<bool> stillValid, Action beforeSubmit, CancellationToken token) =>
-            PlaceCoreAsync(request, stillValid, beforeSubmit, token);
-
-        private Task<OFutureOrderResult> PlaceCoreAsync(OFutureOrderRequest request,
-            Func<bool>? stillValid, Action? beforeSubmit, CancellationToken cancellationToken)
-        {
-            var validation = ValidateOrderRequest(request, requireSide: true, requireOrderPattern: true, requireOriginalOrder: false, requireProductType: false, requireQuantity: true);
-            if (validation is not null) return Task.FromResult(validation);
-            return ExecuteAsync(NewOrderTrCode, _newOrderQuery, request, () =>
-            {
-                Set(_newOrderQuery, "CIDBT00100InBlock1", "RecCnt", "1");
-                Set(_newOrderQuery, "CIDBT00100InBlock1", "OrdDt", request.OrderDate);
-                Set(_newOrderQuery, "CIDBT00100InBlock1", "BrnCode", request.BranchCode);
-                Set(_newOrderQuery, "CIDBT00100InBlock1", "AcntNo", request.AccountNumber);
-                Set(_newOrderQuery, "CIDBT00100InBlock1", "Pwd", request.Password);
-                Set(_newOrderQuery, "CIDBT00100InBlock1", "IsuCodeVal", request.Symbol);
-                Set(_newOrderQuery, "CIDBT00100InBlock1", "FutsOrdTpCode", request.OrderTypeCode);
-                Set(_newOrderQuery, "CIDBT00100InBlock1", "BnsTpCode", request.BuySellCode);
-                Set(_newOrderQuery, "CIDBT00100InBlock1", "AbrdFutsOrdPtnCode", request.OrderPatternCode);
-                Set(_newOrderQuery, "CIDBT00100InBlock1", "CrcyCode", request.CurrencyCode);
-                Set(_newOrderQuery, "CIDBT00100InBlock1", "OvrsDrvtOrdPrc", Format(request.Price));
-                Set(_newOrderQuery, "CIDBT00100InBlock1", "CndiOrdPrc", Format(request.ConditionPrice));
-                Set(_newOrderQuery, "CIDBT00100InBlock1", "OrdQty", Format(request.Quantity));
-                Set(_newOrderQuery, "CIDBT00100InBlock1", "PrdtCode", request.ProductCode);
-                Set(_newOrderQuery, "CIDBT00100InBlock1", "DueYymm", request.MaturityYearMonth);
-                Set(_newOrderQuery, "CIDBT00100InBlock1", "ExchCode", request.ExchangeCode);
-            }, cancellationToken, stillValid, beforeSubmit);
-        }
+            ExecuteAsync(NewOrderTrCode, request, token, stillValid, beforeSubmit);
 
         public Task<OFutureOrderResult> ModifyOrderAsync(OFutureOrderRequest request, CancellationToken cancellationToken = default) =>
-            ModifyCoreAsync(request, null, null, cancellationToken);
+            ExecuteAsync(ModifyOrderTrCode, request, cancellationToken);
 
         internal Task<OFutureOrderResult> ModifyCoreAsync(OFutureOrderRequest request, Func<bool>? stillValid,
-            Action? beforeSubmit, CancellationToken cancellationToken)
-        {
-            var validation = ValidateOrderRequest(request, requireSide: true, requireOrderPattern: true, requireOriginalOrder: true, requireProductType: false, requireQuantity: true);
-            if (validation is not null) return Task.FromResult(validation);
-            return ExecuteAsync(ModifyOrderTrCode, _modifyOrderQuery, request, () =>
-            {
-                Set(_modifyOrderQuery, "CIDBT00900InBlock1", "RecCnt", "1");
-                Set(_modifyOrderQuery, "CIDBT00900InBlock1", "OrdDt", request.OrderDate);
-                Set(_modifyOrderQuery, "CIDBT00900InBlock1", "RegBrnNo", request.BranchCode);
-                Set(_modifyOrderQuery, "CIDBT00900InBlock1", "AcntNo", request.AccountNumber);
-                Set(_modifyOrderQuery, "CIDBT00900InBlock1", "Pwd", request.Password);
-                Set(_modifyOrderQuery, "CIDBT00900InBlock1", "OvrsFutsOrgOrdNo", request.OriginalOrderNumber);
-                Set(_modifyOrderQuery, "CIDBT00900InBlock1", "IsuCodeVal", request.Symbol);
-                Set(_modifyOrderQuery, "CIDBT00900InBlock1", "FutsOrdTpCode", request.OrderTypeCode);
-                Set(_modifyOrderQuery, "CIDBT00900InBlock1", "BnsTpCode", request.BuySellCode);
-                Set(_modifyOrderQuery, "CIDBT00900InBlock1", "FutsOrdPtnCode", request.OrderPatternCode);
-                Set(_modifyOrderQuery, "CIDBT00900InBlock1", "CrcyCodeVal", request.CurrencyCode);
-                Set(_modifyOrderQuery, "CIDBT00900InBlock1", "OvrsDrvtOrdPrc", Format(request.Price));
-                Set(_modifyOrderQuery, "CIDBT00900InBlock1", "CndiOrdPrc", Format(request.ConditionPrice));
-                Set(_modifyOrderQuery, "CIDBT00900InBlock1", "OrdQty", Format(request.Quantity));
-                Set(_modifyOrderQuery, "CIDBT00900InBlock1", "OvrsDrvtPrdtCode", request.ProductCode);
-                Set(_modifyOrderQuery, "CIDBT00900InBlock1", "DueYymm", request.MaturityYearMonth);
-                Set(_modifyOrderQuery, "CIDBT00900InBlock1", "ExchCode", request.ExchangeCode);
-            }, cancellationToken, stillValid, beforeSubmit);
-        }
+            Action? beforeSubmit, CancellationToken cancellationToken) =>
+            ExecuteAsync(ModifyOrderTrCode, request, cancellationToken, stillValid, beforeSubmit);
 
         public Task<OFutureOrderResult> CancelOrderAsync(OFutureOrderRequest request, CancellationToken cancellationToken = default) =>
-            CancelCoreAsync(request, null, null, cancellationToken);
+            ExecuteAsync(CancelOrderTrCode, request, cancellationToken);
 
         internal Task<OFutureOrderResult> CancelCoreAsync(OFutureOrderRequest request,
-            Func<bool>? stillValid, Action? beforeSubmit, CancellationToken cancellationToken)
+            Func<bool>? stillValid, Action? beforeSubmit, CancellationToken cancellationToken) =>
+            ExecuteAsync(CancelOrderTrCode, request, cancellationToken, stillValid, beforeSubmit);
+
+        private static void PrepareOrderInput(IXAQueryService query, string trCode, OFutureOrderRequest request)
         {
-            var validation = ValidateOrderRequest(request, requireSide: false, requireOrderPattern: false, requireOriginalOrder: true, requireProductType: true, requireQuantity: false);
-            if (validation is not null) return Task.FromResult(validation);
-            return ExecuteAsync(CancelOrderTrCode, _cancelOrderQuery, request, () =>
+            // DevCenter / LS OpenAPI: SPACE is a literal blank, even when contract
+            // metadata is available. XAQuery still requires the account and password.
+            const string space = " ";
+            var (branch, operation) = trCode switch
             {
-                Set(_cancelOrderQuery, "CIDBT01000InBlock1", "RecCnt", "1");
-                Set(_cancelOrderQuery, "CIDBT01000InBlock1", "OrdDt", request.OrderDate);
-                Set(_cancelOrderQuery, "CIDBT01000InBlock1", "BrnNo", request.BranchCode);
-                Set(_cancelOrderQuery, "CIDBT01000InBlock1", "AcntNo", request.AccountNumber);
-                Set(_cancelOrderQuery, "CIDBT01000InBlock1", "Pwd", request.Password);
-                Set(_cancelOrderQuery, "CIDBT01000InBlock1", "IsuCodeVal", request.Symbol);
-                Set(_cancelOrderQuery, "CIDBT01000InBlock1", "OvrsFutsOrgOrdNo", request.OriginalOrderNumber);
-                Set(_cancelOrderQuery, "CIDBT01000InBlock1", "FutsOrdTpCode", request.OrderTypeCode);
-                Set(_cancelOrderQuery, "CIDBT01000InBlock1", "PrdtTpCode", request.ProductTypeCode);
-                Set(_cancelOrderQuery, "CIDBT01000InBlock1", "ExchCode", request.ExchangeCode);
-            }, cancellationToken, stillValid, beforeSubmit);
+                NewOrderTrCode => ("BrnCode", "1"),
+                ModifyOrderTrCode => ("RegBrnNo", "2"),
+                CancelOrderTrCode => ("BrnNo", "3"),
+                _ => throw new ArgumentOutOfRangeException(nameof(trCode))
+            };
+            var block = trCode + "InBlock1";
+            void Set(string field, string value) => query.SetFieldData(block, field, 0, value);
+
+            query.ClearBlockdata(block);
+            Set("RecCnt", "1");
+            Set("OrdDt", request.OrderDate);
+            Set(branch, space);
+            Set("AcntNo", request.AccountNumber);
+            Set("Pwd", request.Password);
+            Set("IsuCodeVal", request.Symbol);
+            if (trCode != NewOrderTrCode)
+                Set("OvrsFutsOrgOrdNo", request.OriginalOrderNumber.PadLeft(10, '0'));
+            Set("FutsOrdTpCode", operation);
+            Set("ExchCode", space);
+            if (trCode == CancelOrderTrCode)
+            {
+                Set("PrdtTpCode", space);
+                return;
+            }
+
+            var modify = trCode == ModifyOrderTrCode;
+            Set("BnsTpCode", request.BuySellCode);
+            Set(modify ? "FutsOrdPtnCode" : "AbrdFutsOrdPtnCode", request.OrderPatternCode);
+            Set(modify ? "CrcyCodeVal" : "CrcyCode", space);
+            Set("OvrsDrvtOrdPrc", Format(request.Price));
+            Set("CndiOrdPrc", Format(request.ConditionPrice));
+            Set("OrdQty", Format(request.Quantity));
+            Set(modify ? "OvrsDrvtPrdtCode" : "PrdtCode", space);
+            Set("DueYymm", space);
         }
 
-        private async Task<OFutureOrderResult> ExecuteAsync(string trCode, IXAQueryService query, OFutureOrderRequest request, Action populate,
+        private async Task<OFutureOrderResult> ExecuteAsync(string trCode, OFutureOrderRequest request,
             CancellationToken cancellationToken, Func<bool>? stillValid = null, Action? beforeSubmit = null)
         {
-            var validation = Validate(trCode, query);
+            var validation = ValidateOrderRequest(request, trCode);
             if (validation is not null) return validation;
 
             await _orderGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                query = GetQuery(trCode);
-                validation = Validate(trCode, query);
-                if (validation is not null) return validation;
-                var blockName = trCode + "InBlock1";
+                var query = GetQuery(trCode);
+                if (!_sessionService.IsConnected) return new(false, "Xing 세션에 연결되어 있지 않습니다.");
 
                 var pending = new Pending(query, request);
                 var requestSent = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -162,8 +137,7 @@ namespace DumbTrader.Services
                     try
                     {
                         _pending = pending;
-                        query.ClearBlockdata(blockName);
-                        populate();
+                        PrepareOrderInput(query, trCode, request);
                         if (stillValid?.Invoke() == false)
                         {
                             requestSent.TrySetCanceled();
@@ -227,50 +201,32 @@ namespace DumbTrader.Services
             }
         }
 
-        private OFutureOrderResult? Validate(string trCode, IXAQueryService query)
+        private static OFutureOrderResult? ValidateOrderRequest(OFutureOrderRequest request, string trCode)
         {
-            if (!_sessionService.IsConnected) return new OFutureOrderResult(false, "Xing 세션에 연결되어 있지 않습니다.");
-            if (string.IsNullOrWhiteSpace(query.ResFileName)) return new OFutureOrderResult(false, $"{trCode} TR 리소스가 로드되지 않았습니다.");
-            return null;
-        }
-
-        private static OFutureOrderResult? ValidateOrderRequest(
-            OFutureOrderRequest request,
-            bool requireSide,
-            bool requireOrderPattern,
-            bool requireOriginalOrder,
-            bool requireProductType,
-            bool requireQuantity)
-        {
-            if (request is null) return new OFutureOrderResult(false, "주문 정보가 없습니다.");
-            if (string.IsNullOrWhiteSpace(request.BranchCode))
-                return new(false, "지점코드 미확인 · Xing 로그인 처리점 번호를 확인할 수 없습니다.");
-            if (request.BranchCode.Length > (requireOriginalOrder ? 3 : 7) || !request.BranchCode.All(char.IsAsciiLetterOrDigit))
-                return new(false, "지점코드 형식 또는 길이 오류");
+            if (request is null) return new(false, "주문 정보가 없습니다.");
             if (string.IsNullOrWhiteSpace(request.AccountNumber)) return new(false, "계좌번호 누락");
             if (string.IsNullOrWhiteSpace(request.Password)) return new(false, "계좌 비밀번호 누락");
-            if (string.IsNullOrWhiteSpace(request.Symbol) || string.IsNullOrWhiteSpace(request.OrderTypeCode) || string.IsNullOrWhiteSpace(request.ExchangeCode))
-                return new OFutureOrderResult(false, "계약코드, 주문구분코드, 거래소코드는 필수입니다.");
-            if (requireSide && (string.IsNullOrWhiteSpace(request.BuySellCode) || string.IsNullOrWhiteSpace(request.CurrencyCode)))
-                return new OFutureOrderResult(false, "매수/매도 코드와 통화코드는 필수입니다.");
-            if (requireOrderPattern && string.IsNullOrWhiteSpace(request.OrderPatternCode))
-                return new OFutureOrderResult(false, "주문유형 코드는 필수입니다.");
-            if (requireOriginalOrder && string.IsNullOrWhiteSpace(request.OriginalOrderNumber))
-                return new OFutureOrderResult(false, "원주문번호는 필수입니다.");
-            if (requireProductType && string.IsNullOrWhiteSpace(request.ProductTypeCode))
-                return new OFutureOrderResult(false, "상품유형 코드는 필수입니다.");
-            if (requireSide && (string.IsNullOrWhiteSpace(request.ProductCode) || string.IsNullOrWhiteSpace(request.MaturityYearMonth)))
-                return new OFutureOrderResult(false, "상품코드와 만기월은 필수입니다.");
-            if (requireQuantity && request.Quantity <= 0)
-                return new OFutureOrderResult(false, "주문 수량은 0보다 커야 합니다.");
+            if (string.IsNullOrWhiteSpace(request.Symbol)) return new(false, "계약코드 누락");
+            if (!DateOnly.TryParseExact(request.OrderDate, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+                return new(false, "주문일자 형식 오류");
+            if (trCode != NewOrderTrCode &&
+                (request.OriginalOrderNumber is not { Length: > 0 and <= 10 } ||
+                 !long.TryParse(request.OriginalOrderNumber, NumberStyles.None, CultureInfo.InvariantCulture, out var number) || number <= 0))
+                return new(false, "원주문번호 누락 또는 형식 오류");
+            if (trCode == CancelOrderTrCode) return null;
+            if (request.BuySellCode is not ("1" or "2")) return new(false, "매수/매도 코드 오류");
+            if (request.OrderPatternCode != "2" && !(trCode == NewOrderTrCode && request.OrderPatternCode == "1"))
+                return new(false, "지원하지 않는 주문유형 코드입니다.");
+            if (request.Quantity <= 0) return new(false, "주문 수량은 0보다 커야 합니다.");
             if (!double.IsFinite(request.Price) || !double.IsFinite(request.ConditionPrice))
-                return new OFutureOrderResult(false, "주문 가격이 올바르지 않습니다.");
+                return new(false, "주문 가격이 올바르지 않습니다.");
             return null;
         }
 
-        private IXAQueryService CreateQuery(string path, XA_DATASETLib._IXAQueryEvents_ReceiveDataEventHandler callback)
+        private IXAQueryService CreateQuery(string trCode, XA_DATASETLib._IXAQueryEvents_ReceiveDataEventHandler callback)
         {
-            var trCode = Path.GetFileNameWithoutExtension(path);
+            // XAQuery can leave ResFileName empty after a successful LoadFromResFile.
+            var path = XingTrResource.ResourcePath(trCode);
             var query = _createQuery();
             if (!query.LoadFromResFile(path))
                 throw new InvalidOperationException($"해외선물 주문 TR 리소스 로드 실패: {path}");
@@ -302,19 +258,13 @@ namespace DumbTrader.Services
         private void ReplaceQuery(string trCode, IXAQueryService expectedQuery)
         {
             if (!ReferenceEquals(GetQuery(trCode), expectedQuery)) return;
-            var path = trCode switch
-            {
-                NewOrderTrCode => "Res\\CIDBT00100.res",
-                ModifyOrderTrCode => "Res\\CIDBT00900.res",
-                _ => "Res\\CIDBT01000.res"
-            };
             var callback = trCode switch
             {
                 NewOrderTrCode => (XA_DATASETLib._IXAQueryEvents_ReceiveDataEventHandler)ReceiveNewOrderData,
                 ModifyOrderTrCode => ReceiveModifyOrderData,
                 _ => ReceiveCancelOrderData
             };
-            var replacement = CreateQuery(path, callback);
+            var replacement = CreateQuery(trCode, callback);
             switch (trCode)
             {
                 case NewOrderTrCode: _newOrderQuery = replacement; break;
@@ -352,8 +302,6 @@ namespace DumbTrader.Services
             pending.Result.TrySetResult(new(result, message, result ? orderNumber : ""));
         }
 
-        private static void Set(IXAQueryService query, string block, string field, string value)
-            => query.SetFieldData(block, field, 0, value ?? string.Empty);
         private static string Format(long value) => value.ToString(CultureInfo.InvariantCulture);
         private static string Format(double value) => value.ToString("0.################", CultureInfo.InvariantCulture);
     }

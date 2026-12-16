@@ -332,7 +332,7 @@ public sealed class XingQueryExecutor : IDisposable
             var query = owner._createQuery();
             try
             {
-                if (!query.LoadFromResFile(Path.Combine(AppContext.BaseDirectory, "Res", Code + ".res")))
+                if (!query.LoadFromResFile(XingTrResource.ResourcePath(Code)))
                     throw new XingQueryException("resource_error", $"{Code} 조회 리소스를 로드하지 못했습니다.");
                 return _query = query;
             }

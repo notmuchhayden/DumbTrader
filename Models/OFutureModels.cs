@@ -330,6 +330,8 @@ namespace DumbTrader.Models
     }
 
     /// <summary>해외선물 신규/정정/취소 주문 입력에 사용하는 TR 공통 필드.</summary>
+    // Legacy callers may provide BranchCode, OrderTypeCode and contract metadata.
+    // The order TR determines the operation and reserved SPACE fields at dispatch.
     public sealed class OFutureOrderRequest
     {
         public string OrderDate { get; set; } = DateTime.Now.ToString("yyyyMMdd");

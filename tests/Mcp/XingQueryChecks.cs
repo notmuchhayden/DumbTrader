@@ -43,7 +43,7 @@ internal static class XingQueryChecks
                     foreach (var code in Resources)
                     {
                         using var query = new XAQueryService();
-                        Check(query.LoadFromResFile(Path.Combine(AppContext.BaseDirectory, "Res", code + ".res")), $"Xing COM resource load for {code}");
+                        Check(query.LoadFromResFile(XingTrResource.ResourcePath(code)), $"Xing COM resource load for {code}");
                     }
                     Console.WriteLine($"Xing COM loaded {Resources.Length} resources without a broker session.");
                 }).Task;
@@ -100,7 +100,7 @@ internal static class XingQueryChecks
 
     private static readonly string[] Resources = ["t1101", "t8407", "t1302", "t8410", "t8430", "o3101", "o3103", "o3104",
         "o3105", "o3106", "o3107", "o3108", "CSPAQ12300", "CFOBQ10500", "CIDBQ03000", "FOCCQ33600", "t1702", "t1901", "t1405",
-        "t1452", "t8412", "t0424", "t0425", "CSPAT00800", "CIDBQ01500", "CIDBQ01800", "CSPAT00600", "CIDBT00100"];
+        "t1452", "t8412", "t0424", "t0425", "CSPAT00700", "CSPAT00800", "CIDBQ01500", "CIDBQ01800", "CSPAT00600", "CIDBT00100", "CIDBT00900", "CIDBT01000"];
 
     private static void VerifyResourceDirectory()
     {
@@ -257,41 +257,57 @@ internal static class XingQueryChecks
     private static async Task FutureOrderChecksAsync(Dispatcher dispatcher, CancellationToken token)
     {
         var session = DispatchProxy.Create<IXASessionService, SessionProxy>();
-        var login = (SessionProxy)session;
         var broker = new FakeBroker();
         var log = new LoggingService();
         var service = await dispatcher.InvokeAsync(() => new OFutureOrderService(session, log,
             new XingTrQuerySchedulerService(), broker.CreateQuery)).Task;
         var request = new OFutureOrderRequest
         {
-            AccountNumber = "1234567890", Password = "8765", Symbol = "HMHZ26", ProductCode = "001",
-            OrderTypeCode = "1", OrderPatternCode = "2", CurrencyCode = "HKD", ExchangeCode = "HKEX",
-            MaturityYearMonth = "202612", BuySellCode = "2", Price = 21000, Quantity = 1, ProductTypeCode = "1"
+            OrderDate = "20261216", AccountNumber = "1234567890", Symbol = "HMHZ26",
+            OrderPatternCode = "2", BuySellCode = "2", Price = 21000, Quantity = 1
         };
-        request.BranchCode = XingSupervisorBroker.FutureBranch(session);
         var missing = await service.PlaceOrderAsync(request, token);
         var blocked = XingSupervisorBroker.FutureDispatch(false, missing, "CIDBT00100");
-        Check(!blocked.Attempted && blocked.Reason!.Contains("지점코드") && !broker.TryTake(), "missing branch blocks before send");
+        Check(!blocked.Attempted && blocked.Reason!.Contains("비밀번호") && !broker.TryTake(), "missing password blocks before send");
+        request.Password = "8765";
+        Check(!(await service.CancelOrderAsync(request, token)).Success && !broker.TryTake(), "cancel requires original order");
 
-        login.Branch = " 007 ";
-        request.BranchCode = XingSupervisorBroker.FutureBranch(session);
         var place = service.PlaceOrderAsync(request, token);
         var sent = await broker.NextAsync(token);
-        Check(sent.Code == "CIDBT00100" && sent.Input["BrnCode"] == "007", "preserve session branch zeros");
+        var common = new Dictionary<string, string>
+        {
+            ["RecCnt"] = "1", ["OrdDt"] = "20261216", ["AcntNo"] = "1234567890", ["Pwd"] = "8765",
+            ["IsuCodeVal"] = "HMHZ26", ["ExchCode"] = " "
+        };
+        var priced = new Dictionary<string, string>(common)
+        {
+            ["BnsTpCode"] = "2", ["OvrsDrvtOrdPrc"] = "21000", ["CndiOrdPrc"] = "0", ["OrdQty"] = "1", ["DueYymm"] = " "
+        };
+        Check(sent.Code == "CIDBT00100" && sent.Input.Count == 16 && !sent.Input.Except(new Dictionary<string, string>(priced)
+        {
+            ["BrnCode"] = " ", ["FutsOrdTpCode"] = "1", ["AbrdFutsOrdPtnCode"] = "2", ["CrcyCode"] = " ", ["PrdtCode"] = " "
+        }).Any(), "new order without login branch uses SPACE and retains COM credentials");
         await dispatcher.InvokeAsync(() => sent.Query.Respond("CIDBT00100OutBlock2", new() { ["OvrsFutsOrdNo"] = "000123" })).Task;
         Check(XingSupervisorBroker.FutureDispatch(true, await place, sent.Code).BrokerNumber == "123", "new order receipt");
-        var original = new SupervisorBrokerOrder(request.Symbol, "123", SupervisorOrderSide.Buy, 1, 21000, 1, null)
-            { RegisteredBranch = "032" };
-        login.Branch = "009";
-        Check(XingSupervisorBroker.FutureBranch(session, original with { RegisteredBranch = "" }) == "009",
-            "missing original registration uses current session, not prior login");
-        request.OriginalOrderNumber = original.Number;
-        request.BranchCode = "1234567";
-        Check(!(await service.ModifyOrderAsync(request, token)).Success && !broker.TryTake(), "no branch truncation");
-        request.BranchCode = XingSupervisorBroker.FutureBranch(session, original);
+        request.OriginalOrderNumber = "123";
+        request.OrderPatternCode = "1";
+        Check(!(await service.ModifyOrderAsync(request, token)).Success && !broker.TryTake(), "only limit modification supported");
+        request.OrderPatternCode = "2";
+        // Older callers may supply metadata. It must never override SPACE or the operation.
+        request.BranchCode = "032";
+        request.OrderTypeCode = "1";
+        request.CurrencyCode = "HKD";
+        request.ExchangeCode = "HKEX";
+        request.ProductCode = "001";
+        request.ProductTypeCode = "1";
+        request.MaturityYearMonth = "202612";
         var modify = service.ModifyOrderAsync(request, token);
         var mod = await broker.NextAsync(token);
-        Check(mod.Code == "CIDBT00900" && mod.Input["RegBrnNo"] == "032", "modify uses original branch");
+        Check(mod.Code == "CIDBT00900" && mod.Input.Count == 17 && !mod.Input.Except(new Dictionary<string, string>(priced)
+        {
+            ["RegBrnNo"] = " ", ["FutsOrdTpCode"] = "2", ["FutsOrdPtnCode"] = "2", ["CrcyCodeVal"] = " ",
+            ["OvrsDrvtPrdtCode"] = " ", ["OvrsFutsOrgOrdNo"] = "0000000123"
+        }).Any(), "modify uses operation 2, SPACE and original order");
         await dispatcher.InvokeAsync(() =>
         {
             mod.Query.Callback("Message")!.DynamicInvoke(false, "12345", "정정 거절 1234567890 8765");
@@ -303,13 +319,16 @@ internal static class XingQueryChecks
             !reason.Contains(request.Password), "receipt failure, message and redaction");
         var cancel = service.CancelOrderAsync(request, token);
         var can = await broker.NextAsync(token);
-        Check(can.Code == "CIDBT01000" && can.Input["BrnNo"] == "032", "cancel uses original branch");
+        Check(can.Code == "CIDBT01000" && can.Input.Count == 10 && !can.Input.Except(new Dictionary<string, string>(common)
+        {
+            ["BrnNo"] = " ", ["FutsOrdTpCode"] = "3", ["PrdtTpCode"] = " ", ["OvrsFutsOrgOrdNo"] = "0000000123"
+        }).Any(), "cancel uses operation 3, SPACE and no price, side or quantity");
         await dispatcher.InvokeAsync(() => can.Query.Callback("Message")!.DynamicInvoke(true, "-99", "취소 불가 8765")).Task;
         var rejected = await cancel.WaitAsync(TimeSpan.FromSeconds(2), token);
         Check(!rejected.Success && rejected.Message.Contains("-99") && rejected.Message.Contains("취소 불가") &&
             !rejected.Message.Contains(request.Password) && log.Logs.All(x => !x.Contains(request.Password) &&
             !x.Contains(request.AccountNumber)), "system error completes correct request without timeout or secrets");
-        Console.WriteLine("Future branch mapping, validation, receipts and redacted rejection messages passed.");
+        Console.WriteLine("Future order inputs, validation, receipts and redacted rejection messages passed.");
     }
 
     private static async Task OrderPacingAsync(CancellationToken token)
@@ -1029,6 +1048,11 @@ internal static class XingQueryChecks
         catch (XingQueryException error) when (error.Code == "response_error" && error.InnerException is InvalidOperationException) { }
 
         var posProxy = DispatchProxy.Create<IXAQueryService, QueryProxy>();
+        posProxy.LoadFromResFile(Path.Combine(AppContext.BaseDirectory, "Res", "CIDBQ01500.res"));
+        AccountBalanceService.PrepareFutureHoldingsInput(posProxy, account.Number, "1234", "20261209");
+        var balance = ((QueryProxy)posProxy).Input;
+        Check(balance.Count == 7 && balance["BalTpCode"] == "1" && balance["FcmAcntNo"] == " " &&
+            balance["AcntNo"] == account.Number && balance["QryDt"] == "20261209", "CIDBQ01500 aggregate positions");
         ((QueryProxy)posProxy).Output["CIDBQ01500OutBlock1"] = [new() { ["AcntNo"] = "" }];
         ((QueryProxy)posProxy).Output["CIDBQ01500OutBlock2"] =
         [
@@ -1043,14 +1067,19 @@ internal static class XingQueryChecks
         ordProxy.LoadFromResFile(Path.Combine(AppContext.BaseDirectory, "Res", "CIDBQ01800.res"));
         var tradeDay = new DateOnly(2026, 12, 9);
         XingSupervisorBroker.PrepareFutureOrdersInput(ordProxy, account, "1234", tradeDay);
+        var history = ((QueryProxy)ordProxy).Input;
+        Check(history.Count == 11 && history["OrdDt"] == "20261209" && history["AcntNo"] == account.Number &&
+            history["IsuCodeVal"] == " " && history["ThdayTpCode"] == " " && history["QryTpCode"] == "2" &&
+            history["OrdStatCode"] == "0" && history["BnsTpCode"] == "0" && history["OrdPtnCode"] == "00" &&
+            history["OvrsDrvtFnoTpCode"] == "A", "CIDBQ01800 chronological history with all orders and symbols");
         ((QueryProxy)ordProxy).Output["CIDBQ01800OutBlock1"] = [new() { ["AcntNo"] = account.Number }];
         ((QueryProxy)ordProxy).Output["CIDBQ01800OutBlock2"] =
         [
             new() { ["OrdDt"] = "", ["IsuCodeVal"] = "", ["OvrsFutsOrdNo"] = "", ["BnsTpCode"] = "", ["OrdQty"] = "", ["OvrsDrvtOrdPrc"] = "", ["UnercQty"] = "", ["OrdTime"] = "" },
-            new() { ["OrdDt"] = "20261209", ["IsuCodeVal"] = "LHCZ26", ["OvrsFutsOrdNo"] = "00012", ["BnsTpCode"] = "2", ["OrdQty"] = "1", ["OvrsDrvtOrdPrc"] = "85.10", ["UnercQty"] = "1", ["OrdTime"] = "221500", ["RegBrnNo"] = "032" }
+            new() { ["OrdDt"] = "20261209", ["IsuCodeVal"] = "LHCZ26", ["OvrsFutsOrdNo"] = "00012", ["BnsTpCode"] = "2", ["OrdQty"] = "1", ["OvrsDrvtOrdPrc"] = "85.10", ["UnercQty"] = "1", ["OrdTime"] = "221500" }
         ];
         var parsedOrd = XingSupervisorBroker.ParseFutureOrdersPage(ordProxy, account, tradeDay);
-        Check(parsedOrd.Rows is [{ Symbol: "LHCZ26", Number: "12", Side: SupervisorOrderSide.Buy, Remaining: 1, RegisteredBranch: "032" }],
+        Check(parsedOrd.Rows is [{ Symbol: "LHCZ26", Number: "12", Side: SupervisorOrderSide.Buy, Remaining: 1 }],
             "CIDBQ01800 ignores blank rows and parses active futures orders");
 
         var monthPairs = new (string Code, string Expected)[]
@@ -1167,7 +1196,6 @@ internal static class XingQueryChecks
     public class SessionProxy : DispatchProxy
     {
         private readonly Dictionary<string, Delegate?> _handlers = [];
-        internal string Branch { get; set; } = "";
         internal string[] Accounts { get; set; } = [];
         internal bool Connected { get; set; } = true;
         internal (string Host, int Port)? LastConnected { get; private set; }
@@ -1179,7 +1207,6 @@ internal static class XingQueryChecks
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             var name = targetMethod!.Name;
-            if (name == "GetProcBranchNo") return Branch;
             if (name == "get_IsConnected") return Connected;
             if (name == "Connect") { LastConnected = ((string)args![0]!, (int)args[1]!); return true; }
             if (name == "GetAccountListCount") return Accounts.Length;
@@ -1224,6 +1251,7 @@ internal static class XingQueryChecks
     {
         private string _code = "";
         private readonly Dictionary<string, string> _input = [];
+        internal IReadOnlyDictionary<string, string> Input => _input;
         private readonly Dictionary<string, Delegate> _handlers = [];
         internal FakeBroker Broker { get; set; } = null!;
         internal bool IsNext { get; set; }
@@ -1242,8 +1270,12 @@ internal static class XingQueryChecks
         {
             switch (targetMethod!.Name)
             {
-                case "LoadFromResFile": _code = System.IO.Path.GetFileNameWithoutExtension((string)args![0]!); return true;
-                case "get_ResFileName": return _code + ".res";
+                case "LoadFromResFile":
+                    var path = (string)args![0]!;
+                    _code = Path.GetFileNameWithoutExtension(path);
+                    Check(path == Path.Combine(AppContext.BaseDirectory, "Res", _code + ".res"), "absolute app TR path");
+                    return true;
+                case "get_ResFileName": return string.Empty; // Observed with XAQuery even after successful load.
                 case "ClearBlockdata": _input.Clear(); return null;
                 case "SetFieldData":
                     var blockName = (string)args![0]!;

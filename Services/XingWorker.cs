@@ -137,7 +137,6 @@ internal sealed class XingWorker(Dispatcher owner, StreamWriter output)
             return null;
         }
         if (handle.Retired) throw new ObjectDisposedException("Xing");
-        if (call.Method == "GetProcBranchNo" && !_loggedIn) return string.Empty;
         if (call.Method == "rate" && handle.Target is IXAQueryService rate)
         {
             var code = call.Args[0].GetString()!;

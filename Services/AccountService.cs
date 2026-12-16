@@ -101,7 +101,7 @@ namespace DumbTrader.Services
                 try
                 {
                     var feed = XingBridge.Real();
-                    if (!feed.LoadFromResFile(feed is XARealService or XingProxy ? XingTrInventory.FeedPath(code, null, "ordno") : $"Res\\{code}.res"))
+                    if (!feed.LoadFromResFile(feed is XARealService or XingProxy ? XingTrInventory.FeedPath(code, null, "ordno") : XingTrResource.ResourcePath(code)))
                     {
                         _loggingService.Log($"주식 주문 실시간 리소스 로드 실패 ({code})");
                         continue;

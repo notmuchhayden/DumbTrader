@@ -17,9 +17,12 @@ internal sealed record XingTrResource(string Kind, string Code, string Title, Xi
 
     static XingTrResource() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
+    internal static string ResourcePath(string code) =>
+        Path.Combine(AppContext.BaseDirectory, "Res", code + ".res");
+
     internal static XingTrResource Load(string code)
     {
-        var file = new FileInfo(Path.Combine(AppContext.BaseDirectory, "Res", code + ".res"));
+        var file = new FileInfo(ResourcePath(code));
         var modified = file.LastWriteTimeUtc;
         var length = file.Length;
         if (Resources.TryGetValue(code, out var cached) && cached.LastWriteUtc == modified && cached.Length == length)

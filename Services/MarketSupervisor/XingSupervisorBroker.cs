@@ -219,9 +219,9 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
     private async Task<IReadOnlyDictionary<string, SupervisorPosition>> ReadFuturePositionsAsync(SupervisorAccount account,
         string password, DateOnly date, long epoch, XingRequestPriority priority, CancellationToken token)
     {
-        var pages = await PagesAsync("CIDBQ01500", epoch, (q, _) => XingTrInput.Set(q, "CIDBQ01500InBlock1",
-            ("RecCnt", "1"), ("AcntTpCode", "1"), ("AcntNo", account.Number), ("Pwd", password),
-            ("QryDt", DateKey(date)), ("FcmAcntNo", "")), q => ParseFuturePositionsPage(q, account),
+        var pages = await PagesAsync("CIDBQ01500", epoch,
+            (q, _) => AccountBalanceService.PrepareFutureHoldingsInput(q, account.Number, password, DateKey(date)),
+            q => ParseFuturePositionsPage(q, account),
             token, priority).ConfigureAwait(false);
         return Positions(pages.SelectMany(page => page));
     }
@@ -257,8 +257,9 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
 
     internal static void PrepareFutureOrdersInput(IXAQueryService q, SupervisorAccount account, string password, DateOnly date) =>
         XingTrInput.Set(q, "CIDBQ01800InBlock1",
-            ("RecCnt", "1"), ("AcntNo", account.Number), ("Pwd", password), ("OrdDt", DateKey(date)),
-            ("ThdayTpCode", "0"), ("OrdStatCode", "0"), ("BnsTpCode", "0"), ("QryTpCode", "0"));
+            ("RecCnt", "1"), ("AcntNo", account.Number), ("Pwd", password), ("IsuCodeVal", " "),
+            ("OrdDt", DateKey(date)), ("ThdayTpCode", " "), ("OrdStatCode", "0"), ("BnsTpCode", "0"),
+            ("QryTpCode", "2"), ("OrdPtnCode", "00"), ("OvrsDrvtFnoTpCode", "A"));
 
     internal static (SupervisorBrokerOrder[] Rows, string? Continuation) ParseFutureOrdersPage(
         IXAQueryService q, SupervisorAccount account, DateOnly date)
@@ -273,10 +274,9 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
             var number = Text(q, block, "OvrsFutsOrdNo", i);
             var remaining = OptionalInteger(q, block, "UnercQty", i);
             if ((symbol.Length == 0 || number.TrimStart('0').Length == 0) && remaining == 0) return null;
-            var order = Order(symbol, number, Text(q, block, "BnsTpCode", i), OptionalInteger(q, block, "OrdQty", i),
+            return Order(symbol, number, Text(q, block, "BnsTpCode", i), OptionalInteger(q, block, "OrdQty", i),
                 OptionalDecimal(q, block, "OvrsDrvtOrdPrc", i), remaining,
                 KoreaTime(date, Text(q, block, "OrdTime", i)));
-            return order is null ? null : order with { RegisteredBranch = Text(q, block, "RegBrnNo", i) };
         }).OfType<SupervisorBrokerOrder>().ToArray();
         return (rows, NextBlockB(q));
     }

@@ -581,14 +581,6 @@ internal sealed partial class XingSupervisorBroker
             .SingleOrDefaultAsync(value => value.Symbol == symbol, token).ConfigureAwait(false);
     }
 
-    internal static string FutureBranch(IXASessionService session, SupervisorBrokerOrder? original = null)
-    {
-        // The original registration belongs to the account-checked CIDBQ01800 row.
-        // Never infer a branch from the account number or another contract.
-        if (!string.IsNullOrWhiteSpace(original?.RegisteredBranch)) return original.RegisteredBranch.Trim();
-        return session.GetProcBranchNo()?.Trim() ?? "";
-    }
-
     internal static SupervisorDispatch FutureDispatch(bool attempted, OFutureOrderResult result, string code)
     {
         if (attempted && result.Success && long.TryParse(result.OrderNumber, out var number) && number > 0)
@@ -623,16 +615,16 @@ internal sealed partial class XingSupervisorBroker
         }
 
         var row = await ResolveFutureContractAsync(instrument.Symbol, token).ConfigureAwait(false);
+        // Keep the contract identity and risk currency checks independent of the
+        // reserved SPACE fields in the order TR.
         if (row is null || FutureInstrument(row)?.Id != instrument.Id || row.CurrencyCode != quote.Currency ||
-            string.IsNullOrWhiteSpace(row.ProductCode) || instrument.ContractMonth is null)
-            return new(false, null, "CIDBT00100 · 계약 원장, 통화, 상품코드 또는 만기월 불일치");
+            instrument.ContractMonth is null)
+            return new(false, null, "CIDBT00100 · 계약 원장, 통화 또는 만기월 불일치");
         var requestFuture = new OFutureOrderRequest
         {
-            BranchCode = FutureBranch(session),
             OrderDate = DateKey(account.TradeDay), AccountNumber = account.Account.Number, Password = password,
-            Symbol = instrument.Symbol, ExchangeCode = instrument.Exchange, CurrencyCode = quote.Currency,
-            ProductCode = row.ProductCode, ProductTypeCode = "1", MaturityYearMonth = instrument.ContractMonth.Replace("-", ""),
-            OrderTypeCode = "1", OrderPatternCode = "2", BuySellCode = order.Side == SupervisorOrderSide.Buy ? "2" : "1",
+            Symbol = instrument.Symbol, OrderPatternCode = "2",
+            BuySellCode = order.Side == SupervisorOrderSide.Buy ? "2" : "1",
             Price = (double)order.LimitPrice, Quantity = order.Quantity
         };
         var dispatch = await Application.Current.Dispatcher.InvokeAsync(
@@ -669,15 +661,8 @@ internal sealed partial class XingSupervisorBroker
         if (row is null) return new(false, "CIDBT01000 · 계약 원장 미확인");
         var cancelReq = new OFutureOrderRequest
         {
-            BranchCode = FutureBranch(session, pendingOrder),
-            OrderDate = DateKey(account.TradeDay),
-            AccountNumber = account.Account.Number,
-            Password = password,
-            Symbol = instrument.Symbol,
-            OriginalOrderNumber = pendingOrder.Number,
-            OrderTypeCode = "1",
-            ProductTypeCode = "1",
-            ExchangeCode = instrument.Exchange
+            OrderDate = DateKey(account.TradeDay), AccountNumber = account.Account.Number, Password = password,
+            Symbol = instrument.Symbol, OriginalOrderNumber = pendingOrder.Number
         };
         var futCancelTask = await Application.Current.Dispatcher.InvokeAsync(
             () => futures.CancelCoreAsync(cancelReq, Current, null, token),
@@ -713,26 +698,14 @@ internal sealed partial class XingSupervisorBroker
         }
 
         var row = await ResolveFutureContractAsync(instrument.Symbol, token).ConfigureAwait(false);
-        if (row is null || string.IsNullOrWhiteSpace(row.ProductCode) || instrument.ContractMonth is null)
-            return new(false, null, "CIDBT00900 · 계약 원장, 상품코드 또는 만기월 미확인");
+        if (row is null || FutureInstrument(row)?.Id != instrument.Id || instrument.ContractMonth is null)
+            return new(false, null, "CIDBT00900 · 계약 원장 또는 만기월 불일치");
         var modReq = new OFutureOrderRequest
         {
-            BranchCode = FutureBranch(session, pendingOrder),
-            OrderDate = DateKey(account.TradeDay),
-            AccountNumber = account.Account.Number,
-            Password = password,
-            OriginalOrderNumber = pendingOrder.Number,
-            Symbol = instrument.Symbol,
-            ExchangeCode = instrument.Exchange,
-            CurrencyCode = quote.Currency,
-            ProductCode = row.ProductCode,
-            ProductTypeCode = "1",
-            MaturityYearMonth = instrument.ContractMonth.Replace("-", ""),
-            OrderTypeCode = "1",
-            OrderPatternCode = "2",
+            OrderDate = DateKey(account.TradeDay), AccountNumber = account.Account.Number, Password = password,
+            OriginalOrderNumber = pendingOrder.Number, Symbol = instrument.Symbol, OrderPatternCode = "2",
             BuySellCode = pendingOrder.Side == SupervisorOrderSide.Buy ? "2" : "1",
-            Price = (double)newLimitPrice,
-            Quantity = pendingOrder.Remaining
+            Price = (double)newLimitPrice, Quantity = pendingOrder.Remaining
         };
         var futModTask = await Application.Current.Dispatcher.InvokeAsync(
             () => futures.ModifyCoreAsync(modReq, Current, Mark, token),

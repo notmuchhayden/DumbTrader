@@ -238,7 +238,7 @@ internal static class ScalpingChecks
         var refusedRow = new ScalpMonitorRow(new SupervisorStore(Path.Combine(folder, "reject.db")).ReadScalps([account]).Single());
         Check(refusedRow is { Category:"증권사 거부", Reason:reason } && refusedRow.Details.Contains(reason),
             "persist TC2 rejection reason across restart");
-        const string localIssue = "CIDBT00100 · 지점코드 미확인";
+        const string localIssue = "CIDBT00100 · 계약코드 누락";
         var local = new ScalpMonitorRow(new(signal, [entry with { BrokerNumber=null, State="unsent", LastOrderIssue=localIssue }]));
         Check(local.Unsent && local.Reason == localIssue && local.Details.Contains(localIssue),
             "distinguish validation failure from broker rejection");
