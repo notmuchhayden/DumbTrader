@@ -12,6 +12,7 @@ internal sealed record SupervisorSubmission(string AccountKey, string Instrument
     public string? SourceHash { get; init; }
     public DateTimeOffset? PlanIssuedAt { get; init; }
     public string? SignalId { get; init; }
+    public string? LastOrderIssue { get; init; }
     // Unlike SignalId (entry deduplication), this key also travels with every exit attempt.
     public string? ScalpTradeId { get; init; }
     public ScalpFill[] ScalpFills { get; init; } = [];

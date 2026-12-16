@@ -71,14 +71,14 @@ internal static class ScalpingChecks
             Interlocked.Increment(ref Sent);
             return Task.FromResult(new SupervisorDispatch(true,Holding ? "456" : "123"));
         }
-        public Task<bool> CancelAsync(SupervisorAccountState account,SupervisorInstrument item,SupervisorBrokerOrder order,
+        public Task<SupervisorCancel> CancelAsync(SupervisorAccountState account,SupervisorInstrument item,SupervisorBrokerOrder order,
             Func<bool> current,CancellationToken token)
         {
             Check(current() && Pending && order.Remaining==2 && Sent==0,"cancel first");
             Pending=false;
             if (RevealOnCancel) Holding=true;
             Interlocked.Increment(ref Cancelled);
-            return Task.FromResult(true);
+            return Task.FromResult(new SupervisorCancel(true));
         }
         public Task<SupervisorPlan[]> PlanAsync(SupervisorAccountState state, SupervisorUniverse universe, CancellationToken token)
         {
@@ -229,6 +229,19 @@ internal static class ScalpingChecks
         Check(new ScalpMonitorRow(trade with { Signal=signal with { TickValue=0 } }).Realized==null,"missing tick data");
         Check(new ScalpMonitorRow(trade with { Signal=signal with { Market="Stock",Direction=1,Currency="KRW" } }).Realized==-0.5m,
             "long stock realized loss");
+        var rejectionStore = new SupervisorStore(Path.Combine(folder, "reject.db"));
+        rejectionStore.SaveSignalCheck(new(Guid.NewGuid(),1,now,now,now,"접수"),signal);
+        var refused = rejectionStore.ReserveSignal(entry)!;
+        const string reason = "TC2 거부 1001 · 주문 조건 확인";
+        Check(rejectionStore.ApplyNotice(refused,fill with { Code="TC2", Rejected=true, Execution="",
+            Quantity=0, Price=0, RejectionReason=reason }), "accept matched TC2 rejection");
+        var refusedRow = new ScalpMonitorRow(new SupervisorStore(Path.Combine(folder, "reject.db")).ReadScalps([account]).Single());
+        Check(refusedRow is { Category:"증권사 거부", Reason:reason } && refusedRow.Details.Contains(reason),
+            "persist TC2 rejection reason across restart");
+        const string localIssue = "CIDBT00100 · 지점코드 미확인";
+        var local = new ScalpMonitorRow(new(signal, [entry with { BrokerNumber=null, State="unsent", LastOrderIssue=localIssue }]));
+        Check(local.Unsent && local.Reason == localIssue && local.Details.Contains(localIssue),
+            "distinguish validation failure from broker rejection");
         var stockSignal = signal with { Id="stock-entry", Instrument=Stock.Id, Market="Stock", Currency="KRW", Direction=1 };
         var journal = new SupervisorStore(Path.Combine(folder,"stock-amounts.db"));
         journal.SaveSignalCheck(new(Guid.NewGuid(),1,now,now,now,"접수"),stockSignal);

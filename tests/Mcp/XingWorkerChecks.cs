@@ -58,6 +58,7 @@ internal static class XingWorkerChecks
         var disconnected = false;
         session.AddDisconnectEventHandler(()=>disconnected=true);
         Check(!session.IsConnected && XingBridge.Host(session)==null,"worker must start offline");
+        Check(session.GetProcBranchNo() == "", "offline session cannot return a branch");
         using var worker = Process.GetProcessById(bridge.Call(0, "ping").GetInt32());
         const uint userObjects = 1;
         var baseline = GetGuiResources(worker.Handle, userObjects);

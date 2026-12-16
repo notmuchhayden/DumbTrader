@@ -178,6 +178,17 @@ internal sealed class SupervisorOrderManager(SupervisorStore store, LoggingServi
         if (matched is null || matched.Remaining <= 0)
             return (storedOrder, null);
 
+        (SupervisorSubmission, string) RecordIssue(string reason, SupervisorSubmission order)
+        {
+            var updated = order with { LastOrderIssue = reason };
+            if (updated != storedOrder)
+            {
+                store.RecordOrder(updated);
+                log.Log($"[AI 운용 미체결 관리] {instrument.Symbol} · {reason}");
+            }
+            return (updated, reason);
+        }
+
         var settings = rawSettings.Normalize();
         var ageSeconds = (now - (matched.SubmittedAt ?? storedOrder.At)).TotalSeconds;
         var isEntry = storedOrder.Opening || !account.Incomplete && storedOrder.ScalpTradeId == null &&
@@ -195,8 +206,8 @@ internal sealed class SupervisorOrderManager(SupervisorStore store, LoggingServi
             if (remaining <= 0 || remaining > matched.Quantity) return (storedOrder,null);
             var cancelled = await broker.CancelAsync(account, instrument, matched with { Remaining=remaining },
                 stillCurrent, token).ConfigureAwait(false);
-            if (!cancelled)
-                return (storedOrder, "진입 취소 미확인 · 미체결 재조회 대기");
+            if (!cancelled.Success)
+                return RecordIssue("진입 취소 미확인 · " + (cancelled.Reason ?? "미체결 재조회 대기"), storedOrder);
 
             var updated = storedOrder with { State = "cancelled", BrokerNumber = matched.Number };
             store.RecordOrder(updated);
@@ -231,13 +242,14 @@ internal sealed class SupervisorOrderManager(SupervisorStore store, LoggingServi
             if (snapped > 0 && snapped != matched.Price)
             {
                 var mod = await broker.ModifyAsync(account, quote, matched, snapped, stillCurrent, token).ConfigureAwait(false);
+                if (!mod.Attempted && mod.Reason != null)
+                    return RecordIssue($"청산 정정 미전송 · {mod.Reason}", storedOrder);
                 if (mod.Attempted)
                 {
                     if (string.IsNullOrWhiteSpace(mod.BrokerNumber))
                     {
                         var unconfirmed = storedOrder with { ReplaceAttempts = storedOrder.ReplaceAttempts + 1, At = now };
-                        store.RecordOrder(unconfirmed);
-                        return (unconfirmed, "청산 정정 미확인 · 미체결 재조회 대기");
+                        return RecordIssue("청산 정정 미확인 · " + (mod.Reason ?? "미체결 재조회 대기"), unconfirmed);
                     }
                     var previous = matched.Number.TrimStart('0');
                     var updated = storedOrder with

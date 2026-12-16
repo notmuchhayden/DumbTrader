@@ -27,6 +27,7 @@ internal sealed record SupervisorPosition(string Symbol, long LongQuantity, long
 internal sealed record SupervisorBrokerOrder(string Symbol, string Number, SupervisorOrderSide Side, long Quantity,
     decimal Price, long Remaining, DateTimeOffset? SubmittedAt)
 {
+    internal string? RegisteredBranch { get; init; }
     internal long Executed { get; init; }
     internal long? ExecutionAmount { get; init; }
 }
@@ -116,7 +117,8 @@ internal sealed record SupervisorQuote(SupervisorInstrument Instrument, DateTime
     internal decimal BestAsk { get; init; }
 }
 
-internal sealed record SupervisorDispatch(bool Attempted, string? BrokerNumber);
+internal sealed record SupervisorDispatch(bool Attempted, string? BrokerNumber, string? Reason = null);
+internal sealed record SupervisorCancel(bool Success, string? Reason = null);
 
 internal sealed record SupervisorStrategy(string Id, string File, string Label, string Regime, string[] Markets,
     int IntervalMinutes, string[] Directions, string[] HoldingSides,
@@ -246,8 +248,8 @@ internal interface ISupervisorBroker
     Task<SupervisorQuote> ReadQuoteAsync(SupervisorInstrument instrument, int intervalMinutes, CancellationToken token);
     Task<SupervisorDispatch> SubmitAsync(SupervisorAccountState account, SupervisorQuote quote, SupervisorScriptOrder order,
         Func<bool> stillCurrent, CancellationToken token);
-    Task<bool> CancelAsync(SupervisorAccountState account, SupervisorInstrument instrument, SupervisorBrokerOrder pendingOrder,
-        Func<bool> stillCurrent, CancellationToken token) => Task.FromResult(false);
+    Task<SupervisorCancel> CancelAsync(SupervisorAccountState account, SupervisorInstrument instrument, SupervisorBrokerOrder pendingOrder,
+        Func<bool> stillCurrent, CancellationToken token) => Task.FromResult(new SupervisorCancel(false));
     Task<SupervisorDispatch> ModifyAsync(SupervisorAccountState account, SupervisorQuote quote, SupervisorBrokerOrder pendingOrder,
         decimal newLimitPrice, Func<bool> stillCurrent, CancellationToken token) => Task.FromResult(new SupervisorDispatch(false, null));
 }

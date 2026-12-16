@@ -19,6 +19,7 @@ namespace DumbTrader.Services
         string GetAccountName(string accountNumber);
         string GetAcctDetailName(string accountNumber);
         string GetAcctNickname(string accountNumber);
+        string GetProcBranchNo();
 
         string GetErrorMessage(int errorCode);
         int GetLastError();

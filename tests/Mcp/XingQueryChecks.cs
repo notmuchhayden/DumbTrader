@@ -66,6 +66,7 @@ internal static class XingQueryChecks
             VerifyPeriodReturnEcho();
             Completed("resource inventory");
 
+            await FutureOrderChecksAsync(dispatcher, token);
             await OrderPacingAsync(token);
             await SchedulerBudgetAsync(token);
             await SameTrAsync(dispatcher, executor, sender, token);
@@ -251,6 +252,64 @@ internal static class XingQueryChecks
                 e.GetProperty("outcome").GetString() == "cancelled_before_send") &&
             events.All(e => e.GetProperty("waitMs").GetDouble() >= 0), "durable TR counters include queue and refusal");
         logs.Delete(true);
+    }
+
+    private static async Task FutureOrderChecksAsync(Dispatcher dispatcher, CancellationToken token)
+    {
+        var session = DispatchProxy.Create<IXASessionService, SessionProxy>();
+        var login = (SessionProxy)session;
+        var broker = new FakeBroker();
+        var log = new LoggingService();
+        var service = await dispatcher.InvokeAsync(() => new OFutureOrderService(session, log,
+            new XingTrQuerySchedulerService(), broker.CreateQuery)).Task;
+        var request = new OFutureOrderRequest
+        {
+            AccountNumber = "1234567890", Password = "8765", Symbol = "HMHZ26", ProductCode = "001",
+            OrderTypeCode = "1", OrderPatternCode = "2", CurrencyCode = "HKD", ExchangeCode = "HKEX",
+            MaturityYearMonth = "202612", BuySellCode = "2", Price = 21000, Quantity = 1, ProductTypeCode = "1"
+        };
+        request.BranchCode = XingSupervisorBroker.FutureBranch(session);
+        var missing = await service.PlaceOrderAsync(request, token);
+        var blocked = XingSupervisorBroker.FutureDispatch(false, missing, "CIDBT00100");
+        Check(!blocked.Attempted && blocked.Reason!.Contains("지점코드") && !broker.TryTake(), "missing branch blocks before send");
+
+        login.Branch = " 007 ";
+        request.BranchCode = XingSupervisorBroker.FutureBranch(session);
+        var place = service.PlaceOrderAsync(request, token);
+        var sent = await broker.NextAsync(token);
+        Check(sent.Code == "CIDBT00100" && sent.Input["BrnCode"] == "007", "preserve session branch zeros");
+        await dispatcher.InvokeAsync(() => sent.Query.Respond("CIDBT00100OutBlock2", new() { ["OvrsFutsOrdNo"] = "000123" })).Task;
+        Check(XingSupervisorBroker.FutureDispatch(true, await place, sent.Code).BrokerNumber == "123", "new order receipt");
+        var original = new SupervisorBrokerOrder(request.Symbol, "123", SupervisorOrderSide.Buy, 1, 21000, 1, null)
+            { RegisteredBranch = "032" };
+        login.Branch = "009";
+        Check(XingSupervisorBroker.FutureBranch(session, original with { RegisteredBranch = "" }) == "009",
+            "missing original registration uses current session, not prior login");
+        request.OriginalOrderNumber = original.Number;
+        request.BranchCode = "1234567";
+        Check(!(await service.ModifyOrderAsync(request, token)).Success && !broker.TryTake(), "no branch truncation");
+        request.BranchCode = XingSupervisorBroker.FutureBranch(session, original);
+        var modify = service.ModifyOrderAsync(request, token);
+        var mod = await broker.NextAsync(token);
+        Check(mod.Code == "CIDBT00900" && mod.Input["RegBrnNo"] == "032", "modify uses original branch");
+        await dispatcher.InvokeAsync(() =>
+        {
+            mod.Query.Callback("Message")!.DynamicInvoke(false, "12345", "정정 거절 1234567890 8765");
+            mod.Query.Respond("CIDBT00900OutBlock2", new() { ["OvrsFutsOrdNo"] = "00000", ["InnerMsgCnts"] = "가격 확인" });
+        }).Task;
+        var notConfirmed = XingSupervisorBroker.FutureDispatch(true, await modify, mod.Code);
+        Check(notConfirmed is { Attempted:true, BrokerNumber:null, Reason:{ } reason } &&
+            reason.Contains("12345") && reason.Contains("가격 확인") && !reason.Contains(request.AccountNumber) &&
+            !reason.Contains(request.Password), "receipt failure, message and redaction");
+        var cancel = service.CancelOrderAsync(request, token);
+        var can = await broker.NextAsync(token);
+        Check(can.Code == "CIDBT01000" && can.Input["BrnNo"] == "032", "cancel uses original branch");
+        await dispatcher.InvokeAsync(() => can.Query.Callback("Message")!.DynamicInvoke(true, "-99", "취소 불가 8765")).Task;
+        var rejected = await cancel.WaitAsync(TimeSpan.FromSeconds(2), token);
+        Check(!rejected.Success && rejected.Message.Contains("-99") && rejected.Message.Contains("취소 불가") &&
+            !rejected.Message.Contains(request.Password) && log.Logs.All(x => !x.Contains(request.Password) &&
+            !x.Contains(request.AccountNumber)), "system error completes correct request without timeout or secrets");
+        Console.WriteLine("Future branch mapping, validation, receipts and redacted rejection messages passed.");
     }
 
     private static async Task OrderPacingAsync(CancellationToken token)
@@ -988,10 +1047,10 @@ internal static class XingQueryChecks
         ((QueryProxy)ordProxy).Output["CIDBQ01800OutBlock2"] =
         [
             new() { ["OrdDt"] = "", ["IsuCodeVal"] = "", ["OvrsFutsOrdNo"] = "", ["BnsTpCode"] = "", ["OrdQty"] = "", ["OvrsDrvtOrdPrc"] = "", ["UnercQty"] = "", ["OrdTime"] = "" },
-            new() { ["OrdDt"] = "20261209", ["IsuCodeVal"] = "LHCZ26", ["OvrsFutsOrdNo"] = "00012", ["BnsTpCode"] = "2", ["OrdQty"] = "1", ["OvrsDrvtOrdPrc"] = "85.10", ["UnercQty"] = "1", ["OrdTime"] = "221500" }
+            new() { ["OrdDt"] = "20261209", ["IsuCodeVal"] = "LHCZ26", ["OvrsFutsOrdNo"] = "00012", ["BnsTpCode"] = "2", ["OrdQty"] = "1", ["OvrsDrvtOrdPrc"] = "85.10", ["UnercQty"] = "1", ["OrdTime"] = "221500", ["RegBrnNo"] = "032" }
         ];
         var parsedOrd = XingSupervisorBroker.ParseFutureOrdersPage(ordProxy, account, tradeDay);
-        Check(parsedOrd.Rows is [{ Symbol: "LHCZ26", Number: "12", Side: SupervisorOrderSide.Buy, Remaining: 1 }],
+        Check(parsedOrd.Rows is [{ Symbol: "LHCZ26", Number: "12", Side: SupervisorOrderSide.Buy, Remaining: 1, RegisteredBranch: "032" }],
             "CIDBQ01800 ignores blank rows and parses active futures orders");
 
         var monthPairs = new (string Code, string Expected)[]
@@ -1108,6 +1167,7 @@ internal static class XingQueryChecks
     public class SessionProxy : DispatchProxy
     {
         private readonly Dictionary<string, Delegate?> _handlers = [];
+        internal string Branch { get; set; } = "";
         internal string[] Accounts { get; set; } = [];
         internal bool Connected { get; set; } = true;
         internal (string Host, int Port)? LastConnected { get; private set; }
@@ -1119,6 +1179,7 @@ internal static class XingQueryChecks
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             var name = targetMethod!.Name;
+            if (name == "GetProcBranchNo") return Branch;
             if (name == "get_IsConnected") return Connected;
             if (name == "Connect") { LastConnected = ((string)args![0]!, (int)args[1]!); return true; }
             if (name == "GetAccountListCount") return Accounts.Length;
@@ -1182,6 +1243,7 @@ internal static class XingQueryChecks
             switch (targetMethod!.Name)
             {
                 case "LoadFromResFile": _code = System.IO.Path.GetFileNameWithoutExtension((string)args![0]!); return true;
+                case "get_ResFileName": return _code + ".res";
                 case "ClearBlockdata": _input.Clear(); return null;
                 case "SetFieldData":
                     var blockName = (string)args![0]!;

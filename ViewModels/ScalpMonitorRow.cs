@@ -111,7 +111,8 @@ internal sealed class ScalpMonitorRow
         Fill = Filled(entryQty, entryCost);
         Exit = last == null ? "—" : (Closed ? "전량 청산" : State(last)) +
             (exitQty > 0 ? " · " + Filled(exitQty,proceeds) : "");
-        Reason = last != null ? ExitReason(last.Order.Tag) : entry == null || Unsent ? Signal.Outcome :
+        Reason = (last ?? entry) is { State: "unsent" or "unknown" or "rejected" or "accepted", LastOrderIssue: { } issue }
+            ? issue : last != null ? ExitReason(last.Order.Tag) : entry == null || Unsent ? Signal.Outcome :
             entry?.State == "cancelled" ? (HasEntryFill ? "부분 체결 후 잔량 취소" : "진입 주문 취소") :
             entry?.State == "rejected" ? "증권사 주문 거부" :
             entry?.State == "unknown" ? "응답 불명 · 재전송 보류" :
@@ -146,6 +147,8 @@ internal sealed class ScalpMonitorRow
             var kind = order.Opening ? "진입" : $"청산 · {ExitReason(order.Order.Tag)}";
             var number = order.BrokerNumber == null ? "" : $"   #{order.BrokerNumber}";
             lines.Add($"{Local(order.At)}   {kind}   {side} {order.Order.Quantity:N0} @ {Price(order.Order.LimitPrice)}   {State(order)}{number}");
+            if (order.LastOrderIssue is { } detail && detail != Reason)
+                lines.Add($"    최근 주문 문제 · {detail}");
             if (order.ReportedFilled > order.Filled)
                 lines.Add($"    증권사 누적 체결 {order.ReportedFilled:N0} · 실시간 통보 {order.Filled:N0} · " +
                     (order.JournalAmount is long amount ? $"조회 체결금액 {amount:N0}원" : "체결금액 미확인"));

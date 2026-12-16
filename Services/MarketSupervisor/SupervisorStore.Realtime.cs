@@ -69,6 +69,7 @@ internal sealed partial class SupervisorStore
             ScalpFills = fill && order.ScalpTradeId != null
                 ? [..order.ScalpFills, new(notice.At, notice.Price, notice.Quantity, incoming, notice.Execution)]
                 : order.ScalpFills,
+            LastOrderIssue = notice.Rejected ? notice.RejectionReason ?? $"{notice.Code} 주문 거부" : order.LastOrderIssue,
             Filled = total, State = state, FirstFill = order.FirstFill ?? (fill ? notice.At : null),
             TradingDay = order.TradingDay ?? notice.Date,
             PriorNumbers = replace ? [..order.PriorNumbers,number] : order.PriorNumbers,

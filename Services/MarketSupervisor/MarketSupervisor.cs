@@ -1473,18 +1473,27 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 _store.Assign(assignment);
                 _deadlines[key] = session.Flatten;
             }
-            if (!Current()) { storedOrder = storedOrder with { State = "unsent" }; return; }
+            if (!Current())
+            {
+                storedOrder = storedOrder with { State = "unsent", LastOrderIssue = signal?.Outcome ?? "전송 직전 주문 조건 변경" };
+                return;
+            }
             var dispatch = _clock.GetUtcNow();
             var response = await _broker.SubmitAsync(account, quote, order!, Current, token).ConfigureAwait(false);
+            // A failed validation is unsent. Without a receipt after Request we
+            // still require reconciliation, even if a broker message was received.
+            var issue = response.BrokerNumber != null ? null :
+                response.Attempted ? (response.Reason == null ? "응답 불명" : $"접수 미확인 · {response.Reason}") :
+                signal?.Outcome ?? response.Reason ?? "브로커 전송 전 검사 미통과";
             if (signal != null)
             {
                 if (response.Attempted) signal.Dispatch = dispatch;
-                signal.Outcome = response.BrokerNumber != null ? "접수" : response.Attempted ? "응답 불명" :
-                    signal.Outcome ?? "브로커 전송 전 검사 미통과";
+                signal.Outcome = issue ?? "접수";
             }
             storedOrder = storedOrder with
             {
                 BrokerNumber = response.BrokerNumber,
+                LastOrderIssue = issue,
                 State = response.BrokerNumber is not null ? "accepted" : response.Attempted ? "unknown" : "unsent"
             };
 
@@ -1522,10 +1531,20 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             storedOrder = storedOrder with { State = "unknown" };
             throw;
         }
-        finally { _accounts.Invalidate(key.Key); _store.RecordOrder(storedOrder); }
+        finally
+        {
+            _accounts.Invalidate(key.Key);
+            _store.RecordOrder(storedOrder);
+            if (storedOrder.LastOrderIssue is { } detail)
+            {
+                var stage = storedOrder.State == "unsent" ? "주문 미전송" : "주문 확인 필요";
+                _log.Log($"[AI 운용 {stage}] {instrument.Symbol} · {detail}");
+                Monitoring.Record(account.Account, instrument.Id, stage, detail);
+            }
+        }
         Publish(storedOrder.State == "accepted"
             ? (isProtectiveStop ? "손절·방어 주문 접수 · 대사 대기" : $"주문 접수({order!.Quantity}단위) · 대사 대기")
-            : "주문 전송 상태 확인", quote.LastPrice);
+            : storedOrder.LastOrderIssue ?? "주문 전송 상태 확인", quote.LastPrice);
     }
 
     private void RecordChartEvent(string market, string symbol, double price, long quantity, string action,

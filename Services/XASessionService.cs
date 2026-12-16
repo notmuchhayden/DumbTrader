@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
 using XA_SESSIONLib;
 
 namespace DumbTrader.Services
@@ -73,6 +75,28 @@ namespace DumbTrader.Services
             {
                 return false;
             }
+        }
+
+        // IXingAPI.h exposes this session value only through the native API. The
+        // COM session already owns the module in the worker. Do not load a second
+        // DLL or create a new session, and never retain the value across logins.
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern IntPtr GetModuleHandleW(string name);
+
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        private delegate void ReadBranch([Out] byte[] buffer);
+
+        public string GetProcBranchNo()
+        {
+            if (!IsConnected) return string.Empty;
+            var module = GetModuleHandleW("xingAPI.dll");
+            if (module == IntPtr.Zero || !NativeLibrary.TryGetExport(module, "ETK_GetProcBranchNo", out var address))
+                return string.Empty;
+            // SDK buffer is 256 TCHARs. Preserve leading zeros and reject non-ASCII codes.
+            var buffer = new byte[256 * 2];
+            Marshal.GetDelegateForFunctionPointer<ReadBranch>(address)(buffer);
+            var encoding = buffer[1] == 0 && buffer[2] != 0 ? Encoding.Unicode : Encoding.ASCII;
+            return encoding.GetString(buffer).Split('\0', 2)[0].Trim();
         }
 
         public int GetAccountListCount()

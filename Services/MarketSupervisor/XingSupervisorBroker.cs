@@ -273,9 +273,10 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
             var number = Text(q, block, "OvrsFutsOrdNo", i);
             var remaining = OptionalInteger(q, block, "UnercQty", i);
             if ((symbol.Length == 0 || number.TrimStart('0').Length == 0) && remaining == 0) return null;
-            return Order(symbol, number, Text(q, block, "BnsTpCode", i), OptionalInteger(q, block, "OrdQty", i),
+            var order = Order(symbol, number, Text(q, block, "BnsTpCode", i), OptionalInteger(q, block, "OrdQty", i),
                 OptionalDecimal(q, block, "OvrsDrvtOrdPrc", i), remaining,
                 KoreaTime(date, Text(q, block, "OrdTime", i)));
+            return order is null ? null : order with { RegisteredBranch = Text(q, block, "RegBrnNo", i) };
         }).OfType<SupervisorBrokerOrder>().ToArray();
         return (rows, NextBlockB(q));
     }

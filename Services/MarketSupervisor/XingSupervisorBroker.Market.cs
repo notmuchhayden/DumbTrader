@@ -581,6 +581,22 @@ internal sealed partial class XingSupervisorBroker
             .SingleOrDefaultAsync(value => value.Symbol == symbol, token).ConfigureAwait(false);
     }
 
+    internal static string FutureBranch(IXASessionService session, SupervisorBrokerOrder? original = null)
+    {
+        // The original registration belongs to the account-checked CIDBQ01800 row.
+        // Never infer a branch from the account number or another contract.
+        if (!string.IsNullOrWhiteSpace(original?.RegisteredBranch)) return original.RegisteredBranch.Trim();
+        return session.GetProcBranchNo()?.Trim() ?? "";
+    }
+
+    internal static SupervisorDispatch FutureDispatch(bool attempted, OFutureOrderResult result, string code)
+    {
+        if (attempted && result.Success && long.TryParse(result.OrderNumber, out var number) && number > 0)
+            return new(true, number.ToString(CultureInfo.InvariantCulture));
+        var detail = result.Success ? "유효한 주문번호가 없습니다." : result.Message;
+        return new(attempted, null, $"{code} · {detail}");
+    }
+
     public async Task<SupervisorDispatch> SubmitAsync(SupervisorAccountState account, SupervisorQuote quote,
         SupervisorScriptOrder order, Func<bool> stillCurrent, CancellationToken token)
     {
@@ -609,9 +625,10 @@ internal sealed partial class XingSupervisorBroker
         var row = await ResolveFutureContractAsync(instrument.Symbol, token).ConfigureAwait(false);
         if (row is null || FutureInstrument(row)?.Id != instrument.Id || row.CurrencyCode != quote.Currency ||
             string.IsNullOrWhiteSpace(row.ProductCode) || instrument.ContractMonth is null)
-            return new(false, null);
+            return new(false, null, "CIDBT00100 · 계약 원장, 통화, 상품코드 또는 만기월 불일치");
         var requestFuture = new OFutureOrderRequest
         {
+            BranchCode = FutureBranch(session),
             OrderDate = DateKey(account.TradeDay), AccountNumber = account.Account.Number, Password = password,
             Symbol = instrument.Symbol, ExchangeCode = instrument.Exchange, CurrencyCode = quote.Currency,
             ProductCode = row.ProductCode, ProductTypeCode = "1", MaturityYearMonth = instrument.ContractMonth.Replace("-", ""),
@@ -622,21 +639,21 @@ internal sealed partial class XingSupervisorBroker
             () => futures.PlaceGuardedOrderAsync(requestFuture, Current, Mark, token), System.Windows.Threading.DispatcherPriority.Normal, token).Task.ConfigureAwait(false);
         OFutureOrderResult result;
         try { result = await dispatch.ConfigureAwait(false); }
-        catch (OperationCanceledException) when (!attempted) { return new(false,null); }
-        return new(attempted, long.TryParse(result.OrderNumber, out var id) && id > 0 ? id.ToString(CultureInfo.InvariantCulture) : null);
+        catch (OperationCanceledException) when (!attempted) { return new(false,null,"CIDBT00100 · 전송 전 취소"); }
+        return FutureDispatch(attempted, result, "CIDBT00100");
     }
 
-    public async Task<bool> CancelAsync(SupervisorAccountState account, SupervisorInstrument instrument,
+    public async Task<SupervisorCancel> CancelAsync(SupervisorAccountState account, SupervisorInstrument instrument,
         SupervisorBrokerOrder pendingOrder, Func<bool> stillCurrent, CancellationToken token)
     {
         bool Current() => Epoch == account.Epoch && account.ConnectionGeneration == queries.ConnectionGeneration && stillCurrent();
         if (!Current() || pendingOrder.Remaining <= 0)
-            return false;
+            return new(false, "취소 전 세션 변경 또는 잔량 없음");
         var password = Password(account.Account);
         if (instrument.Market == "Stock")
         {
             if (!long.TryParse(pendingOrder.Number, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ordNo) || ordNo <= 0)
-                return false;
+                return new(false, "취소할 원주문번호 오류");
             var cancelTask = await Application.Current.Dispatcher.InvokeAsync(
                 () => stocks.CancelReviewedOrderAsync(new CSPAT00800InBlock1
                 {
@@ -645,13 +662,14 @@ internal sealed partial class XingSupervisorBroker
                 },Current,null,token),
                 System.Windows.Threading.DispatcherPriority.Normal, token).Task.ConfigureAwait(false);
             var cancelResult = await cancelTask.ConfigureAwait(false);
-            return cancelResult.Success;
+            return new(cancelResult.Success);
         }
 
         var row = await ResolveFutureContractAsync(instrument.Symbol, token).ConfigureAwait(false);
-        if (row is null) return false;
+        if (row is null) return new(false, "CIDBT01000 · 계약 원장 미확인");
         var cancelReq = new OFutureOrderRequest
         {
+            BranchCode = FutureBranch(session, pendingOrder),
             OrderDate = DateKey(account.TradeDay),
             AccountNumber = account.Account.Number,
             Password = password,
@@ -665,7 +683,7 @@ internal sealed partial class XingSupervisorBroker
             () => futures.CancelCoreAsync(cancelReq, Current, null, token),
             System.Windows.Threading.DispatcherPriority.Normal, token).Task.ConfigureAwait(false);
         var futCancel = await futCancelTask.ConfigureAwait(false);
-        return futCancel.Success;
+        return new(futCancel.Success, futCancel.Success ? null : $"CIDBT01000 · {futCancel.Message}");
     }
 
     public async Task<SupervisorDispatch> ModifyAsync(SupervisorAccountState account, SupervisorQuote quote,
@@ -673,7 +691,7 @@ internal sealed partial class XingSupervisorBroker
     {
         bool Current() => Epoch == account.Epoch && account.ConnectionGeneration == queries.ConnectionGeneration && stillCurrent();
         if (!Current() || pendingOrder.Remaining <= 0 || newLimitPrice <= 0)
-            return new(false, null);
+            return new(false, null, "정정 전 세션 변경 또는 잔량·가격 오류");
         var instrument = quote.Instrument;
         var password = Password(account.Account);
         var attempted = false;
@@ -696,9 +714,10 @@ internal sealed partial class XingSupervisorBroker
 
         var row = await ResolveFutureContractAsync(instrument.Symbol, token).ConfigureAwait(false);
         if (row is null || string.IsNullOrWhiteSpace(row.ProductCode) || instrument.ContractMonth is null)
-            return new(false, null);
+            return new(false, null, "CIDBT00900 · 계약 원장, 상품코드 또는 만기월 미확인");
         var modReq = new OFutureOrderRequest
         {
+            BranchCode = FutureBranch(session, pendingOrder),
             OrderDate = DateKey(account.TradeDay),
             AccountNumber = account.Account.Number,
             Password = password,
@@ -719,8 +738,7 @@ internal sealed partial class XingSupervisorBroker
             () => futures.ModifyCoreAsync(modReq, Current, Mark, token),
             System.Windows.Threading.DispatcherPriority.Normal, token).Task.ConfigureAwait(false);
         var futMod = await futModTask.ConfigureAwait(false);
-        return new(attempted, long.TryParse(futMod.OrderNumber, out var id) && id > 0
-            ? id.ToString(CultureInfo.InvariantCulture) : null);
+        return FutureDispatch(attempted, futMod, "CIDBT00900");
     }
 
     private static decimal? SafeDecimal(IXAQueryService q, string block, string field, int row = 0) =>

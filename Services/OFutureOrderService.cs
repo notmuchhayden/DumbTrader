@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using System.Text.RegularExpressions;
 using DumbTrader.Models;
 
 namespace DumbTrader.Services
@@ -19,10 +20,32 @@ namespace DumbTrader.Services
         private IXAQueryService _cancelOrderQuery;
         private readonly SemaphoreSlim _orderGate = new(1, 1);
         private readonly TimeSpan _requestTimeout = TimeSpan.FromSeconds(10);
-        private TaskCompletionSource<OFutureOrderResult>? _pendingResult;
+        private readonly Func<IXAQueryService> _createQuery;
+        private sealed class Pending(IXAQueryService query, OFutureOrderRequest request)
+        {
+            internal IXAQueryService Query { get; } = query;
+            internal TaskCompletionSource<OFutureOrderResult> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            internal string? BrokerMessage;
+            internal string Clean(string message) => SafeMessage(message, request.AccountNumber, request.Password);
+        }
+        private volatile Pending? _pending;
+
+        internal static string SafeMessage(string message, string account, string? password = null)
+        {
+            if (!string.IsNullOrEmpty(account)) message = message.Replace(account, "***", StringComparison.Ordinal);
+            if (!string.IsNullOrEmpty(password)) message = message.Replace(password, "***", StringComparison.Ordinal);
+            message = Regex.Replace(message, @"(?:[0-9][ -]?){7,}", "***");
+            message = Regex.Replace(message, @"\s+", " ").Trim();
+            return message.Length > 180 ? message[..180] + "…" : message;
+        }
 
         public OFutureOrderService(IXASessionService sessionService, LoggingService loggingService, XingTrQuerySchedulerService queryScheduler)
+            : this(sessionService, loggingService, queryScheduler, XingBridge.Query) { }
+
+        internal OFutureOrderService(IXASessionService sessionService, LoggingService loggingService,
+            XingTrQuerySchedulerService queryScheduler, Func<IXAQueryService> createQuery)
         {
+            _createQuery = createQuery;
             _sessionService = sessionService;
             _loggingService = loggingService;
             _queryScheduler = queryScheduler;
@@ -43,7 +66,7 @@ namespace DumbTrader.Services
         {
             var validation = ValidateOrderRequest(request, requireSide: true, requireOrderPattern: true, requireOriginalOrder: false, requireProductType: false, requireQuantity: true);
             if (validation is not null) return Task.FromResult(validation);
-            return ExecuteAsync(NewOrderTrCode, _newOrderQuery, () =>
+            return ExecuteAsync(NewOrderTrCode, _newOrderQuery, request, () =>
             {
                 Set(_newOrderQuery, "CIDBT00100InBlock1", "RecCnt", "1");
                 Set(_newOrderQuery, "CIDBT00100InBlock1", "OrdDt", request.OrderDate);
@@ -72,7 +95,7 @@ namespace DumbTrader.Services
         {
             var validation = ValidateOrderRequest(request, requireSide: true, requireOrderPattern: true, requireOriginalOrder: true, requireProductType: false, requireQuantity: true);
             if (validation is not null) return Task.FromResult(validation);
-            return ExecuteAsync(ModifyOrderTrCode, _modifyOrderQuery, () =>
+            return ExecuteAsync(ModifyOrderTrCode, _modifyOrderQuery, request, () =>
             {
                 Set(_modifyOrderQuery, "CIDBT00900InBlock1", "RecCnt", "1");
                 Set(_modifyOrderQuery, "CIDBT00900InBlock1", "OrdDt", request.OrderDate);
@@ -102,7 +125,7 @@ namespace DumbTrader.Services
         {
             var validation = ValidateOrderRequest(request, requireSide: false, requireOrderPattern: false, requireOriginalOrder: true, requireProductType: true, requireQuantity: false);
             if (validation is not null) return Task.FromResult(validation);
-            return ExecuteAsync(CancelOrderTrCode, _cancelOrderQuery, () =>
+            return ExecuteAsync(CancelOrderTrCode, _cancelOrderQuery, request, () =>
             {
                 Set(_cancelOrderQuery, "CIDBT01000InBlock1", "RecCnt", "1");
                 Set(_cancelOrderQuery, "CIDBT01000InBlock1", "OrdDt", request.OrderDate);
@@ -117,7 +140,7 @@ namespace DumbTrader.Services
             }, cancellationToken, stillValid, beforeSubmit);
         }
 
-        private async Task<OFutureOrderResult> ExecuteAsync(string trCode, IXAQueryService query, Action populate,
+        private async Task<OFutureOrderResult> ExecuteAsync(string trCode, IXAQueryService query, OFutureOrderRequest request, Action populate,
             CancellationToken cancellationToken, Func<bool>? stillValid = null, Action? beforeSubmit = null)
         {
             var validation = Validate(trCode, query);
@@ -131,13 +154,14 @@ namespace DumbTrader.Services
                 if (validation is not null) return validation;
                 var blockName = trCode + "InBlock1";
 
+                var pending = new Pending(query, request);
                 var requestSent = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!_queryScheduler.Enqueue(trCode, query, send: null, prepareAndSend: markSent =>
                 {
                     try
                     {
-                        _pendingResult = new TaskCompletionSource<OFutureOrderResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        _pending = pending;
                         query.ClearBlockdata(blockName);
                         populate();
                         if (stillValid?.Invoke() == false)
@@ -153,36 +177,42 @@ namespace DumbTrader.Services
                     }
                     catch (Exception ex)
                     {
-                        requestSent.TrySetException(ex);
-                        throw;
+                        var failure = new InvalidOperationException($"해외선물 주문 준비 또는 전송 실패 ({ex.GetType().Name})");
+                        requestSent.TrySetException(failure);
+                        throw failure;
                     }
                 }, resetQuery: () => ReplaceQuery(trCode, query),
                     onRejected: reason =>
                     {
-                        requestSent.TrySetException(new InvalidOperationException(reason));
-                        _loggingService.Log($"{trCode} request failed: {reason}");
+                        var detail = pending.Clean(reason);
+                        requestSent.TrySetException(new InvalidOperationException(detail));
+                        pending.Result.TrySetResult(new(false, detail));
+                        _loggingService.Log($"{trCode} · {detail}");
                     },
                     cancellationToken: cancellationToken, responseTimeout: _requestTimeout, priority: XingRequestPriority.Order))
                     return new OFutureOrderResult(false, "주문 요청을 공통 큐에 넣지 못했습니다.");
 
                 int result;
                 try { result = await requestSent.Task.WaitAsync(cancellationToken).ConfigureAwait(false); }
+                catch (OperationCanceledException)
+                {
+                    return new(false, cancellationToken.IsCancellationRequested ? "주문 처리 취소" : "전송 직전 주문 조건 변경");
+                }
                 catch (Exception ex)
                 {
-                    _loggingService.Log($"{trCode} request dispatch failed: {ex.Message}");
-                    return new OFutureOrderResult(false, $"Request failed: {ex.Message}");
+                    return new(false, pending.Clean(ex.Message));
                 }
                 if (result < 0)
                 {
-                    var code = query.GetLastError();
-                    var message = query.GetErrorMessage(code);
-                    _loggingService.Log($"{trCode} request failed: {code} {message}");
-                    return new OFutureOrderResult(false, $"Request failed: {message}");
+                    var detail = $"Xing Request 거절 ({result})";
+                    try { detail += " " + pending.Clean(query.GetErrorMessage(result)); }
+                    catch { /* Preserve the numeric rejection even if the session closed. */ }
+                    return new(false, detail.Trim());
                 }
 
                 try
                 {
-                    return await _pendingResult.Task.WaitAsync(_requestTimeout, cancellationToken).ConfigureAwait(false);
+                    return await pending.Result.Task.WaitAsync(_requestTimeout, cancellationToken).ConfigureAwait(false);
                 }
                 catch (TimeoutException)
                 {
@@ -192,7 +222,7 @@ namespace DumbTrader.Services
             }
             finally
             {
-                _pendingResult = null;
+                _pending = null;
                 _orderGate.Release();
             }
         }
@@ -213,8 +243,12 @@ namespace DumbTrader.Services
             bool requireQuantity)
         {
             if (request is null) return new OFutureOrderResult(false, "주문 정보가 없습니다.");
-            if (string.IsNullOrWhiteSpace(request.BranchCode) || string.IsNullOrWhiteSpace(request.AccountNumber) || string.IsNullOrWhiteSpace(request.Password))
-                return new OFutureOrderResult(false, "지점코드, 계좌번호, 비밀번호를 모두 입력해야 합니다.");
+            if (string.IsNullOrWhiteSpace(request.BranchCode))
+                return new(false, "지점코드 미확인 · Xing 로그인 처리점 번호를 확인할 수 없습니다.");
+            if (request.BranchCode.Length > (requireOriginalOrder ? 3 : 7) || !request.BranchCode.All(char.IsAsciiLetterOrDigit))
+                return new(false, "지점코드 형식 또는 길이 오류");
+            if (string.IsNullOrWhiteSpace(request.AccountNumber)) return new(false, "계좌번호 누락");
+            if (string.IsNullOrWhiteSpace(request.Password)) return new(false, "계좌 비밀번호 누락");
             if (string.IsNullOrWhiteSpace(request.Symbol) || string.IsNullOrWhiteSpace(request.OrderTypeCode) || string.IsNullOrWhiteSpace(request.ExchangeCode))
                 return new OFutureOrderResult(false, "계약코드, 주문구분코드, 거래소코드는 필수입니다.");
             if (requireSide && (string.IsNullOrWhiteSpace(request.BuySellCode) || string.IsNullOrWhiteSpace(request.CurrencyCode)))
@@ -237,7 +271,7 @@ namespace DumbTrader.Services
         private IXAQueryService CreateQuery(string path, XA_DATASETLib._IXAQueryEvents_ReceiveDataEventHandler callback)
         {
             var trCode = Path.GetFileNameWithoutExtension(path);
-            var query = XingBridge.Query();
+            var query = _createQuery();
             if (!query.LoadFromResFile(path))
                 throw new InvalidOperationException($"해외선물 주문 TR 리소스 로드 실패: {path}");
             query.AddReceiveDataEventHandler(trCode =>
@@ -248,8 +282,12 @@ namespace DumbTrader.Services
             });
             query.AddReceiveMessageEventHandler((bool isSystemError, string messageCode, string message) =>
             {
-                if (isSystemError && ReferenceEquals(GetQuery(trCode), query))
-                    _queryScheduler.Fail(trCode, query, $"{messageCode}: {message}");
+                if (!ReferenceEquals(GetQuery(trCode), query) || _pending is not { } pending ||
+                    !ReferenceEquals(pending.Query, query)) return;
+                var detail = $"Xing 응답 {pending.Clean(messageCode)} · {pending.Clean(message)}";
+                pending.BrokerMessage = detail;
+                if (isSystemError || messageCode.StartsWith("-", StringComparison.Ordinal))
+                    _queryScheduler.Fail(trCode, query, detail);
             });
             return query;
         }
@@ -299,16 +337,19 @@ namespace DumbTrader.Services
                 ModifyOrderTrCode => _modifyOrderQuery,
                 _ => _cancelOrderQuery
             };
+            if (_pending is not { } pending || !ReferenceEquals(pending.Query, query)) return;
             var orderNumber = query.GetFieldData(expectedTrCode + "OutBlock2", "OvrsFutsOrdNo", 0).Trim();
-            var result = !string.IsNullOrWhiteSpace(orderNumber);
+            var result = long.TryParse(orderNumber, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0;
             var innerMessage = expectedTrCode == NewOrderTrCode
                 ? string.Empty
                 : query.GetFieldData(expectedTrCode + "OutBlock2", "InnerMsgCnts", 0).Trim();
             var message = result
                 ? $"해외선물 주문 접수: {orderNumber}"
-                : string.IsNullOrWhiteSpace(innerMessage) ? "주문번호가 수신되지 않았습니다." : innerMessage;
-            _loggingService.Log($"{expectedTrCode} {(result ? "success" : "failed")}: {message}");
-            _pendingResult?.TrySetResult(new OFutureOrderResult(result, message, orderNumber));
+                : "유효한 주문번호 미수신" +
+                  (pending.BrokerMessage is { } reason ? $" · {reason}" : "") +
+                  (innerMessage.Length == 0 ? "" : $" · {pending.Clean(innerMessage)}");
+            _loggingService.Log($"{expectedTrCode} · {message}");
+            pending.Result.TrySetResult(new(result, message, result ? orderNumber : ""));
         }
 
         private static void Set(IXAQueryService query, string block, string field, string value)

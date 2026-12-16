@@ -9,7 +9,7 @@ internal sealed record FeedContext(string Code, string Key, DateTimeOffset Recei
 
 internal sealed record ExecutionNotice(string Market, string Account, string Symbol, string Date,
     string Code, string Number, string Original, string Execution, long Quantity, decimal Price,
-    string Side, bool Rejected, DateTimeOffset At);
+    string Side, bool Rejected, DateTimeOffset At, string? RejectionReason = null);
 
 /// <summary>Only explicitly mapped controls are eligible for registration. No account keys in diagnostics.</summary>
 internal sealed class RealtimeControls(TimeProvider clock, Func<IXARealService> create)
@@ -195,11 +195,13 @@ internal sealed class RealtimeControls(TimeProvider clock, Func<IXARealService> 
                         break;
                     case "TC1": case "TC2": case "TC3":
                         var fill = code == "TC3";
+                        var rejection = code == "TC2" && Read("rfsl_cd").Trim('0').Length > 0
+                            ? OFutureOrderService.SafeMessage($"TC2 거부 {Read("rfsl_cd")} · {Read("text")}", Read("ac_no")) : null;
                         var update = new ExecutionNotice("OFuture",Read("ac_no"),Read("is_cd"),Read("ordr_dt"),code,
                             Read("ordr_no"),Read("orgn_ordr_no"),fill ? Read("ccls_no") : "",
                             fill ? long.Parse(Read("ccls_q"), CultureInfo.InvariantCulture) : 0,
                             fill ? decimal.Parse(Read("ccls_prc"), CultureInfo.InvariantCulture) : 0,
-                            Read("s_b_ccd"),code == "TC2" && Read("rfsl_cd").Trim('0').Length > 0,clock.GetUtcNow());
+                            Read("s_b_ccd"), rejection != null, clock.GetUtcNow(), rejection);
                         if (update.Account.Length == 0 || update.Number.Length == 0 || update.Date.Length != 8 ||
                             fill && (update.Execution.Length == 0 || update.Quantity <= 0 || update.Price <= 0))
                             throw new FormatException();
