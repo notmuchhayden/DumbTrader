@@ -278,7 +278,7 @@ namespace DumbTrader.Services
 
         private IXAQueryService CreateQueryService(string resFilePath, XA_DATASETLib._IXAQueryEvents_ReceiveDataEventHandler receiveDataHandler)
         {
-            var queryService = new XAQueryService();
+            var queryService = XingBridge.Query();
             if (!queryService.LoadFromResFile(resFilePath))
             {
                 _loggingService.Log($"{resFilePath} load failed.");

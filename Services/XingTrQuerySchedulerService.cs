@@ -8,6 +8,8 @@ namespace DumbTrader.Services
     /// <summary>주식·해외선물의 일반 TR 전송을 앱 전체 예산으로 제한한다.</summary>
     public sealed class XingTrQuerySchedulerService
     {
+        internal XingConnectionGuard? Guard { get; init; }
+
         public sealed class ServerRateCountersEventArgs(
             string trCode, int perSec, int baseSec, int requests, int limit) : EventArgs
         {
@@ -35,6 +37,9 @@ namespace DumbTrader.Services
             Func<Action, int>? PrepareAndSend)
         {
             public Guid Id { get; } = Guid.NewGuid();
+            public long Generation { get; init; }
+            public bool IsOrder => TrCode.StartsWith("CSPAT", StringComparison.OrdinalIgnoreCase)
+                || TrCode.StartsWith("CIDBT", StringComparison.OrdinalIgnoreCase);
             public long? SentAt { get; set; }
             public MarketRequestTrace? Owner { get; } = MarketRequestTrace.Current;
             public long EnqueuedAt { get; init; }
@@ -82,6 +87,7 @@ namespace DumbTrader.Services
                 lock (_stateLock)
                 {
                     var lines = new List<string> { $"\n전송 대기열 거절 {Interlocked.Read(ref _refused)} · 최근 256건 대기 시간" };
+                    if (Guard != null) lines.Add(Guard.Status);
                     if (_marketReads.Count > 0)
                         lines.Add("시세·순위 실제 전송  " + string.Join(" · ",_marketReads.OrderBy(p=>p.Key).Select(p=>$"{p.Key} {p.Value}회")));
                     foreach (var (name,traffic) in _traffic)
@@ -184,7 +190,12 @@ namespace DumbTrader.Services
 
             var request = new ScheduledRequest(trCode, queryIdentity, send, resetQuery, onRejected,
                 cancellationToken, responseTimeout ?? DefaultResponseTimeout, onStatusChanged, priority, rateQuery, sequence,
-                prepareAndSend) { EnqueuedAt = _clock.GetTimestamp() };
+                prepareAndSend) { EnqueuedAt = _clock.GetTimestamp(), Generation = Guard?.Generation ?? 0 };
+            if (Guard?.Allow(request.Generation, request.IsOrder) == false)
+            {
+                Record(request, "connection_paused");
+                return false;
+            }
             lock (_stateLock)
             {
                 if (_queue.Count >= (priority == XingRequestPriority.Order ? PendingLimit : PendingLimit - OrderReserve)
@@ -211,6 +222,10 @@ namespace DumbTrader.Services
                 if (_inFlight.TryGetValue(trCode, out var active) && ReferenceEquals(active.QueryIdentity, queryIdentity))
                 {
                     _inFlight.Remove(trCode);
+                    var cancelled = active.CancellationToken.IsCancellationRequested;
+                    Guard?.Finish(active.Generation, active.Id,
+                        cancelled && active.SentAt is long sent && _clock.GetElapsedTime(sent) >= TimeSpan.FromSeconds(5),
+                        !cancelled && active.SentAt != null && outcome == "completed");
                     if (outcome != "rejected")
                         Record(active, active.CancellationToken.IsCancellationRequested ? "cancelled" :
                             active.SentAt is null ? "not_sent" : outcome);
@@ -269,6 +284,12 @@ namespace DumbTrader.Services
                     continue;
                 }
 
+                if (Guard?.Allow(request.Generation, request.IsOrder, request.Id) == false)
+                {
+                    Complete(request.TrCode, request.QueryIdentity, "connection_paused");
+                    Reject(request, "Xing 연결 복구 중이거나 이전 세션의 요청입니다.");
+                    continue;
+                }
                 int result;
                 var sendAttempted = false;
                 try
@@ -276,6 +297,8 @@ namespace DumbTrader.Services
                     result = InvokeOnOwnerContext(() =>
                     {
                         if (request.CancellationToken.IsCancellationRequested) return -1;
+                        if (Guard != null && Guard.Generation != request.Generation)
+                            throw new InvalidOperationException("Xing 연결 상태가 변경되었습니다.");
                         void RecordAttempt()
                         {
                             if (sendAttempted) throw new InvalidOperationException("TR send already started");
@@ -338,6 +361,14 @@ namespace DumbTrader.Services
                     request.WakeOnCancel.Dispose();
                     if (!request.CancellationToken.IsCancellationRequested)
                         Reject(request, "대기 중 Query가 시간 초과 또는 서버 오류로 교체되었습니다.");
+                    continue;
+                }
+                if (Guard?.Allow(request.Generation, request.IsOrder) == false)
+                {
+                    RemovePending(request);
+                    request.WakeOnCancel.Dispose();
+                    Record(request, "connection_paused");
+                    Reject(request, "Xing 연결 복구 중이거나 이전 세션의 요청입니다.");
                     continue;
                 }
                 if (IsInFlight(request))
@@ -419,6 +450,7 @@ namespace DumbTrader.Services
                 if (expectedRequest is not null && !ReferenceEquals(active, expectedRequest))
                     return false;
                 _inFlight.Remove(trCode);
+                Guard?.Finish(active.Generation, active.Id, expectedRequest != null, false);
                 if (resetQuery && !_retiredQueries.TryGetValue(queryIdentity, out _))
                     _retiredQueries.Add(queryIdentity, new RetiredMarker());
             }

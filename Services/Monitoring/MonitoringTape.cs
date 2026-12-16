@@ -182,11 +182,23 @@ internal sealed partial class MonitoringTape : IDisposable
     {
         if (pairedTradeUtc is not { } at || at > receivedUtc || at < receivedUtc.AddSeconds(-5) ||
             MarketTime.FutureZone(exchange) is not { } zone) return null;
-        var local = TimeZoneInfo.ConvertTime(at, zone).DateTime;
-        if (zone.IsAmbiguousTime(local)) return null;
-        bool localMatch = hotime == local.ToString("HHmmss", CultureInfo.InvariantCulture);
-        bool seoulMatch = hotime == TimeZoneInfo.ConvertTime(at, MarketTime.Seoul).ToString("HHmmss", CultureInfo.InvariantCulture);
-        return localMatch != seoulMatch ? at : null;
+        // The book changes independently of trades. Resolve its own second across midnight.
+        // Never stamp an undated or delayed book with the PC's receipt time.
+        if (hotime is not { Length: 6 } || !TimeOnly.TryParseExact(hotime, "HHmmss", CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out var time)) return null;
+        DateTimeOffset? Match(TimeZoneInfo clock)
+        {
+            var local = TimeZoneInfo.ConvertTime(receivedUtc,clock).Date + time.ToTimeSpan();
+            if (local > TimeZoneInfo.ConvertTime(receivedUtc,clock).DateTime) local = local.AddDays(-1);
+            if (clock.IsAmbiguousTime(local) || !MarketTime.TryUtc(local,clock,out var candidate) ||
+                candidate > receivedUtc || receivedUtc-candidate > TimeSpan.FromSeconds(2) ||
+                (candidate-at).Duration() > TimeSpan.FromSeconds(5)) return null;
+            return candidate;
+        }
+        var exchangeTime = Match(zone);
+        var koreaTime = Match(MarketTime.Seoul);
+        if (exchangeTime != null && koreaTime != null && exchangeTime != koreaTime) return null;
+        return exchangeTime ?? koreaTime;
     }
 
     internal void StockTrade(object? _, RealS3_K3_Data trade)

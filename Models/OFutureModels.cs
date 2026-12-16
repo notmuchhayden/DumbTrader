@@ -289,6 +289,7 @@ namespace DumbTrader.Models
     public sealed class OFutureRealData
     {
         internal bool InvalidCounters { get; init; }
+        internal bool ValidTradeTotals { get; init; }
         public int? SimulationIntervalMinutes { get; init; }
         public string Symbol { get; set; } = string.Empty;
         public string OverseasDate { get; set; } = string.Empty;

@@ -45,6 +45,17 @@ internal static class SupervisorOrderRules
     internal static bool IsEntry(SupervisorScriptInput input, SupervisorScriptOrder order) =>
         order.Side == SupervisorOrderSide.Buy ? input.ShortQuantity == 0 : input.LongQuantity == 0;
 
+    // SC1/TC3 can arrive before a broker balance query reflects the fill.
+    internal static bool AwaitingScalpBalance(SupervisorSubmission order, SupervisorPosition position)
+    {
+        if (order.ScalpTradeId == null || order.QuantityBeforeScalpOrder is not { } before ||
+            order.Filled <= order.BalanceConfirmedFills) return false;
+        var buy = order.Order.Side == SupervisorOrderSide.Buy;
+        var quantity = buy == order.Opening ? position.LongQuantity : position.ShortQuantity;
+        // Protect any visible position immediately, even on a partial entry.
+        return order.Opening ? quantity == 0 : quantity > Math.Max(0, before - order.Filled);
+    }
+
     internal static bool InFlight(SupervisorSubmission? order) => order?.State is "pending" or "accepted" or "unknown";
 
     internal static SupervisorBrokerOrder? Match(SupervisorSubmission local, IEnumerable<SupervisorBrokerOrder> orders,

@@ -133,7 +133,11 @@ internal sealed class RealtimeControls(TimeProvider clock, Func<IXARealService> 
         if (!_active.Remove(key, out var registration)) return;
         try { registration.Feed.RemoveReceiveRealDataEventHandler(registration.Handler); }
         catch { Interlocked.Increment(ref _refused); }
-        finally { try { registration.Feed.UnadviseRealData(); } catch { Interlocked.Increment(ref _refused); } }
+        finally
+        {
+            try { registration.Feed.UnadviseRealData(); } catch { Interlocked.Increment(ref _refused); }
+            (registration.Feed as IDisposable)?.Dispose();
+        }
     }
 
     private void Register((string Code,string Key) key, long epoch)

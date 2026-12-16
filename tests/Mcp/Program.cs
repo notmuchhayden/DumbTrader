@@ -8,6 +8,20 @@ using DumbTrader.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
+if (args is ["--scalping-ovc-check", var ovcPath])
+{
+    try { ScalpingChecks.CheckOvcTape(ovcPath); }
+    catch (Exception error) { Console.Error.WriteLine(error); Environment.ExitCode = 1; }
+    return;
+}
+
+if (args is ["--xing-worker-check"])
+{
+    try { XingWorkerChecks.Run(); }
+    catch (Exception error) { Console.Error.WriteLine(error); Environment.ExitCode = 1; }
+    return;
+}
+
 if (args is ["--market-data"])
 {
     await MarketDataChecks.RunAsync();

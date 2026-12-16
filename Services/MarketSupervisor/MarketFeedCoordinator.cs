@@ -417,7 +417,7 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
             if (MonitoringTape.FutureTradeTime(data, exchange) is { } at && at <= now)
             {
                 _futureTimes[symbol] = at;
-                if (!data.InvalidCounters && double.IsFinite(data.ChangeRate))
+                if (UsableScalpCounters(data) && double.IsFinite(data.ChangeRate))
                     Capture("OFuture",symbol,price,(decimal)data.ChangeRate,data.TotalQuantity,at);
             }
             else
@@ -426,12 +426,17 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
         Sample?.Invoke(new("OFuture", symbol, "OVC",
             _futureTimes.TryGetValue(symbol, out var occurred) ? occurred : null,
             now, _clock.GetTimestamp(), price, data.TradeQuantity, data.TotalQuantity, data.BuyTradeQuantity,
-            data.SellTradeQuantity, Invalid: data.InvalidCounters, Direction: data.TradeDirection));
+            data.SellTradeQuantity, Invalid: !UsableScalpCounters(data),
+            Direction: data.TradeDirection));
         if (MarketTime.TryTime(data.KoreaDate, data.KoreaTradeTime, out var local) &&
             MarketTime.TryUtc(local, MarketTime.Seoul, out var tradedAt))
             ObserveTrade("OFuture", symbol, price, Math.Max(0, data.TradeQuantity), tradedAt);
         LiveTickObserved?.Invoke("OFuture", symbol, price, now);
     }
+
+    internal static bool UsableScalpCounters(OFutureRealData data) => !data.InvalidCounters ||
+        data.ValidTradeTotals && data.BuyTradeQuantity == 0 && data.SellTradeQuantity == 0 &&
+        data.TradeDirection is "+" or "-";
 
     private void OnFutureOrderBook(object? sender, OFutureOrderBook book)
     {

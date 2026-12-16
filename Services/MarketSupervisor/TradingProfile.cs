@@ -36,9 +36,20 @@ internal sealed record ScalpingPolicy(TimeSpan Warmup, TimeSpan MaxTradeAge, Tim
         TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2), TimeSpan.FromMinutes(5),
         TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(30), 8, 2);
 
+    public bool Aggressive { get; init; }
+    internal static ScalpingPolicy For(TradingProfile? profile, string? strategy) =>
+        profile is { Style: "공격적", Horizon: "Scalp" } ? Observation with
+        {
+            Aggressive = true,
+            // Three sequential account reads plus the order share the same 1.1 s scheduler.
+            SignalTtl = TimeSpan.FromSeconds(6),
+            Warmup = TimeSpan.FromSeconds(strategy == RealtimeStrategies.PullbackId ? 60 : 30),
+            MinTrades = 6
+        } : Observation;
+
     internal void Validate()
     {
-        if (Warmup < TimeSpan.FromSeconds(60) || MinTrades < 2 || MaxSpreadTicks < 1 ||
+        if (Warmup < TimeSpan.FromSeconds(Aggressive ? 30 : 60) || MinTrades < 2 || MaxSpreadTicks < 1 ||
             new[] { MaxTradeAge, MaxBookAge, MaxSkew, SignalTtl, MaxHold, FlattenBeforeClose, Cooldown }
                 .Any(t => t <= TimeSpan.Zero) || EntryCutoff <= FlattenBeforeClose)
             throw new InvalidDataException("단타 정책의 관측·유효 시간과 종료 순서를 확인하세요.");
@@ -81,5 +92,5 @@ internal static class RealtimeStrategies
         _ => []
     };
     internal static readonly string Hash = RoslynScriptRunner.ComputeHash(
-        JsonSerializer.Serialize(new { Version = 2, Policy = ScalpingPolicy.Observation }));
+        JsonSerializer.Serialize(new { Version = 3, Policy = ScalpingPolicy.Observation, Fast = ScalpingPolicy.For(new("공격적","Scalp",Guid.Empty),Id) }));
 }

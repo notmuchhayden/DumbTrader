@@ -11,7 +11,7 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
     : IMarketDataService
 {
     internal MarketDataStore Store => store;
-    internal string EnvironmentId => (session as XASessionService)?.ConnectedServer ?? "local";
+    internal string EnvironmentId => XingBridge.Host(session) ?? "local";
     internal long? Epoch => catalog?.SessionEpoch;
     internal MarketMode Mode(SupervisorInstrument item, string consumer = "MONITOR") =>
         Mode(item.Market, consumer);

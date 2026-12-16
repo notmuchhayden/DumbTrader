@@ -26,6 +26,7 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
             var state = await broker.ReadAccountAsync(account, token).ConfigureAwait(false);
             entry.Snapshot = state;
             bool Current() => entries.GetValueOrDefault(account.Key) == entry && state.Epoch == broker.Epoch &&
+                state.ConnectionGeneration == broker.ConnectionGeneration &&
                 state.Account.Key == account.Key && Day(state.ObservedAt) == Day(clock.GetUtcNow());
             return (state, Current);
         }
@@ -47,6 +48,7 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
                 var last = entry.Snapshot;
                 var now = clock.GetUtcNow();
                 var valid = last != null && last.Epoch == broker.Epoch && last.Account == account &&
+                    last.ConnectionGeneration == broker.ConnectionGeneration &&
                     Day(last.ObservedAt) == Day(now) && last.ObservedAt <= now;
                 var idle = valid && !unresolved && !last!.Positions.Values.Any(p => p.LongQuantity != 0 || p.ShortQuantity != 0)
                     && !last.Orders.Any(o => o.Remaining > 0);
@@ -64,7 +66,7 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
                 }
                 else state = await broker.ReadAccountAsync(account, token).ConfigureAwait(false);
                 if (entries.GetValueOrDefault(account.Key) != entry) continue;
-                if (state.Epoch != broker.Epoch || state.Account.Key != account.Key ||
+                if (state.Epoch != broker.Epoch || state.ConnectionGeneration != broker.ConnectionGeneration || state.Account.Key != account.Key ||
                     Day(state.ObservedAt) != Day(clock.GetUtcNow()))
                     throw new InvalidOperationException("계좌 조회 중 로그인 또는 기준일 변경");
                 return entry.Snapshot = state;

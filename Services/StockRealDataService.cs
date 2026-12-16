@@ -33,7 +33,7 @@ namespace DumbTrader.Services
         // H1_/HA_ 실시간 호가잔량 업데이트 이벤트
         public event EventHandler<StockRealOrderBookData>? OrderBookUpdated;
 
-        public StockRealDataService() : this(() => new XARealService()) { }
+        public StockRealDataService() : this(() => XingBridge.Real()) { }
 
         internal StockRealDataService(Func<IXARealService> create)
         {
@@ -43,7 +43,7 @@ namespace DumbTrader.Services
             _HA_ = create();
             void Load(IXARealService feed, string code, params string[] fields)
             {
-                var path = feed is XARealService ? XingTrInventory.FeedPath(code, "shcode", fields) : $"Res\\{code}.res";
+                var path = feed is XARealService or XingProxy ? XingTrInventory.FeedPath(code, "shcode", fields) : $"Res\\{code}.res";
                 if (!feed.LoadFromResFile(path)) throw new InvalidOperationException($"실시간 TR 로드 실패 {code}");
             }
             Load(_S3_, "S3_", "price", "chetime", "volume", "cvolume");

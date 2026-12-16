@@ -84,7 +84,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
     {
         _broker = broker;
         _calendar = calendar;
-        _controls = new(clock, () => new XARealService());
+        _controls = new(clock, () => XingBridge.Real());
         _controls.Notice += EnqueueNotice;
         _controls.Fault += MarkLost;
         _controls.Reset += Invalidate;
@@ -857,6 +857,21 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         var pendingBuy = orders.Where(row => row.Side == SupervisorOrderSide.Buy).Sum(row => row.Remaining);
         var pendingSell = orders.Where(row => row.Side == SupervisorOrderSide.Sell).Sum(row => row.Remaining);
         var storedOrder = _store.LastOrder(key.Key, key.Id);
+        if (storedOrder is { ScalpTradeId: not null, QuantityBeforeScalpOrder: not null } filledOrder &&
+            filledOrder.Filled > filledOrder.BalanceConfirmedFills)
+        {
+            if (SupervisorOrderRules.AwaitingScalpBalance(filledOrder,position))
+            {
+                _accounts.Invalidate(key.Key);
+                const string waiting = "단타 체결 통보 수신 · 잔고 반영 대기";
+                if (signal != null) signal.Outcome = waiting;
+                _rows[key] = Status(account,instrument,plan,assignment,position,
+                    _store.LoadProtection(key.Key,key.Id),null,waiting,filledOrder);
+                return;
+            }
+            storedOrder = filledOrder with { BalanceConfirmedFills = filledOrder.Filled };
+            _store.RecordOrder(storedOrder);
+        }
         if (hasPosition && assignment?.Profile is { Horizon: not "Auto" } held && assignment.FirstFill == null)
         {
             var first = storedOrder?.FirstFill ?? storedOrder?.At ?? now;
@@ -1089,8 +1104,8 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             : await ReadSupervisorQuoteAsync(instrument, strategy.IntervalMinutes, token).ConfigureAwait(false);
         if (signal != null)
         {
-            if (!SignalCurrent(signal)) return;
-            quote = ApplyFrame(quote,signal.Frame);
+            if (!SignalCurrent(signal, out var observed)) return;
+            quote = ApplyFrame(quote,observed!);
         }
         if (!hasPosition && applied.Horizon != "Auto" && instrument.Market == "OFuture" &&
             (quote.FinalTradeDay == null || MarketTime.FutureZone(instrument.Exchange) is not { } zone ||
@@ -1203,6 +1218,11 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                     return;
                 }
                 _lastAccountStates[key.Key] = account = fresh;
+                if (signal != null)
+                {
+                    if (!SignalCurrent(signal, out var latest)) return;
+                    quote = ApplyFrame(quote,latest!);
+                }
             }
             var (sizedOrder, sizingRejection) = PositionSizer.SizeOrder(account, quote, input, order, risk);
             if (sizedOrder is null)
@@ -1243,13 +1263,14 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 return false;
             }
 
+            if (account.ConnectionGeneration != _broker.ConnectionGeneration) return Block("통신 복구 후 계좌 재조회 필요");
             if (!IsCurrent(config) || !config.Auto) return Block("자동매매 설정 또는 로그인 변경");
             var at = _clock.GetUtcNow();
             if (scalpOrder)
             {
                 if (!_broker.CanSubmitScalp(account.Account,account.Epoch)) return Block("모의투자 서버·계좌 변경");
                 if (at >= quote.SessionClose) return Block("거래 세션 종료");
-                if (at-quote.ObservedAt > Policy.MaxTradeAge || !(at-quote.BookObservedAt <= Policy.MaxBookAge))
+                if (signal == null && (at-quote.ObservedAt > Policy.MaxTradeAge || !(at-quote.BookObservedAt <= Policy.MaxBookAge)))
                     return Block("체결·호가 유효시간 경과");
             }
             if (at-account.ObservedAt >= TimeSpan.FromMinutes(2)) return Block("계좌 조회 유효시간 경과");
@@ -1274,6 +1295,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         storedOrder = new(key.Key, key.Id, barStamp, _clock.GetUtcNow(), order!, null, "pending")
         { StrategyId = assignment.StrategyId, SourceHash = assignment.SourceHash, PlanIssuedAt = plan?.IssuedAt, Opening = opening, SignalId = signal?.SignalId,
             ScalpTradeId = signal?.SignalId ?? (scalpOrder && !opening ? assignment.ScalpTradeId : null),
+            QuantityBeforeScalpOrder = scalpOrder ? Math.Max(position.LongQuantity,position.ShortQuantity) : null,
             TradingDay = account.TradeDay != default ? account.TradeDay.ToString("yyyyMMdd") :
                 instrument.Market == "Stock" ? _clock.GetUtcNow().ToOffset(TimeSpan.FromHours(9)).ToString("yyyyMMdd") :
                 session?.Session.Split('/')[0].Replace("-","") };

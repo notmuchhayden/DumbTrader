@@ -10,6 +10,7 @@ internal sealed record RecordedTick(string Instrument, string Venue, string? Mon
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public ScalpSignal? Entry { get; init; }
+    public bool Aggressive { get; init; }
     public RealtimeHolding? Holding { get; init; }
     public string? Strategy { get; init; }
     public string? RuleHash { get; init; }
@@ -49,7 +50,7 @@ internal sealed record RecordedTick(string Instrument, string Venue, string? Mon
             {
                 var rule = RealtimeRule.Compile(row.RuleSource ?? throw new System.IO.InvalidDataException("재생 스크립트 누락"));
                 if (rule.Hash != row.RuleHash) throw new System.IO.InvalidDataException("재생 스크립트 해시 불일치");
-                engine = new(policy,clock,rule);
+                engine = new(row.Aggressive ? ScalpingPolicy.For(new("공격적","Scalp",Guid.Empty),row.Strategy) : policy,clock,rule);
             }
             else if (row.Sequence != prior.Sequence+1)
                 engine.Reset("기록 누락");
@@ -65,7 +66,7 @@ internal sealed partial class MarketSupervisor
     private sealed class Watch(SupervisorInstrument item, SupervisorPlan plan, long epoch, TimeProvider clock)
     {
         internal readonly Guid Generation = Guid.NewGuid();
-        internal readonly RealtimeScalpingEngine Engine = new(ScalpingPolicy.Observation, clock, RealtimeRule.Compile(plan.RealtimeSource!));
+        internal readonly RealtimeScalpingEngine Engine = new(ScalpingPolicy.For(plan.Profile,plan.Selection.StrategyId), clock, RealtimeRule.Compile(plan.RealtimeSource!));
         internal readonly SupervisorInstrument Item = item;
         internal readonly SupervisorPlan Plan = plan;
         internal readonly long Epoch = epoch;
@@ -258,7 +259,7 @@ internal sealed partial class MarketSupervisor
                 }
                 if (!_tape.Writer.TryWrite(new(item.Id,item.Exchange,item.ContractMonth,w.Session?.Session,
                     w.Epoch,w.Generation,seq,s,tick,w.Plan.PolicyHash!,frame.Triggered || reason != null ? frame : null,
-                    frame.At,reason != null) { Entry = entry, QueueDelayTicks = _clock.GetElapsedTime(s.Stamp).Ticks, PlanAt = w.Plan.IssuedAt,
+                    frame.At,reason != null) { Entry = entry, Aggressive = w.Plan.Profile?.Style == "공격적", QueueDelayTicks = _clock.GetElapsedTime(s.Stamp).Ticks, PlanAt = w.Plan.IssuedAt,
                         Holding = holding, Strategy = w.Plan.Selection.StrategyId,
                         RuleHash = w.Engine.Rule.Hash, RuleSource = w.Engine.Rule.Source,
                         EntryUntil = w.Session?.EntryUntil, Flatten = w.Session?.Flatten, Direction = direction,
@@ -298,11 +299,22 @@ internal sealed partial class MarketSupervisor
         }
     }
 
-    private bool SignalCurrent(Trigger t)
+    internal static bool EntryPriceCurrent(SignalFrame original, SignalFrame latest, bool aggressive, decimal tick)
+    {
+        if (!aggressive || tick <= 0) return latest.Price == original.Price &&
+            latest.Bid == original.Bid && latest.Ask == original.Ask;
+        // No chasing. A one-tick change is only allowed while the executable limit stays unchanged.
+        return Math.Abs(latest.Price-original.Price) <= tick &&
+            (original.Direction > 0 ? latest.Ask == original.Ask : latest.Bid == original.Bid);
+    }
+
+    private bool SignalCurrent(Trigger t) => SignalCurrent(t, out _);
+
+    private bool SignalCurrent(Trigger t, out SignalFrame? f)
     {
         var w = t.Watch;
         var now = _clock.GetUtcNow();
-        var f = w.Frame;
+        f = w.Frame;
         string? reason = w.Protecting ? "보유 포지션 보호 중" : w.PendingEntry ? "진입 주문 대사 대기" :
             !Attached(w) ? "전략 배정 변경 또는 만료" : !CanSubmitScalp(w) ? "모의투자 연결·계좌 변경" :
             w.Invalid ?? (_reconcile.ContainsKey(w.Plan.AccountKey) ? "체결 누락 대사 대기" :
@@ -311,7 +323,7 @@ internal sealed partial class MarketSupervisor
             !(t.Frame.ValidUntil > now) ? "신호 만료" :
             f == null || f.Transition != t.Frame.Transition || f.Direction != t.Frame.Direction || !(f.ValidUntil > now)
                 ? "신호 조건 해제 또는 변경" :
-            f.Bid != t.Frame.Bid || f.Ask != t.Frame.Ask || f.Price != t.Frame.Price ? "신호 이후 체결가·호가 변경" :
+            !EntryPriceCurrent(t.Frame,f,w.Plan.Profile?.Style == "공격적",t.Entry.Tick) ? "신호 이후 체결가·호가 변경" :
             !(now - f.TradeAt <= Policy.MaxTradeAge && now - f.BookAt <= Policy.MaxBookAge) ? "체결·호가 유효시간 경과" :
             _controls.Block(w.Item));
         if (reason != null) t.Outcome ??= reason;
@@ -346,7 +358,9 @@ internal sealed partial class MarketSupervisor
         }
         catch (Exception ex) when (!token.IsCancellationRequested)
         {
-            signal.Outcome ??= signal.Preflight == null ? "단타 주문 검사 오류" : "주문 전 계좌·위험 검사 오류";
+            signal.Outcome ??= ex is XingQueryException { Code: "connection_paused" } ? "Xing 연결 복구 대기" :
+                ex is XingQueryException queryError
+                ? $"Xing 계좌 조회 실패 ({queryError.Code})" : signal.Preflight == null ? "단타 주문 검사 오류" : "주문 전 계좌·위험 검사 오류";
             Report("단타 주문 검사",ex);
         }
         finally

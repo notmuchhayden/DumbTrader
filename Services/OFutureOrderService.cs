@@ -237,7 +237,7 @@ namespace DumbTrader.Services
         private IXAQueryService CreateQuery(string path, XA_DATASETLib._IXAQueryEvents_ReceiveDataEventHandler callback)
         {
             var trCode = Path.GetFileNameWithoutExtension(path);
-            var query = new XAQueryService();
+            var query = XingBridge.Query();
             if (!query.LoadFromResFile(path))
                 throw new InvalidOperationException($"해외선물 주문 TR 리소스 로드 실패: {path}");
             query.AddReceiveDataEventHandler(trCode =>

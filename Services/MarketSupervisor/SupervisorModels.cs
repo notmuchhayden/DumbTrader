@@ -30,6 +30,7 @@ internal sealed record SupervisorBrokerOrder(string Symbol, string Number, Super
 internal sealed record SupervisorAccountState(SupervisorAccount Account, long Epoch, DateTimeOffset ObservedAt,
     IReadOnlyDictionary<string, SupervisorPosition> Positions, IReadOnlyList<SupervisorBrokerOrder> Orders)
 {
+    internal long ConnectionGeneration { get; init; }
     internal DateOnly TradeDay { get; init; }
     internal IReadOnlyDictionary<string, decimal> Funds { get; init; } = new Dictionary<string, decimal>();
 }
@@ -179,6 +180,7 @@ internal interface IRealtimeSimulation
 
 internal interface ISupervisorBroker
 {
+    long ConnectionGeneration => 0;
     bool CanSubmitScalp(SupervisorAccount account,long epoch) => this is IRealtimeSimulation && Epoch == epoch;
     Task<SupervisorQuote> ReadScalpQuoteAsync(SupervisorInstrument item,long epoch,CancellationToken token) =>
         ReadQuoteAsync(item,1,token);

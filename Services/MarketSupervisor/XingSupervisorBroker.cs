@@ -12,6 +12,7 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
     StrategyService? stockWatchlist = null, MarketDataService? marketData = null, MarketFeedCoordinator? feeds = null) : ISupervisorBroker
 {
     public long? Epoch => queries.SessionEpoch;
+    public long ConnectionGeneration => queries.ConnectionGeneration;
 
     // Use the actual connection and the completed login, never a saved preference or an account label.
     internal static bool IsDemoLogin(string? host,string? authenticatedServer)
@@ -29,7 +30,7 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
         account.Market is "Stock" or "OFuture" && !string.IsNullOrWhiteSpace(account.Number) &&
         account.Key == AccountKey(host!,account.Market,account.Number);
 
-    private string? ConnectedHost => (session as XASessionService)?.ConnectedServer;
+    private string? ConnectedHost => XingBridge.Host(session);
     internal bool DemoConnected => Epoch != null && IsDemoLogin(ConnectedHost,login.AuthenticatedServer);
     public bool CanSubmitScalp(SupervisorAccount account,long epoch) =>
         IsDemoAccount(ConnectedHost,login.AuthenticatedServer,Epoch,account,epoch);
@@ -37,7 +38,7 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
     public Task<SupervisorAccount[]> ListAccountsAsync(CancellationToken token) =>
         Application.Current.Dispatcher.InvokeAsync<SupervisorAccount[]>(() =>
         {
-            if (Epoch is null || session is not XASessionService { ConnectedServer: { } server }) return [];
+            if (Epoch is null || ConnectedHost is not { } server) return [];
             return accounts.GetAccounts().Select(account =>
             {
                 var kind = account.AccountDetailName.Replace(" ", "", StringComparison.Ordinal);
@@ -63,6 +64,13 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
     private async Task<SupervisorAccountState> ReadAccountCoreAsync(SupervisorAccount account, XingRequestPriority priority, CancellationToken token)
     {
         var epoch = RequireEpoch();
+        var generation = queries.ConnectionGeneration;
+        void CheckConnection()
+        {
+            CheckEpoch(epoch);
+            if (generation != queries.ConnectionGeneration)
+                throw new InvalidOperationException("Xing 연결 상태가 변경되어 잔고와 주문 내역을 다시 확인해야 합니다.");
+        }
         if (!(await ListAccountsAsync(token).ConfigureAwait(false)).Any(item => item.Key == account.Key))
             throw new InvalidOperationException("현재 로그인에서 선택 계좌를 찾을 수 없습니다.");
         var password = Password(account);
@@ -72,9 +80,9 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
         {
             var balances = await ReadStockBalancesAsync(account, password, epoch, priority, token).ConfigureAwait(false);
             var orders = await ReadStockOrdersAsync(account, password, date, epoch, priority, token).ConfigureAwait(false);
-            CheckEpoch(epoch);
+            CheckConnection();
             return new(account, epoch, beginning, balances.Positions, orders)
-            { TradeDay = date, Funds = new Dictionary<string, decimal> { ["KRW"] = balances.Cash } };
+            { ConnectionGeneration = generation, TradeDay = date, Funds = new Dictionary<string, decimal> { ["KRW"] = balances.Cash } };
         }
 
         var cash = await ReadFutureCashAsync(account, password, epoch, priority, token).ConfigureAwait(false);
@@ -85,9 +93,10 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
             date = days.Max();
         var positions = await ReadFuturePositionsAsync(account, password, date, epoch, priority, token).ConfigureAwait(false);
         var history = await ReadFutureOrdersAsync(account, password, date, epoch, priority, token).ConfigureAwait(false);
-        CheckEpoch(epoch);
+        CheckConnection();
         return new(account, epoch, beginning, positions, history)
         {
+            ConnectionGeneration = generation,
             TradeDay = date,
             Funds = cash.Where(item => item.Currency.Length > 0)
                 .GroupBy(item => item.Currency, StringComparer.OrdinalIgnoreCase)

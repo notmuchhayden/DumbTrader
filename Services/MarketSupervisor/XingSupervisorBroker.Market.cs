@@ -606,7 +606,7 @@ internal sealed partial class XingSupervisorBroker
         var instrument = quote.Instrument;
         var password = Password(account.Account);
         var attempted = false;
-        bool Current() => Epoch == account.Epoch && stillCurrent();
+        bool Current() => Epoch == account.Epoch && account.ConnectionGeneration == queries.ConnectionGeneration && stillCurrent();
         void Mark() => attempted = true;
         if (instrument.Market == "Stock")
         {
@@ -648,7 +648,7 @@ internal sealed partial class XingSupervisorBroker
     public async Task<bool> CancelAsync(SupervisorAccountState account, SupervisorInstrument instrument,
         SupervisorBrokerOrder pendingOrder, Func<bool> stillCurrent, CancellationToken token)
     {
-        bool Current() => Epoch == account.Epoch && stillCurrent();
+        bool Current() => Epoch == account.Epoch && account.ConnectionGeneration == queries.ConnectionGeneration && stillCurrent();
         if (!Current() || pendingOrder.Remaining <= 0)
             return false;
         var password = Password(account.Account);
@@ -690,7 +690,7 @@ internal sealed partial class XingSupervisorBroker
     public async Task<SupervisorDispatch> ModifyAsync(SupervisorAccountState account, SupervisorQuote quote,
         SupervisorBrokerOrder pendingOrder, decimal newLimitPrice, Func<bool> stillCurrent, CancellationToken token)
     {
-        bool Current() => Epoch == account.Epoch && stillCurrent();
+        bool Current() => Epoch == account.Epoch && account.ConnectionGeneration == queries.ConnectionGeneration && stillCurrent();
         if (!Current() || pendingOrder.Remaining <= 0 || newLimitPrice <= 0)
             return new(false, null);
         var instrument = quote.Instrument;

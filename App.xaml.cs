@@ -13,6 +13,8 @@ namespace DumbTrader
 {
     public partial class App : Application
     {
+        private XingBridge? _xing;
+        private bool _restartForLogin;
         private ServiceProvider? _serviceProvider;
         private ViewModels.OFutureDashboardViewModel? _dashboardViewModel;
         private ViewModels.StockDashboardViewModel? _stockDashboardViewModel;
@@ -25,9 +27,22 @@ namespace DumbTrader
 
         protected override void OnStartup(StartupEventArgs e)
         {
+            if (e.Args is ["--xing-worker"])
+            {
+                ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                XingWorker.Start(Dispatcher);
+                return;
+            }
             base.OnStartup(e);
             DispatcherUnhandledException += (_, args) =>
             {
+                // The bridge has already disabled all traffic and queued a recovery prompt.
+                if (_xing?.Closed == true && (args.Exception is XingTransportException ||
+                        args.Exception.GetBaseException() is XingTransportException))
+                {
+                    args.Handled = true;
+                    return;
+                }
                 try
                 {
                     (_serviceProvider?.GetService(typeof(LoggingService)) as LoggingService)?.Log($"처리되지 않은 UI 예외: {args.Exception}");
@@ -114,7 +129,17 @@ namespace DumbTrader
             // 로그인 서비스 생성
             services.AddSingleton<Services.LoginService>();
             // Xing 접속 세션 서비스 생성
-            services.AddSingleton<Services.IXASessionService, Services.XASessionService>();
+            try
+            {
+                _xing = XingBridge.Start(Dispatcher, OnXingLost);
+            }
+            catch (Exception)
+            {
+                MessageBox.Show("Xing 통신 프로세스를 시작할 수 없습니다. 설치 상태를 확인하세요.", "DumbTrader");
+                Shutdown();
+                return;
+            }
+            services.AddSingleton<IXASessionService>(_ => _xing.Create<IXASessionService>("session"));
             // 주식 데이터 조회 서비스 생성
             services.AddSingleton<Services.XingQueryExecutor>();
             services.AddSingleton(sp=>new Services.StockDataService(
@@ -130,7 +155,7 @@ namespace DumbTrader
             services.AddSingleton(_ => new Services.XingTrafficLog());
             services.AddSingleton<Services.XingTrQuerySchedulerService>(sp =>
             {
-                var scheduler = new Services.XingTrQuerySchedulerService { TrafficLog = sp.GetRequiredService<Services.XingTrafficLog>() };
+                var scheduler = new Services.XingTrQuerySchedulerService { Guard = new(TimeProvider.System), TrafficLog = sp.GetRequiredService<Services.XingTrafficLog>() };
                 scheduler.RequestRejected += (_, message) =>
                     sp.GetRequiredService<Services.LoggingService>().Log($"공통 TR 스케줄러 요청 실패: {message}");
                 scheduler.ServerRateCountersRead += (_, counters) =>
@@ -328,6 +353,16 @@ namespace DumbTrader
             }
         }
 
+        private void OnXingLost()
+        {
+            if (_xing == null || Dispatcher.HasShutdownStarted) return;
+            const string message = "Xing 통신이 중단되어 주문을 차단했습니다. 전송 중이던 주문은 증권사에서 체결 여부를 확인하세요.\n로그인 화면으로 다시 시작하시겠습니까?";
+            if (MessageBox.Show(message, "DumbTrader", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                    MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            _restartForLogin = true;
+            Shutdown();
+        }
+
         protected override void OnExit(ExitEventArgs e)
         {
             _marketBridge?.Dispose();
@@ -346,8 +381,11 @@ namespace DumbTrader
             {
                 _serviceProvider?.Dispose();
                 ServiceProvider = null;
+                _xing?.Dispose();
             }
             base.OnExit(e);
+            if (_restartForLogin) System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                Environment.ProcessPath!) { UseShellExecute = false });
         }
     }
 }

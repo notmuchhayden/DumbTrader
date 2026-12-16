@@ -100,8 +100,8 @@ namespace DumbTrader.Services
             {
                 try
                 {
-                    var feed = new XARealService();
-                    if (!feed.LoadFromResFile(feed is XARealService ? XingTrInventory.FeedPath(code, null, "ordno") : $"Res\\{code}.res"))
+                    var feed = XingBridge.Real();
+                    if (!feed.LoadFromResFile(feed is XARealService or XingProxy ? XingTrInventory.FeedPath(code, null, "ordno") : $"Res\\{code}.res"))
                     {
                         _loggingService.Log($"주식 주문 실시간 리소스 로드 실패 ({code})");
                         continue;
@@ -182,6 +182,7 @@ namespace DumbTrader.Services
                 try { feed.UnadviseRealData(); }
                 catch (Exception ex) { _loggingService.Log($"주식 주문 실시간 해제 실패: {ex.Message}"); }
             }
+            foreach (var feed in _stockOrderFeeds) (feed as IDisposable)?.Dispose();
             _stockOrderFeeds.Clear();
         }
 

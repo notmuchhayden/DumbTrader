@@ -19,6 +19,8 @@ internal sealed record SupervisorSubmission(string AccountKey, string Instrument
     public string? TradingDay { get; init; }
     public string[] PriorNumbers { get; init; } = [];
     public long Filled { get; init; }
+    public long? QuantityBeforeScalpOrder { get; init; }
+    public long BalanceConfirmedFills { get; init; }
     public DateTimeOffset? FirstFill { get; init; }
     public int ReplaceAttempts { get; init; }
 }

@@ -55,6 +55,7 @@ internal sealed class RealtimeScalpingEngine
     private FeedSample? _last, _book;
     private DateTimeOffset _began, _next;
     private int _latched;
+    private decimal _triggerLevel;
     private long _transition;
     private DateTimeOffset? _expires;
     private static readonly int[] Windows = [1, 10, 30, 60];
@@ -93,6 +94,14 @@ internal sealed class RealtimeScalpingEngine
                 (source.Symbol != sample.Symbol || source.Market != sample.Market ||
                 (source.Code is "K3_" or "HA_") != (sample.Code is "K3_" or "HA_")))
             return Reset("체결·호가 원천 변경");
+        // A missing/ambiguous OVH clock invalidates the book, not the separate OVC trade history.
+        if (sample.Code == "OVH" && !sample.Invalid && sample.EventAt == null)
+        {
+            _book = null;
+            _expires = null;
+            _latched = 0;
+            return Frame("호가 시각 확인 대기");
+        }
         if (sample.Invalid || sample.EventAt is not { } at || at > sample.Received || sample.Received > now ||
             sample.Stamp > _clock.GetTimestamp()) return Reset("시각·필드 오류");
         if (sample.Trade)
@@ -110,6 +119,9 @@ internal sealed class RealtimeScalpingEngine
                 if (sample.Sells - prior.Sells == sample.Size && sample.Buys == prior.Buys) side = -1;
             }
             else _began = at;
+            // Some contracts publish trdq/totq and cgubun without cumulative buy/sell totals.
+            if (sample.Code == "OVC" && sample.Buys == 0 && sample.Sells == 0)
+                side = sample.Direction switch { "+" => 1, "-" => -1, _ => 0 };
             _last = sample;
             if (_tail?.At != at) _trades.Enqueue(_tail = new(at));
             _tail.Add(sample,side);
@@ -149,11 +161,12 @@ internal sealed class RealtimeScalpingEngine
             direction = Rule.Evaluate(new(trade.Price,recent.High,recent.Low,windows[0].Rate,
                 recent.Rate,windows[2].Rate,windows[3].Rate,(windows[2].Rate*30-recent.Rate*10)/20,
                 change,pressure,imbalance,recent.UnknownRatio,(book.Ask-book.Bid)/tick,recent.Volume,windows[0].ReturnPct,windows[3].ReturnPct,
-                holding?.Side ?? 0, holding?.Entry ?? 0, holding?.Level ?? 0,
-                holding == null ? 0 : (now-holding.FirstFill).TotalSeconds));
+                holding?.Side ?? 0, holding?.Entry ?? 0, holding?.Level ?? (_policy.Aggressive && _expires > now ? _triggerLevel : 0),
+                holding == null ? 0 : (now-holding.FirstFill).TotalSeconds, _policy.Aggressive ? 1 : 0,
+                holding == null && _policy.Aggressive && _expires > now ? _latched : 0));
             if (direction is < -1 or > 1) return Reset("단타 스크립트 방향 오류");
         }
-        var validUntil = sample.Received + _policy.SignalTtl;
+        var validUntil = sample.Received + (holding == null ? _policy.SignalTtl : ScalpingPolicy.Observation.SignalTtl);
         // A holding can only be reduced. An exit never inherits the entry cooldown.
         if (holding != null)
         {
@@ -168,6 +181,7 @@ internal sealed class RealtimeScalpingEngine
         if (fire)
         {
             _transition++;
+            _triggerLevel = direction > 0 ? recent.High : recent.Low;
             _expires = validUntil;
             _next = now + _policy.Cooldown;
         }

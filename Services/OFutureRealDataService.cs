@@ -7,8 +7,8 @@ namespace DumbTrader.Services
     /// <summary>해외선물 체결(OVC)과 호가(OVH) 실시간 구독/최신 데이터 관리.</summary>
     public sealed class OFutureRealDataService
     {
-        private readonly IXARealService _tradeFeed = new XARealService();
-        private readonly IXARealService _orderBookFeed = new XARealService();
+        private readonly IXARealService _tradeFeed = XingBridge.Real();
+        private readonly IXARealService _orderBookFeed = XingBridge.Real();
         private readonly ConcurrentDictionary<string, OFutureRealData> _latestTrades = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, OFutureOrderBook> _latestOrderBooks = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, HashSet<string>> _bookSubscriptions = new(StringComparer.OrdinalIgnoreCase);
@@ -132,10 +132,12 @@ namespace DumbTrader.Services
 
         private void ReceiveTradeData(string trCode)
         {
-            var valid = TryReadLong(_tradeFeed, "trdq", out var quantity)
-                & TryReadLong(_tradeFeed, "totq", out var total)
-                & TryReadLong(_tradeFeed, "mdvolume", out var sells)
-                & TryReadLong(_tradeFeed, "msvolume", out var buys);
+            var validTotals = TryReadLong(_tradeFeed, "trdq", out var quantity)
+                & TryReadLong(_tradeFeed, "totq", out var total);
+            var sellText = Read(_tradeFeed, "mdvolume");
+            var buyText = Read(_tradeFeed, "msvolume");
+            var valid = validTotals & long.TryParse(sellText, NumberStyles.Any, CultureInfo.InvariantCulture, out var sells)
+                & long.TryParse(buyText, NumberStyles.Any, CultureInfo.InvariantCulture, out var buys);
             var data = new OFutureRealData
             {
                 Symbol = Read(_tradeFeed, "symbol"),
@@ -156,6 +158,8 @@ namespace DumbTrader.Services
                 SellTradeQuantity = sells,
                 BuyTradeQuantity = buys,
                 InvalidCounters = !valid,
+                ValidTradeTotals = validTotals && quantity > 0 && total >= quantity &&
+                    (valid || sellText.Length == 0 && buyText.Length == 0),
                 ReceivedAtUtc = DateTime.UtcNow
             };
             if (data.Symbol.Length == 0 || !double.IsFinite(data.Price)) return;
@@ -190,7 +194,7 @@ namespace DumbTrader.Services
         }
 
         private static string Read(IXARealService feed, string field)
-            => feed.GetFieldData("OutBlock", field).Trim();
+            => feed.GetFieldData("OutBlock", field).Trim('\0', ' ', '\r', '\n', '\t');
         private static double ReadDouble(IXARealService feed, string field)
             => double.TryParse(Read(feed, field), NumberStyles.Any, CultureInfo.InvariantCulture, out var value) ? value : 0d;
         private static double ReadDoubleOrNaN(IXARealService feed, string field)

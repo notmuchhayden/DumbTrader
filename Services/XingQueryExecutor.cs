@@ -20,11 +20,12 @@ public sealed class XingQueryExecutor : IDisposable
     private bool _connected;
     private bool _disposed;
 
+    internal long ConnectionGeneration => _scheduler.Guard?.Generation ?? 0;
     internal bool HasSession { get { lock (_sessionLock) return _connected && !_disposed; } }
     internal long? SessionEpoch { get { lock (_sessionLock) return _connected && !_disposed ? _epoch : null; } }
 
     public XingQueryExecutor(XingTrQuerySchedulerService scheduler, IXASessionService session, LoggingService log)
-        : this(scheduler, session, log, Application.Current.Dispatcher, () => new XAQueryService()) { }
+        : this(scheduler, session, log, Application.Current.Dispatcher, () => XingBridge.Query()) { }
 
     internal XingQueryExecutor(XingTrQuerySchedulerService scheduler, IXASessionService session, LoggingService log,
         Dispatcher owner, Func<IXAQueryService> createQuery)
@@ -35,6 +36,7 @@ public sealed class XingQueryExecutor : IDisposable
         _owner = owner;
         _createQuery = createQuery;
         _connected = session.IsConnected;
+        _scheduler.Guard?.Session(_connected);
         session.AddLoginEventHandler(OnLogin);
         session.AddLogoutEventHandler(OnDisconnected);
         session.AddDisconnectEventHandler(OnDisconnected);
@@ -126,6 +128,7 @@ public sealed class XingQueryExecutor : IDisposable
             previous = _sessionLifetime;
             _sessionLifetime = new();
             _connected = connected;
+            _scheduler.Guard?.Session(connected);
             _epoch++;
         }
         previous.Cancel();
@@ -152,6 +155,8 @@ public sealed class XingQueryExecutor : IDisposable
         if (TryStart(code, prepare, copy, consume, token, onStatus, priority, paged, lifetime,
                 consumeOnOwner: false, out var completion, beforeNextPage))
             return completion;
+        if (_scheduler.Guard is { } guard && !guard.Allow(guard.Generation, false))
+            return Task.FromException(new XingQueryException("connection_paused", guard.Status));
         lock (_sessionLock)
             return Task.FromException(_connected
                 ? new XingQueryException("busy", $"{code} 조회를 등록할 수 없습니다.")

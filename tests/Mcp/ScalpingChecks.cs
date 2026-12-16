@@ -92,6 +92,8 @@ internal static class ScalpingChecks
             Key=RoslynScriptRunner.ComputeHash($"{Host}/{Item.Market}/0000")
         };
         private string Host => live ? "hts.ebestsec.co.kr" : "demo.ebestsec.co.kr";
+        internal TradingProfile Profile = Scalp;
+        internal Func<Task>? OnPreflight;
         internal Action<ExecutionNotice>? Notify;
         internal int Sent, Quotes, Checks;
         internal long Held;
@@ -102,16 +104,17 @@ internal static class ScalpingChecks
         public Task<SupervisorUniverse> ReadUniverseAsync(CancellationToken token) =>
             Task.FromResult(new SupervisorUniverse(new Dictionary<string,SupervisorInstrument>{{Item.Id,Item}},
                 [new(Item,1000,1,1000000)],"demo"));
-        public Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account,CancellationToken token)
+        public async Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account,CancellationToken token)
         {
+            if (Interlocked.Exchange(ref OnPreflight,null) is { } refresh) await refresh();
             var positions = new Dictionary<string,SupervisorPosition>();
             var quantity = Interlocked.Read(ref Held);
             if (quantity>0) positions[Item.Symbol]=new(Item.Symbol,quantity,0,quantity,1001);
-            return Task.FromResult(new SupervisorAccountState(account,Epoch!.Value,clock.Now,positions,[])
+            return new SupervisorAccountState(account,Epoch!.Value,clock.Now,positions,[])
             {
                 TradeDay = new(2026,12,15),
                 Funds = new Dictionary<string,decimal>{{future ? "USD" : "KRW",100000}}
-            });
+            };
         }
         public Task<SupervisorQuote> ReadQuoteAsync(SupervisorInstrument item,int interval,CancellationToken token) =>
             throw new Exception("Scalp requested bar history");
@@ -129,8 +132,8 @@ internal static class ScalpingChecks
         {
             var rule = catalog.LoadRealtimeRule();
             return Task.FromResult(new[]{new SupervisorPlan(Selected.Key,new(Item.Id,"buy",RealtimeStrategies.Id,"test",[]),
-                clock.Now,clock.Now.AddMinutes(5),[]) { Profile=Scalp,RealtimeSource=rule.Source,
-                    PolicyHash=catalog.PolicyHash(RealtimeStrategies.Breakout,Scalp,rule.Source) }});
+                clock.Now,clock.Now.AddMinutes(5),[]) { Profile=Profile,RealtimeSource=rule.Source,
+                    PolicyHash=catalog.PolicyHash(RealtimeStrategies.Breakout,Profile,rule.Source) }});
         }
         public Task<SupervisorDispatch> SubmitAsync(SupervisorAccountState state,SupervisorQuote quote,SupervisorScriptOrder order,
             Func<bool> current,CancellationToken token)
@@ -166,20 +169,33 @@ internal static class ScalpingChecks
         var account = Account with { Market="OFuture" };
         db.SaveSignalCheck(new(Guid.NewGuid(),1,now,now,now,"접수"),signal);
         var entry = db.ReserveSignal(new(account.Key,"contract",0,now,new(SupervisorOrderSide.Sell,3,100),"123","accepted")
-            { SignalId=signal.Id, ScalpTradeId=signal.Id, Opening=true })!;
+            { SignalId=signal.Id, ScalpTradeId=signal.Id, Opening=true, QuantityBeforeScalpOrder=0 })!;
         var fill = new ExecutionNotice("OFuture","0000","contract","20261215","TC3","123","","1",1,100,"1",false,now);
         Check(db.ApplyNotice(entry,fill) && db.ApplyNotice(entry,fill with { Execution="2",Price=100.75m,Quantity=2 }),
             "average entry fills");
+        var flat = new SupervisorPosition("contract",0,0,0,0);
+        var shortThree = flat with { ShortQuantity=3 };
+        var opened = db.LastOrder(account.Key,"contract")!;
+        Check(SupervisorOrderRules.AwaitingScalpBalance(opened,flat) &&
+            !SupervisorOrderRules.AwaitingScalpBalance(opened,shortThree),"preserve stop while entry balance lags");
         var exit = new SupervisorSubmission(account.Key,"contract",entry.Bar+1,now.AddMinutes(1),
-            new(SupervisorOrderSide.Buy,3,101){Tag="hard-stop-loss"},"456","accepted"){ScalpTradeId=signal.Id};
+            new(SupervisorOrderSide.Buy,3,101){Tag="hard-stop-loss"},"456","accepted"){ScalpTradeId=signal.Id, QuantityBeforeScalpOrder=3};
         var partial = fill with { Number="456",Execution="3",Side="2",Price=101,At=exit.At };
         Check(db.Reserve(exit) && db.ApplyNotice(exit,partial) && !db.ApplyNotice(exit,partial),"exit fill deduplication");
+        var reduced = db.LastOrder(account.Key,"contract")!;
+        Check(SupervisorOrderRules.AwaitingScalpBalance(reduced,shortThree) &&
+            !SupervisorOrderRules.AwaitingScalpBalance(reduced,shortThree with { ShortQuantity=2 }),"partial exit balance");
         ScalpMonitorRow Read() => new(new SupervisorStore(path).ReadScalps([account]).Single());
         Check(Read() is { Realized:-25,Closed:false,Reason:"손절가 도달" } &&
             Read().Strategy==RealtimeStrategies.Pullback.Label && db.ReadScalps([account with { Key="other" }]).Length==0,
             "partial realized short loss, tick value, account isolation and restart");
         Check(db.ApplyNotice(exit,partial with { Execution="4",Quantity=2,Price=100 }) &&
             Read() is { Realized:25,Closed:true } && Read().Details.Contains("#456"), "full exit P&L");
+        var closed = new SupervisorStore(path).LastOrder(account.Key,"contract")!;
+        Check(SupervisorOrderRules.AwaitingScalpBalance(closed,shortThree) &&
+            !SupervisorOrderRules.AwaitingScalpBalance(closed,flat) &&
+            !SupervisorOrderRules.AwaitingScalpBalance(closed with { BalanceConfirmedFills=3 },shortThree),
+            "block duplicate exit until flat account confirmed");
         var trade = db.ReadScalps([account]).Single();
         Check(new ScalpMonitorRow(trade with { Signal=signal with { TickValue=0 } }).Realized==null,"missing tick data");
         Check(new ScalpMonitorRow(trade with { Signal=signal with { Market="Stock",Direction=1,Currency="KRW" } }).Realized==-0.5m,
@@ -190,22 +206,39 @@ internal static class ScalpingChecks
     private static async Task VerifyPaperOrders(string folder,SupervisorCatalog catalog)
     {
         var clock = new Clock();
-        foreach (var mode in new[]{"stock","future","live","disconnect","manual"})
+        foreach (var mode in new[]{"stock","future","live","disconnect","manual","delayed","stale"})
         {
-            var future=mode=="future";
+            var slow = mode is "delayed" or "stale";
+            var future=mode=="future" || slow;
             var broker = new PaperBroker(clock,catalog,future,mode=="live",mode=="disconnect");
             var account = broker.Selected;
             var db = new SupervisorStore(Path.Combine(folder,"paper-"+mode+".db"));
-            db.SaveCodexSettings(new(null,null){StockHorizon="Scalp",FutureHorizon="Scalp"});
+            if (slow) broker.Profile = Scalp with { Style="공격적" };
+            db.SaveCodexSettings(new(null,null){StockHorizon="Scalp",FutureHorizon="Scalp",FutureStyle=broker.Profile.Style});
             await using var supervisor = new MarketSupervisor(broker,broker,db,catalog,clock,new LoggingService());
             broker.Notify=supervisor.EnqueueNotice;
             supervisor.Configure([account],mode!="manual");
             supervisor.Start();
             string Debug() => mode+" "+supervisor.Message+" "+supervisor.RealtimeDiagnostics+" "+
-                string.Join(",",supervisor.GetStatus().Select(s=>s.State));
+                string.Join(",",supervisor.GetStatus().Select(s=>s.State))+" "+string.Join(",",db.ReadSignalChecks().Select(s=>s.Outcome));
             await Until(()=>supervisor.GetStatus().Any(s=>s.State.StartsWith("단타")),Debug);
+            if (slow) broker.OnPreflight = async () =>
+            {
+                for (var step=1; step<=2; step++)
+                {
+                    clock.Now += TimeSpan.FromSeconds(2);
+                    if (mode=="stale") continue;
+                    var now = clock.Now;
+                    supervisor.OnSample(new("OFuture",broker.Item.Symbol,"OVH",now,now,clock.GetTimestamp(),
+                        Bid:1000,Ask:1001,BidSize:20,AskSize:5));
+                    supervisor.OnSample(new("OFuture",broker.Item.Symbol,"OVC",now,now,clock.GetTimestamp(),
+                        1001,1,62+step,Direction:"+"));
+                    await Until(()=>db.ReadSamples(broker.Item.Id).Any(t=>t.Sample.Total==62+step),Debug);
+                }
+            };
             foreach(var s in Stream(clock))
-                supervisor.OnSample(future ? s with { Market="OFuture",Symbol=broker.Item.Symbol,Code=s.Trade?"OVC":"OVH" } : s);
+                supervisor.OnSample(future ? s with { Market="OFuture",Symbol=broker.Item.Symbol,Code=s.Trade?"OVC":"OVH",
+                    Buys=slow?0:s.Buys, Direction=slow && s.Trade?"+":null } : s);
             await Until(()=>db.ReadSamples(broker.Item.Id).Any(r=>r.Decision?.Triggered==true),Debug);
             SupervisorSubmission? Order() => db.LastOrder(account.Key,broker.Item.Id);
             ScalpMonitorRow Row() => new(db.ReadScalps([account]).Single());
@@ -213,6 +246,12 @@ internal static class ScalpingChecks
             {
                 Check(broker.Sent==0 && broker.Quotes==0 && Order()==null && db.ReadSignalChecks().Length==0,Debug());
                 Check(Row().Unsent && Row().Reason.Contains(mode=="live" ? "실서버" : "자동매매 꺼짐"),"missing blocked reason");
+                continue;
+            }
+            if (mode=="stale")
+            {
+                await Until(()=>Row().Unsent && Row().Reason.Contains("유효시간"),Debug);
+                Check(broker.Sent==0 && Order()==null,Debug());
                 continue;
             }
             if (mode=="disconnect")
@@ -307,6 +346,37 @@ internal static class ScalpingChecks
         controls.Sync(3,[],false);
     }
 
+    // Historical tape lost the raw OVH time. Keep missing clocks missing. This is a signal
+    // sensitivity check for validated OVC totals, not a reconstruction of broker fills.
+    internal static void CheckOvcTape(string path)
+    {
+        var catalog = new SupervisorCatalog(Path.Combine(AppContext.BaseDirectory,"strategy","supervisor"));
+        var rule = catalog.LoadRealtimeRule();
+        var rows = File.ReadLines(path).Select(s => JsonSerializer.Deserialize<RecordedTick>(s)!)
+            .Where(t=>t.Strategy==RealtimeStrategies.Id && t.Sample.Market=="OFuture").ToArray();
+        foreach (var fallback in new[] {false,true})
+        {
+            int edges=0, aligned=0, evaluated=0;
+            foreach (var group in rows.GroupBy(t=>t.Generation))
+            {
+                var input = group.OrderBy(t=>t.Sequence).Select(t=>t with
+                {
+                    Aggressive=true,RuleHash=rule.Hash,RuleSource=rule.Source,
+                    Sample = fallback && t.Sample is { Code:"OVC",Buys:0,Sells:0,Direction:"+" or "-",Size:>0 }
+                        && t.Sample.Total>=t.Sample.Size ? t.Sample with { Invalid=false } : t.Sample
+                }).ToArray();
+                foreach(var (row, frame) in input.Zip(RecordedTick.Replay(input,Policy)))
+                {
+                    if (frame.Windows.Length>0) evaluated++;
+                    if (!frame.Triggered || row.Holding!=null) continue;
+                    edges++;
+                    if (row.Direction==(frame.Direction>0?"buy":"short")) aligned++;
+                }
+            }
+            Console.WriteLine($"OVC fallback={fallback} samples={rows.Length} evaluated={evaluated} edges={edges} aligned={aligned}");
+        }
+    }
+
     internal static async Task RunAsync(string folder)
     {
         var catalog = new SupervisorCatalog(Path.Combine(AppContext.BaseDirectory,"strategy","supervisor"));
@@ -354,6 +424,42 @@ internal static class ScalpingChecks
         var pullback = catalog.LoadRealtimeRule(RealtimeStrategies.PullbackId);
         var imbalance = catalog.LoadRealtimeRule(RealtimeStrategies.ImbalanceId);
         var inputs = new RealtimeSignalInput(1001,1000,998,2,2,1,1,0.5m,-0.2m,0.4m,0.5m,0,1,100,0.1m,1m,0,0,0,0);
+        var aggressive = ScalpingPolicy.For(Scalp with { Style="공격적" },RealtimeStrategies.Id);
+        Check(aggressive.SignalTtl.TotalSeconds==6 && aggressive.Warmup.TotalSeconds==30 &&
+            ScalpingPolicy.For(Scalp with { Style="공격적" },RealtimeStrategies.PullbackId).Warmup.TotalSeconds==60 &&
+            ScalpingPolicy.For(Scalp,RealtimeStrategies.Id)==Policy,"profile isolation");
+        var confirming = inputs with { Aggressive=1,PendingDirection=1,Level=1000,Rate10=0.9m,PreviousRate20=1,High=1001 };
+        Check(rule.Evaluate(confirming)==1 && rule.Evaluate(confirming with { Price=1000 })==0 &&
+            rule.Evaluate(confirming with { Rate10=0.6m })==0 && rule.Evaluate(confirming with { Pressure=-1 })==0 &&
+            rule.Evaluate(confirming with { PendingDirection=0 })==0,"breakout continuation vs invalidation");
+        var weak = inputs with { Imbalance=0.35m,Rate10=0.7m };
+        Check(imbalance.Evaluate(weak)==0 && imbalance.Evaluate(weak with { Aggressive=1 })==1 &&
+            imbalance.Evaluate(weak with { Aggressive=1,SpreadTicks=2 })==0,"aggressive depth vs spread");
+        var now = new DateTimeOffset(2026,12,15,16,0,0,500,TimeSpan.Zero);
+        Check(MonitoringTape.FutureBookTime("235959",now.AddSeconds(-2.5),"HKEX",now)==now.AddSeconds(-1.5)
+            && MonitoringTape.FutureBookTime("010000",now.AddSeconds(-2.5),"HKEX",now)==now.AddSeconds(-0.5)
+            && MonitoringTape.FutureBookTime("235958",now.AddSeconds(-2.5),"HKEX",now)==null
+            && MonitoringTape.FutureBookTime("000001",now,"HKEX",now)==null
+            && MonitoringTape.FutureBookTime("000000",null,"HKEX",now)==null,"independent OVH clock and midnight");
+        var tradeData = new OFutureRealData { InvalidCounters=true,ValidTradeTotals=true,TradeDirection="+" };
+        Check(MarketFeedCoordinator.UsableScalpCounters(tradeData),"OVC side fallback");
+        tradeData.TradeDirection="?";
+        Check(!MarketFeedCoordinator.UsableScalpCounters(tradeData) && !MarketFeedCoordinator.UsableScalpCounters(
+            new() { InvalidCounters=true,TradeDirection="+" }),"malformed OVC counters");
+        var testClock = new Clock();
+        var testEngine = new RealtimeScalpingEngine(aggressive,testClock,rule);
+        var ovcSamples = Stream(testClock).Skip(30).Select(s=>s with { Market="OFuture",Code=s.Trade?"OVC":"OVH",
+            Buys=0,Direction=s.Trade?"+":null }).ToArray();
+        foreach(var sample in ovcSamples[..^3]) testEngine.Observe(sample,1);
+        testEngine.Observe(ovcSamples[^3] with { EventAt=null },1);
+        testEngine.Observe(ovcSamples[^3],1);
+        testEngine.Observe(ovcSamples[^2],1);
+        var signal = testEngine.Observe(ovcSamples[^1],1);
+        Check(signal.Triggered && signal.Direction==1 && signal.Windows[1].UnknownRatio==0 &&
+            MarketSupervisor.EntryPriceCurrent(signal,signal with { Price=1000 },true,1) &&
+            !MarketSupervisor.EntryPriceCurrent(signal,signal with { Ask=1002 },true,1) &&
+            !MarketSupervisor.EntryPriceCurrent(signal,signal with { Price=1000 },false,1),"OVC history, signal and no chasing");
+        Check(testEngine.Observe(ovcSamples[^1] with { Total=64 },1).Status.Contains("단절"),"OVC missing trade");
         Check(pullback.Evaluate(inputs)==1 && pullback.Evaluate(inputs with { Return60=-1 })==0 &&
             pullback.Evaluate(inputs with { Side=1,Level=1002 })==-1 &&
             pullback.Evaluate(inputs with { Side=-1,Level=1000 })==1,"pullback recovery and failure");
