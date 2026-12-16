@@ -110,7 +110,7 @@ internal static class MonitoringDecisionChecks
         void Publish(SupervisorAccount account, SupervisorPlan item)
         {
             var state = source.ReadAccountAsync(account, default).Result;
-            var universe = source.ReadUniverseAsync(default).Result;
+            var universe = source.ReadUniverseAsync(new HashSet<string> { account.Market },default).Result;
             journal.Publish(account.Market, journal.Prepare(state, universe, [item]));
         }
         Publish(First, plan with { ExpiresAt = clock.Now });
@@ -136,7 +136,7 @@ internal static class MonitoringDecisionChecks
         public Task<SupervisorAccount[]> ListAccountsAsync(CancellationToken token) => Task.FromResult<SupervisorAccount[]>([First]);
         public Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account, CancellationToken token) =>
             Task.FromResult(new SupervisorAccountState(account, 1, clock.Now, new Dictionary<string, SupervisorPosition>(), []));
-        public Task<SupervisorUniverse> ReadUniverseAsync(CancellationToken token) =>
+        public Task<SupervisorUniverse> ReadUniverseAsync(IReadOnlySet<string> markets, CancellationToken token) =>
             Task.FromResult(new SupervisorUniverse(new[] { March, June }.ToDictionary(x => x.Id), [], "모의"));
         public Task<SupervisorQuote> ReadQuoteAsync(SupervisorInstrument instrument, int interval, CancellationToken token) =>
             throw new InvalidOperationException("관망 시세 요청");

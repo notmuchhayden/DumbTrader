@@ -160,10 +160,12 @@ internal sealed partial class SupervisorStore
         using var clear = Sql(db, "DELETE FROM SupervisorAccountSelections");
         clear.Transaction = tx;
         clear.ExecuteNonQuery();
-        foreach (var item in selections.Where(s => !string.IsNullOrWhiteSpace(s.Market) && !string.IsNullOrWhiteSpace(s.AccountNumber)))
+        // No rows means first use. An empty number is an explicit per-market opt-out.
+        var selected = selections.ToDictionary(s => s.Market, s => s.AccountNumber);
+        foreach (var market in new[] { "Stock", "OFuture" })
         {
             using var insert = Sql(db, "INSERT INTO SupervisorAccountSelections VALUES ($m, $n)",
-                ("$m", item.Market), ("$n", item.AccountNumber));
+                ("$m", market), ("$n", selected.GetValueOrDefault(market) ?? ""));
             insert.Transaction = tx;
             insert.ExecuteNonQuery();
         }

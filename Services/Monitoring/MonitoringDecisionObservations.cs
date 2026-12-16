@@ -78,7 +78,7 @@ internal static class MonitoringDecisionObservations
         var codes = row.Sources.Select(s => s switch
         {
             "거래량상위" => "t1452", "거래대금상위" => "t1463", "등락률상위" => "t1441",
-            "거래급증" => "t1466", "관심종목" => "t8407", "근월물·관심" or "순환탐색" => "o3107",
+            "거래급증" => "t1466", "관심종목" => "t8407", "근월물" or "근월물·관심" or "순환탐색" => "o3107",
             _ => "후보 시세"
         }).Distinct().ToArray();
         var source = codes.Length == 0 ? "후보 시세" : string.Join("+", codes);

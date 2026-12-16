@@ -9,7 +9,9 @@ public sealed class MarketReadState
 {
     internal sealed record TradeObservation(DateTimeOffset ReceivedAtUtc, DateTimeOffset? TradeAtUtc);
     private readonly ConcurrentDictionary<string, TradeObservation> _trades = new();
-    private HashSet<string> _stockWatchlist = new(StringComparer.Ordinal);
+    private HashSet<string> _stockWatchlist = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string> _futureWatchlist = new(StringComparer.OrdinalIgnoreCase);
+    internal event Action<string>? WatchlistChanged;
     private int _connected;
     private long _connectionEpoch;
     private readonly object _signalsGate = new();
@@ -38,7 +40,25 @@ public sealed class MarketReadState
     internal long ConnectionEpoch => Interlocked.Read(ref _connectionEpoch);
 
     public void SetStockWatchlist(IEnumerable<string> symbols) =>
-        Volatile.Write(ref _stockWatchlist, new HashSet<string>(symbols, StringComparer.Ordinal));
+        SetWatchlist("Stock", ref _stockWatchlist, symbols);
+
+    internal void SetFutureWatchlist(IEnumerable<string> symbols) =>
+        SetWatchlist("OFuture", ref _futureWatchlist, symbols);
+
+    private void SetWatchlist(string market, ref HashSet<string> target, IEnumerable<string> symbols)
+    {
+        var next = symbols.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (!Interlocked.Exchange(ref target, next).SetEquals(next))
+            WatchlistChanged?.Invoke(market);
+    }
+
+    internal bool IsManual(string market, string symbol) => market switch
+    {
+        "Stock" => StockWatchlist.Contains(symbol.Trim()),
+        "OFuture" => Volatile.Read(ref _futureWatchlist).Contains(symbol.Trim()),
+        _ => false
+    };
 
     public IReadOnlySet<string> StockWatchlist => Volatile.Read(ref _stockWatchlist);
 

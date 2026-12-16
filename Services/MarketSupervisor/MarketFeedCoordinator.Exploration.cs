@@ -76,7 +76,7 @@ internal sealed partial class MarketFeedCoordinator
             var now = _clock.GetUtcNow();
             var retained = _exploring.Values.Where(i => markets.Contains(i.Market) &&
                 _keepUntil.GetValueOrDefault(i.Id)>now);
-            var desired = retained.Concat(candidates).DistinctBy(i => (i.Market,i.Symbol))
+            var desired = retained.Concat(candidates).Where(Eligible).DistinctBy(i => (i.Market,i.Symbol))
                 .GroupBy(i => i.Market).SelectMany(g => g.Take(ScoutCapacity)).ToDictionary(i => (i.Market,i.Symbol));
             foreach (var (key,item) in _exploring)
             {

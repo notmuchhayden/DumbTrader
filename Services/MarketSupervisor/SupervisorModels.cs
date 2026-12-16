@@ -69,6 +69,35 @@ internal sealed record SupervisorUniverse(IReadOnlyDictionary<string, Supervisor
     internal DateTimeOffset? RequestedAt { get; init; }
     internal Action<SupervisorPlan[]>? OnPlansReady { get; init; }
     internal int RawScannedCount { get; init; }
+
+    internal SupervisorUniverse ExcludingManual(MarketReadState? watchlists)
+    {
+        var blocked = Candidates.Where(c => c.IsWatchlist || c.Instrument.IsWatchlist)
+            .Select(c => c.Instrument.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var item in Instruments.Values)
+            if (item.IsWatchlist || watchlists?.IsManual(item.Market, item.Symbol) == true)
+                blocked.Add(item.Id);
+        if (blocked.Count == 0) return this;
+
+        var candidates = Candidates.Where(c => !blocked.Contains(c.Instrument.Id)).ToArray();
+        return this with
+        {
+            Instruments = Instruments.Where(pair => !blocked.Contains(pair.Key)).ToDictionary(),
+            Candidates = candidates,
+            RawScannedCount = Math.Max(candidates.Length, RawScannedCount - (Candidates.Count - candidates.Length))
+        };
+    }
+
+    internal SupervisorUniverse? ForMarkets(IReadOnlySet<string> markets)
+    {
+        if (markets.Count == 0) return null;
+        var candidates = Candidates.Where(c => markets.Contains(c.Instrument.Market)).ToArray();
+        return this with
+        {
+            Instruments = Instruments.Where(pair => markets.Contains(pair.Value.Market)).ToDictionary(),
+            Candidates = candidates, RawScannedCount = candidates.Length, Status = "운용 시장 변경 · 다시 조회 중"
+        };
+    }
 }
 
 internal sealed record SupervisorQuote(SupervisorInstrument Instrument, DateTimeOffset ObservedAt, decimal LastPrice,
@@ -200,7 +229,7 @@ internal interface ISupervisorBroker
         ReadAccountAsync(recent.Account,token);
     Task<SupervisorAccountState> ReadRoutineAccountAsync(SupervisorAccount account, CancellationToken token) =>
         ReadAccountAsync(account, token);
-    Task<SupervisorUniverse> ReadUniverseAsync(CancellationToken token);
+    Task<SupervisorUniverse> ReadUniverseAsync(IReadOnlySet<string> markets, CancellationToken token);
     Task<SupervisorCandidate[]> ReadAnalysisQuotesAsync(SupervisorInstrument[] items,
         Func<SupervisorInstrument[]> beforeSend, CancellationToken token) => ReadBatchQuotesAsync(beforeSend(), token);
     async Task<SupervisorCandidate[]> ReadBatchQuotesAsync(SupervisorInstrument[] items, CancellationToken token)

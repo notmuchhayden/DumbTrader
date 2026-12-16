@@ -139,7 +139,7 @@ internal static class MarketResearchWatchChecks
         internal int Orders;
         public Task<SupervisorAccount[]> ListAccountsAsync(CancellationToken t) => Task.FromResult<SupervisorAccount[]>([Account]);
         public Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount a, CancellationToken t) => Task.FromResult(new SupervisorAccountState(a, epoch, clock.Now, new Dictionary<string, SupervisorPosition>(), []));
-        public Task<SupervisorUniverse> ReadUniverseAsync(CancellationToken t) => Task.FromResult(new SupervisorUniverse(new Dictionary<string, SupervisorInstrument> { { First.Id, First }, { Next.Id, Next } }, [new(First, 100, 1, 100)], "calendar-spread-fixture") { ScannedAt = clock.Now });
+        public Task<SupervisorUniverse> ReadUniverseAsync(IReadOnlySet<string> markets, CancellationToken t) => Task.FromResult(new SupervisorUniverse(new Dictionary<string, SupervisorInstrument> { { First.Id, First }, { Next.Id, Next } }, [new(First, 100, 1, 100)], "calendar-spread-fixture") { ScannedAt = clock.Now });
         public Task<SupervisorQuote> ReadQuoteAsync(SupervisorInstrument i, int interval, CancellationToken t) => Task.FromResult(new SupervisorQuote(i, clock.Now, 100, 1, "USD", 0, 0, []) { BestBid = 100, BestAsk = i == Next ? 104 : 101, BookObservedAt = clock.Now });
         public Task<SupervisorDispatch> SubmitAsync(SupervisorAccountState a, SupervisorQuote q, SupervisorScriptOrder o, Func<bool> f, CancellationToken t)
         {

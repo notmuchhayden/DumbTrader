@@ -38,7 +38,7 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
     private readonly ConcurrentDictionary<string,(SupervisorInstrument Item,DateTimeOffset Until)> _interest=new();
     internal void ObserveResearch(IEnumerable<SupervisorInstrument> items,DateTimeOffset until)
     {
-        foreach(var item in items)_interest.AddOrUpdate(item.Id,(item,until),(_,prior)=>prior.Until>=until?prior:(item,until));
+        foreach(var item in items.Where(Eligible))_interest.AddOrUpdate(item.Id,(item,until),(_,prior)=>prior.Until>=until?prior:(item,until));
     }
     private sealed class FutureReception(DateTimeOffset started)
     {
@@ -62,6 +62,16 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
     private readonly ConcurrentDictionary<string,(SupervisorInstrument Item,DateTimeOffset Until)> _analysisInterest = new();
     private readonly ConcurrentDictionary<(string Market, string Symbol), (long? Epoch, SupervisorBook Book)> _analysisBooks = new();
     private readonly XingQueryExecutor? _executor;
+    private readonly MarketReadState? _watchlists;
+    private bool Eligible(SupervisorInstrument item) =>
+        !item.IsWatchlist && _watchlists?.IsManual(item.Market, item.Symbol) != true;
+
+    internal void RefreshWatchlists()
+    {
+        Explore(_scalpMarkets, _exploring.Values);
+        SyncActiveInstruments(null);
+    }
+
     private SupervisorInstrument[] _active = [];
     internal void ClearResearch()
     {
@@ -71,13 +81,20 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
         // Keep current-session market data when only the analysis settings change.
     }
 
+    internal void RetainMarkets(IReadOnlySet<string> markets)
+    {
+        SupervisorInstrument[] remaining;
+        lock (_subscriptionGate) remaining = _active.Where(i => markets.Contains(i.Market)).ToArray();
+        SyncActiveInstruments(remaining);
+    }
+
     internal SupervisorInstrument[] AnalysisTargets(string market) =>
-        _analysisInterest.Values.Where(v => v.Item.Market == market && v.Until > _clock.GetUtcNow())
+        _analysisInterest.Values.Where(v => v.Item.Market == market && Eligible(v.Item) && v.Until > _clock.GetUtcNow())
             .Select(v => v.Item).ToArray();
 
     internal void TrackAnalysis(IEnumerable<SupervisorInstrument> items, DateTimeOffset until)
     {
-        foreach (var item in items)
+        foreach (var item in items.Where(Eligible))
             _analysisInterest.AddOrUpdate(item.Id, (item, until), (_, old) => old.Until >= until ? old : (item, until));
         SyncActiveInstruments(null);
     }
@@ -128,10 +145,12 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
         StockRealDataService? stockFeed = null,
         OFutureRealDataService? futureFeed = null,
         StockMinuteBarStore? stockMinuteStore = null,
-        TimeProvider? clock = null, PerformanceMarketRecorder? recorder = null, XingQueryExecutor? executor = null)
+        TimeProvider? clock = null, PerformanceMarketRecorder? recorder = null, XingQueryExecutor? executor = null,
+        MarketReadState? watchlists = null)
     {
         _recorder=recorder;
         _executor = executor;
+        _watchlists = watchlists;
         _stockFeed = stockFeed;
         _futureFeed = futureFeed;
         _stockMinuteStore = stockMinuteStore;
@@ -151,17 +170,19 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
 
     public void SyncActiveInstruments(IEnumerable<SupervisorInstrument>? activeInstruments)
     {
-        if (_disposed || (_stockFeed is null && _futureFeed is null)) return;
+        if (_disposed) return;
 
         SupervisorInstrument[] toAdd;
         SupervisorInstrument[] toRemove;
         lock (_subscriptionGate)
         {
-            foreach(var row in _interest.Where(p=>p.Value.Until<=_clock.GetUtcNow()))_interest.TryRemove(row);
+            foreach(var row in _interest.Where(p=>p.Value.Until <= _clock.GetUtcNow() || !Eligible(p.Value.Item)))_interest.TryRemove(row);
             var targets=_interest.Values.Select(v=>v.Item).ToArray();
             _recorder?.WatchResearch(targets);
-            if (activeInstruments is not null) _active = activeInstruments.ToArray();
-            foreach (var row in _analysisInterest.Where(p => p.Value.Until <= _clock.GetUtcNow())) _analysisInterest.TryRemove(row);
+            _active = (activeInstruments ?? _active).Where(Eligible).ToArray();
+            foreach (var row in _analysisInterest.Where(p => p.Value.Until <= _clock.GetUtcNow() || !Eligible(p.Value.Item)))
+                _analysisInterest.TryRemove(row);
+            if (_stockFeed is null && _futureFeed is null) return;
             var primary = _active.DistinctBy(i=>i.Id).ToDictionary(i=>i.Id,StringComparer.Ordinal);
             var extras = _analysisInterest.Values.Select(v => v.Item).Concat(targets)
                 .Where(i=>!primary.ContainsKey(i.Id)).DistinctBy(i=>i.Id);
@@ -216,6 +237,8 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
 
             foreach (var item in toAdd)
             {
+                lock (_subscriptionGate)
+                    if (!Eligible(item) || !_subscribed.ContainsKey(item.Id)) continue;
                 try
                 {
                     if (item.Market == "Stock" && _stockFeed is not null)
@@ -364,6 +387,8 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
         if (_disposed || string.IsNullOrWhiteSpace(data.shcode) || data.price <= 0) return;
         var symbol = data.shcode.Trim().ToUpperInvariant();
         var now = _clock.GetUtcNow();
+        RecordStockMinuteTick(symbol, data, now);
+        if (_watchlists?.IsManual("Stock", symbol) == true) return;
         var price = (decimal)data.price;
         var bid = Math.Max(0m, (decimal)data.bidho);
         var ask = Math.Max(0m, (decimal)data.offerho);
@@ -378,7 +403,6 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
         Sample?.Invoke(new("Stock", symbol, data.FeedCode, MonitoringTape.StockTime(data.chetime, now),
             now, _clock.GetTimestamp(), price, data.cvolume, data.volume, data.msvolume, data.mdvolume,
             Invalid: data.InvalidCounters, Status: data.status, Direction: data.cgubun));
-        RecordStockMinuteTick(symbol, data, now);
         if (MarketTime.TryTime(TimeZoneInfo.ConvertTime(now, MarketTime.Seoul).ToString("yyyyMMdd"), data.chetime, out var local) &&
             MarketTime.TryUtc(local, MarketTime.Seoul, out var tradedAt))
             ObserveTrade("Stock", symbol, price, Math.Max(0, data.cvolume), tradedAt);
@@ -389,6 +413,7 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
     {
         if (_disposed || string.IsNullOrWhiteSpace(book.shcode)) return;
         var symbol = book.shcode.Trim().ToUpperInvariant();
+        if (_watchlists?.IsManual("Stock", symbol) == true) return;
         var now = _clock.GetUtcNow();
         var at = MonitoringTape.StockTime(book.hotime, now);
         var bid = book.bidho10.FirstOrDefault();
@@ -404,6 +429,7 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
     {
         if (_disposed || string.IsNullOrWhiteSpace(data.Symbol) || data.Price <= 0 || !double.IsFinite(data.Price)) return;
         var symbol = data.Symbol.Trim().ToUpperInvariant();
+        if (_watchlists?.IsManual("OFuture", symbol) == true) return;
         var now = _clock.GetUtcNow();
         if (_reception.TryGetValue(symbol, out var status))
         {
@@ -442,6 +468,7 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
     {
         if (_disposed || string.IsNullOrWhiteSpace(book.Symbol)) return;
         var symbol = book.Symbol.Trim().ToUpperInvariant();
+        if (_watchlists?.IsManual("OFuture", symbol) == true) return;
         var bid = book.BidPrices.Length > 0 && book.BidPrices[0] > 0 ? (decimal)book.BidPrices[0] : 0m;
         var ask = book.AskPrices.Length > 0 && book.AskPrices[0] > 0 ? (decimal)book.AskPrices[0] : 0m;
         var now = _clock.GetUtcNow();

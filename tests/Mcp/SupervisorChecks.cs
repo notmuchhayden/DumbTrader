@@ -78,6 +78,7 @@ internal static class SupervisorChecks
             new(SupervisorOrderSide.Buy, 1, 125), now);
         Check(rejected?.Contains("신규 진입", StringComparison.Ordinal) == true, "a disabled entry policy blocks an opening order");
         await VerifyManualControlAsync(folder, catalog);
+        await VerifyWatchlistExclusionAsync(folder, catalog);
         await VerifyConcurrentReviewsAsync(folder, catalog);
         await VerifyShadowWatchAsync(folder, catalog);
         Console.WriteLine("Supervisor strategy catalog, stock/futures execution and restart deduplication passed.");
@@ -283,13 +284,33 @@ internal static class SupervisorChecks
         var store = new SupervisorStore(Path.Combine(folder, "manual-supervisor.db"));
         var broker = new Broker();
         using var runtime = new MarketSupervisor(broker, analyst, store, catalog, TimeProvider.System, new LoggingService());
+        var choices = new[] { Broker.Stock, Broker.Future };
+        SupervisorAccount? Restore(SupervisorAccount account) =>
+            DumbTrader.Views.MarketSupervisorView.RestoreAccount(choices,account.Market,
+                new SupervisorStore(Path.Combine(folder,"manual-supervisor.db")).LoadSelectedAccounts(),
+                null,account.Number);
+        Check(Restore(Broker.Future)==Broker.Future,"first use still offers the only matching account");
+        runtime.Configure([Broker.Future], auto:false, analyze:false);
+        Check(Restore(Broker.Future)==Broker.Future && Restore(Broker.Stock)==null,
+            "futures only survives a restart and overrides the current stock account");
+        runtime.Configure([], auto:false, analyze:false);
+        Check(Restore(Broker.Future)==null && Restore(Broker.Stock)==null && runtime.Accounts.Length==0,
+            "persist both markets off even when each has only one account");
         runtime.Configure([Broker.Stock], auto: false, analyze: false);
+        Check(Restore(Broker.Stock)==Broker.Stock && Restore(Broker.Future)==null,
+            "stock only survives a restart and overrides the current futures account");
+        Check(DumbTrader.Views.MarketSupervisorView.RestoreAccount(choices,"OFuture",
+            [new("Stock",Broker.Stock.Number)],null,Broker.Future.Number)==null,"legacy stock-only selection");
+        Check(DumbTrader.Views.MarketSupervisorView.RestoreAccount(choices,"Stock",
+            [new("Stock","missing")],null,Broker.Stock.Number)==null,"never substitute a different saved account");
         runtime.Start();
         Check(!runtime.AnalysisEnabled && !analyst.Started.Task.IsCompleted, "applying an account leaves AI stopped");
         runtime.Configure([Broker.Stock], auto: false);
         await analyst.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
         runtime.Configure([Broker.Stock], auto: true);
         Check(runtime.AnalysisEnabled && runtime.Automatic, "enabling orders preserves the current AI run");
+        Check(broker.ScannedMarkets?.SetEquals(["Stock"]) == true &&
+            runtime.LatestScan!.Instruments.Values.All(i=>i.Market=="Stock"),"only the enabled market is scanned");
         runtime.StopAnalysis();
         await analyst.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(3));
         Check(!runtime.AnalysisEnabled && !runtime.Automatic && runtime.Accounts.Single() == Broker.Stock &&
@@ -299,15 +320,55 @@ internal static class SupervisorChecks
         Check(runtime.AnalysisEnabled && !runtime.Automatic, "manual restart starts analysis only");
     }
 
+    private static async Task VerifyWatchlistExclusionAsync(string folder, SupervisorCatalog catalog)
+    {
+        var state = new MarketReadState(TimeProvider.System);
+        state.SetStockWatchlist([" 999999 "]);
+        state.SetFutureWatchlist(["testz26"]);
+        var other = Broker.Equity with { Id = "Stock/KOSPI/000123", Symbol = "000123" };
+        var items = new[] { Broker.Equity, Broker.Contract, other };
+        var scan = new SupervisorUniverse(items.ToDictionary(i => i.Id),
+            items.Select(i => new SupervisorCandidate(i, 125, 5, 1000)).ToArray(), "watchlists");
+        var tagged = scan.Candidates[0] with { IsWatchlist = true };
+        Check(!XingSupervisorBroker.IsTradableCandidate(tagged) &&
+            !(scan with { Candidates = [tagged] }).ExcludingManual(null).Instruments.ContainsKey(Broker.Equity.Id),
+            "a tagged candidate cannot re-enter through the instrument master");
+
+        using var feed = new MarketFeedCoordinator(watchlists: state);
+        var analyst = new ConcurrentAnalyst();
+        var broker = new Broker { Scan = scan };
+        var store = new SupervisorStore(Path.Combine(folder, "watchlists.db"));
+        await using var runtime = new MarketSupervisor(broker, analyst, store, catalog, TimeProvider.System,
+            new LoggingService(), state, feed);
+        runtime.Configure([Broker.Stock, Broker.Future], auto: true);
+        feed.TrackAnalysis(items, DateTimeOffset.UtcNow.AddMinutes(5));
+        runtime.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        while (analyst.Calls.Count < 2) await Task.Delay(20, timeout.Token);
+        Check(analyst.Calls.All(c => c.Instruments.Values.Single() == other && c.Candidates.Single().Instrument == other)
+            && analyst.Accounts.All(a => a.Positions.Count == 0 && a.Orders.Count == 0)
+            && feed.AnalysisTargets("OFuture").Length == 0 && feed.AnalysisTargets("Stock").Single() == other,
+            "manual stocks and held futures with pending orders stay out of AI inputs and subscriptions");
+        state.SetStockWatchlist([other.Symbol, Broker.Equity.Symbol]);
+        Check(runtime.LatestScan!.Instruments.Count == 0 && feed.AnalysisTargets("Stock").Length == 0 &&
+            runtime.Automatic, "manual registration immediately retires AI targets without disabling automation");
+        state.SetStockWatchlist([other.Symbol]);
+        while (runtime.LatestScan!.Instruments.Count != 1) await Task.Delay(20, timeout.Token);
+        Check(runtime.LatestScan.Instruments.Values.Single() == Broker.Equity && broker.Submissions.IsEmpty &&
+            broker.BookReads == 0, "removal restores only the released stock on a new scan");
+    }
+
     private sealed class ConcurrentAnalyst : ISupervisorAnalyst
     {
         internal readonly ConcurrentQueue<SupervisorUniverse> Calls = new();
+        internal readonly ConcurrentQueue<SupervisorAccountState> Accounts = new();
         internal readonly TaskCompletionSource FinishScan = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource FinishReviews = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public async Task<SupervisorPlan[]> PlanAsync(SupervisorAccountState account, SupervisorUniverse universe, CancellationToken token)
         {
             var now = DateTimeOffset.UtcNow;
+            Accounts.Enqueue(account);
             Calls.Enqueue(universe);
             var scan = universe.ReviewContext is null;
             await (scan ? FinishScan : FinishReviews).Task.WaitAsync(token);
@@ -843,9 +904,14 @@ internal static class SupervisorChecks
         }
 
         internal SupervisorUniverse? Scan { get; init; }
-        public Task<SupervisorUniverse> ReadUniverseAsync(CancellationToken token) =>
-            Task.FromResult(Scan ?? new SupervisorUniverse(new Dictionary<string, SupervisorInstrument>
-            { [Equity.Id] = Equity, [Contract.Id] = Contract }, [new(Equity, 125, 5, 1000)], "가상 시장"));
+        internal IReadOnlySet<string>? ScannedMarkets;
+        public Task<SupervisorUniverse> ReadUniverseAsync(IReadOnlySet<string> markets, CancellationToken token)
+        {
+            ScannedMarkets = markets;
+            var universe = Scan ?? new SupervisorUniverse(new Dictionary<string, SupervisorInstrument>
+                { [Equity.Id] = Equity, [Contract.Id] = Contract }, [new(Equity, 125, 5, 1000)], "가상 시장");
+            return Task.FromResult(universe.ForMarkets(markets)!);
+        }
 
         internal bool DeferPreparation;
         public async Task<SupervisorCandidate[]> ReadAnalysisQuotesAsync(SupervisorInstrument[] items,

@@ -9,12 +9,14 @@ internal sealed partial class XingSupervisorBroker
 {
     private int _futurePage;
 
-    public async Task<SupervisorUniverse> ReadUniverseAsync(CancellationToken token)
+    public async Task<SupervisorUniverse> ReadUniverseAsync(IReadOnlySet<string> markets, CancellationToken token)
     {
         var epoch = RequireEpoch();
         await using var db = await factory.CreateDbContextAsync(token).ConfigureAwait(false);
-        var stockList = await db.Stocks.AsNoTracking().ToArrayAsync(token).ConfigureAwait(false);
-        if (stockList.Length == 0 && stockMaster is not null)
+        var stocksEnabled = markets.Contains("Stock");
+        var futuresEnabled = markets.Contains("OFuture");
+        StockInfo[] stockList = stocksEnabled ? await db.Stocks.AsNoTracking().ToArrayAsync(token).ConfigureAwait(false) : [];
+        if (stocksEnabled && stockList.Length == 0 && stockMaster is not null)
         {
             try
             {
@@ -24,19 +26,21 @@ internal sealed partial class XingSupervisorBroker
             catch (Exception ex) when (IsQueryFailure(ex, token)) { }
         }
 
-        var watchlistContracts = await db.OFutureContracts.AsNoTracking().ToArrayAsync(token).ConfigureAwait(false);
         OFutureContract[] masterContracts = [];
-        try
+        if (futuresEnabled)
         {
-            masterContracts = (await db.OFutureMasterContracts.AsNoTracking().ToArrayAsync(token).ConfigureAwait(false))
-                .Select(row => row.ToContract()).ToArray();
-        }
-        catch
-        {
-            // 테스트 픽스처 등 OFutureMasterContracts 미생성 환경 호환
+            try
+            {
+                masterContracts = (await db.OFutureMasterContracts.AsNoTracking().ToArrayAsync(token).ConfigureAwait(false))
+                    .Select(row => row.ToContract()).ToArray();
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException ex) when (ex.SqliteErrorCode == 1)
+            {
+                // 테스트 픽스처 등 OFutureMasterContracts 미생성 환경 호환
+            }
         }
 
-        if (masterContracts.Length == 0 && futureMaster is not null)
+        if (futuresEnabled && masterContracts.Length == 0 && futureMaster is not null)
         {
             try
             {
@@ -46,25 +50,14 @@ internal sealed partial class XingSupervisorBroker
             catch (Exception ex) when (IsQueryFailure(ex, token)) { }
         }
 
-        var watchlistStockSymbols = stockWatchlist?.StrategyStocks
-            .Select(item => item.Stock?.shcode)
-            .Where(code => !string.IsNullOrWhiteSpace(code))
-            .Select(code => code!)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase) ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        var watchlistFutureSymbols = watchlistContracts
-            .Select(item => item.Symbol)
-            .Where(code => !string.IsNullOrWhiteSpace(code))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        var mergedFutures = masterContracts.Concat(watchlistContracts)
-            .Where(row => !string.IsNullOrWhiteSpace(row.Symbol))
+        var eligibleFutures = masterContracts
+            .Where(row => !string.IsNullOrWhiteSpace(row.Symbol) && !watchlists.IsManual("OFuture", row.Symbol))
             .GroupBy(row => row.Symbol, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.First())
             .ToArray();
 
         var stockInstruments = stockList
-            .Where(row => !string.IsNullOrWhiteSpace(row.shcode) && !IsExcludedStockMaster(row))
+            .Where(row => !string.IsNullOrWhiteSpace(row.shcode) && !watchlists.IsManual("Stock", row.shcode) && !IsExcludedStockMaster(row))
             .Select(row =>
             {
                 var id = MarketReadService.InstrumentId(row);
@@ -73,13 +66,12 @@ internal sealed partial class XingSupervisorBroker
                 return new SupervisorInstrument(id, "Stock", row.shcode, row.hname, exchange, null)
                 {
                     Currency = "KRW",
-                    IsEtf = row.etfgubun == "1",
-                    IsWatchlist = watchlistStockSymbols.Contains(row.shcode)
+                    IsEtf = row.etfgubun == "1"
                 };
             });
 
-        var futureInstruments = mergedFutures
-            .Select(row => FutureInstrument(row, watchlistFutureSymbols.Contains(row.Symbol)))
+        var futureInstruments = eligibleFutures
+            .Select(row => FutureInstrument(row))
             .OfType<SupervisorInstrument>();
 
         var market = stockInstruments.Concat(futureInstruments)
@@ -133,16 +125,6 @@ internal sealed partial class XingSupervisorBroker
                 fullRanking = stockScanCount == 7;
             }
 
-            var unscannedWatchlist = stockMap.Values
-                .Where(item => item.IsWatchlist && rawReadings.All(r => r.Instrument.Id != item.Id))
-                .Take(50)
-                .ToArray();
-            if (unscannedWatchlist.Length > 0 &&
-                await TryScanAsync(() => StockBatchQuotesAsync(unscannedWatchlist, stockMap, epoch, token), token).ConfigureAwait(false) is { } watchedQuotes)
-            {
-                rawReadings.AddRange(watchedQuotes);
-            }
-
             if (stockScanCount == 0)
                 failures.Add("국내주식 시장 조회 지연");
         }
@@ -156,20 +138,19 @@ internal sealed partial class XingSupervisorBroker
 
             if (activeFutures.Count > 0)
             {
-                // 1순위: 관심계약 + 상품별 근월물(가장 빠른 만기월) 우선 스캔
+                // 1순위: 상품별 근월물(가장 빠른 만기월) 우선 스캔
                 var frontMonths = activeFutures.Values
                     .GroupBy(row => $"{row.Exchange}:{row.BaseProductCode ?? row.Symbol[..Math.Min(3, row.Symbol.Length)]}", StringComparer.OrdinalIgnoreCase)
                     .Select(group => group.OrderBy(row => row.ContractMonth, StringComparer.Ordinal).ThenBy(row => row.Symbol, StringComparer.Ordinal).First());
 
-                var prioritySymbols = activeFutures.Values.Where(row => row.IsWatchlist)
-                    .Concat(frontMonths)
+                var prioritySymbols = frontMonths
                     .Where(row => !freshIds.Contains(row.Id))
                     .DistinctBy(row => row.Symbol, StringComparer.OrdinalIgnoreCase)
                     .Take(40)
                     .ToArray();
 
                 if (prioritySymbols.Length > 0)
-                    rawReadings.AddRange(await FutureMoversAsync(prioritySymbols, activeFutures, epoch, "근월물·관심", token).ConfigureAwait(false));
+                    rawReadings.AddRange(await FutureMoversAsync(prioritySymbols, activeFutures, epoch, "근월물", token).ConfigureAwait(false));
 
                 // 2순위: 나머지 활성 계약 순환 탐색
                 var remaining = activeFutures.Values
@@ -206,7 +187,7 @@ internal sealed partial class XingSupervisorBroker
                 feeds.Scanned(finished);
                 feeds.CompareCoverage("Stock",finished,rawReadings,fresh);
             }
-            feeds.CompareCoverage("OFuture",finished,rawReadings,fresh);
+            if (futuresEnabled) feeds.CompareCoverage("OFuture",finished,rawReadings,fresh);
             rawReadings.InsertRange(0,fresh);
         }
         var mergedCandidates = MergeCandidates(rawReadings);
@@ -258,7 +239,7 @@ internal sealed partial class XingSupervisorBroker
     internal static bool IsTradableCandidate(SupervisorCandidate candidate)
     {
         if (candidate.IsWatchlist || candidate.Instrument.IsWatchlist)
-            return candidate.LastPrice is null or > 0;
+            return false;
 
         if (candidate.LastPrice is not > 0 || candidate.Volume is not > 0)
             return false;
@@ -413,8 +394,8 @@ internal sealed partial class XingSupervisorBroker
                         DayLow = SafeDecimal(q, "t8407OutBlock1", "low", i),
                         BestBid = SafeDecimal(q, "t8407OutBlock1", "bidho", i),
                         BestAsk = SafeDecimal(q, "t8407OutBlock1", "offerho", i),
-                        Sources = ["관심종목"],
-                        IsWatchlist = true
+                        Sources = ["일괄 시세"],
+                        IsWatchlist = item.IsWatchlist
                     }
                     : null)
                 .OfType<SupervisorCandidate>().ToArray(), token, beforeSend is null ? XingRequestPriority.Background : XingRequestPriority.AnalysisQuote);

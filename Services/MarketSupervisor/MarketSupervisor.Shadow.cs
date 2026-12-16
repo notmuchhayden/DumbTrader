@@ -11,6 +11,7 @@ internal sealed partial class MarketSupervisor
         if (_feedCoordinator is not null && _feedCoordinator.TryBuildLiveQuote(instrument, interval, _clock.GetUtcNow(), out var live))
             return live;
         var quote = await _broker.ReadQuoteAsync(instrument, interval, token).ConfigureAwait(false);
+        if (IsManual(instrument)) return quote;
         _feedCoordinator?.SeedQuote(quote, interval);
         return _feedCoordinator?.WithLatestBook(quote) ?? quote;
     }
@@ -51,10 +52,11 @@ internal sealed partial class MarketSupervisor
         var quotes = new Dictionary<int, SupervisorQuote>();
         async Task<ShadowSide> EvaluateAsync(string? id, string? direction)
         {
-            if (id is null || !_catalog.Strategies.TryGetValue(id, out var strategy) ||
+            if (!IsCurrent(config) || IsManual(item) || id is null || !_catalog.Strategies.TryGetValue(id, out var strategy) ||
                 !strategy.Directions.Any(d => d is "buy" or "short")) return new(id, null, 0, null);
             if (!quotes.TryGetValue(strategy.IntervalMinutes, out var quote))
                 quotes[strategy.IntervalMinutes] = quote = await ReadSupervisorQuoteAsync(item, strategy.IntervalMinutes, token).ConfigureAwait(false);
+            if (!IsCurrent(config) || IsManual(item)) return new(id, null, 0, null);
             var bar = quote.Bars.LastOrDefault();
             // A missing input invalidates the observation for both alternatives.
             var at = _clock.GetUtcNow();

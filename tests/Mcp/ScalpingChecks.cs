@@ -50,7 +50,7 @@ internal static class ScalpingChecks
             Rechecks++;
             return Task.FromResult(recent);
         }
-        public Task<SupervisorUniverse> ReadUniverseAsync(CancellationToken token) => Task.FromResult(new SupervisorUniverse(
+        public Task<SupervisorUniverse> ReadUniverseAsync(IReadOnlySet<string> markets, CancellationToken token) => Task.FromResult(new SupervisorUniverse(
             new Dictionary<string,SupervisorInstrument>{{Stock.Id,Stock}},[new(Stock,1000,1,1000000)],"test"));
         public Task<SupervisorQuote> ReadQuoteAsync(SupervisorInstrument instrument,int interval,CancellationToken token)
         {
@@ -102,14 +102,18 @@ internal static class ScalpingChecks
         private string Host => live ? "hts.ebestsec.co.kr" : "demo.ebestsec.co.kr";
         internal TradingProfile Profile = Scalp;
         internal Func<Task>? OnPreflight;
+        internal Action? BeforeDispatch;
         internal Action<ExecutionNotice>? Notify;
         internal int Sent, Quotes, Checks;
         internal long Held;
         public long? Epoch { get; private set; } = 1;
         public bool CanSubmitScalp(SupervisorAccount account,long epoch) =>
             XingSupervisorBroker.IsDemoAccount(Host,live ? "live" : "demo",Epoch,account,epoch);
-        public Task<SupervisorAccount[]> ListAccountsAsync(CancellationToken token) => Task.FromResult(new[]{Selected});
-        public Task<SupervisorUniverse> ReadUniverseAsync(CancellationToken token) =>
+        internal bool BothMarkets { get; init; }
+        public Task<SupervisorAccount[]> ListAccountsAsync(CancellationToken token) =>
+            Task.FromResult<SupervisorAccount[]>(BothMarkets
+                ? [Selected, new("1111","fixture futures","OFuture") { Key="future-fixture" }] : [Selected]);
+        public Task<SupervisorUniverse> ReadUniverseAsync(IReadOnlySet<string> markets, CancellationToken token) =>
             Task.FromResult(new SupervisorUniverse(new Dictionary<string,SupervisorInstrument>{{Item.Id,Item}},
                 [new(Item,1000,1,1000000)],"demo"));
         public async Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account,CancellationToken token)
@@ -138,6 +142,7 @@ internal static class ScalpingChecks
         }
         public Task<SupervisorPlan[]> PlanAsync(SupervisorAccountState state,SupervisorUniverse universe,CancellationToken token)
         {
+            if (!universe.Instruments.ContainsKey(Item.Id)) return Task.FromResult<SupervisorPlan[]>([]);
             var rule = catalog.LoadRealtimeRule();
             return Task.FromResult(new[]{new SupervisorPlan(Selected.Key,new(Item.Id,"buy",RealtimeStrategies.Id,"test",[]),
                 clock.Now,clock.Now.AddMinutes(5),[]) { Profile=Profile,RealtimeSource=rule.Source,
@@ -148,6 +153,12 @@ internal static class ScalpingChecks
         {
             Check(current() && !live && order.Quantity>0 && order.LimitPrice==1001,"invalid demo entry");
             Interlocked.Increment(ref Checks);
+            if (BeforeDispatch is { } register)
+            {
+                register();
+                Check(!current(), "queued order after manual registration");
+                return Task.FromResult(new SupervisorDispatch(false, null));
+            }
             if (revoke)
             {
                 Epoch=2;
@@ -165,7 +176,7 @@ internal static class ScalpingChecks
     }
 
     internal static ISupervisorBroker MonitoringBroker(SupervisorCatalog catalog) =>
-        new PaperBroker(new Clock(),catalog,false,false,false);
+        new PaperBroker(new Clock(),catalog,false,false,false) { BothMarkets=true };
 
     private static void VerifyJournal(string folder)
     {
@@ -248,16 +259,19 @@ internal static class ScalpingChecks
     private static async Task VerifyPaperOrders(string folder,SupervisorCatalog catalog)
     {
         var clock = new Clock();
-        foreach (var mode in new[]{"stock","future","live","disconnect","manual","delayed","stale"})
+        foreach (var mode in new[]{"stock","future","live","disconnect","manual","delayed","stale","watchStock","watchFuture"})
         {
             var slow = mode is "delayed" or "stale";
-            var future=mode=="future" || slow;
+            var future=mode is "future" or "watchFuture" || slow;
             var broker = new PaperBroker(clock,catalog,future,mode=="live",mode=="disconnect");
             var account = broker.Selected;
             var db = new SupervisorStore(Path.Combine(folder,"paper-"+mode+".db"));
             if (slow) broker.Profile = Scalp with { Style="공격적" };
             db.SaveCodexSettings(new(null,null){StockHorizon="Scalp",FutureHorizon="Scalp",FutureStyle=broker.Profile.Style});
-            await using var supervisor = new MarketSupervisor(broker,broker,db,catalog,clock,new LoggingService());
+            var market = new MarketReadState(clock);
+            await using var supervisor = new MarketSupervisor(broker,broker,db,catalog,clock,new LoggingService(),market);
+            if (mode == "watchStock") broker.BeforeDispatch = () => market.SetStockWatchlist([broker.Item.Symbol]);
+            if (mode == "watchFuture") broker.BeforeDispatch = () => market.SetFutureWatchlist([broker.Item.Symbol]);
             broker.Notify=supervisor.EnqueueNotice;
             supervisor.Configure([account],mode!="manual");
             supervisor.Start();
@@ -294,6 +308,13 @@ internal static class ScalpingChecks
             {
                 await Until(()=>Row().Category=="신호 만료" && Row().Reason.Contains("유효시간"),Debug);
                 Check(broker.Sent==0 && Order()==null,Debug());
+                continue;
+            }
+            if (broker.BeforeDispatch != null)
+            {
+                await Until(()=>Order()?.State=="unsent",Debug);
+                Check(broker.Checks == 1 && broker.Sent == 0 && supervisor.GetStatus().Length == 0 &&
+                    supervisor.LatestScan!.Instruments.Count == 0 && supervisor.Automatic, Debug());
                 continue;
             }
             if (mode=="disconnect")

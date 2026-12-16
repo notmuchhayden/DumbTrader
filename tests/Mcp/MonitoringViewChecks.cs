@@ -397,7 +397,37 @@ internal static class MonitoringViewChecks
         Require(main.CurrentView is AiMonitoringView && !supervisor.Automatic && !supervisor.AnalysisEnabled,
             "read-only navigation");
         VerifyScalpTab((AiMonitoringView)main.CurrentView!,supervisor,store,clock.Now);
+        VerifyMarketSelection(operation, supervisor, store, provider);
         Console.WriteLine("Monitoring: WPF navigation, automatic rotation, manual restore, two themes, replay and live return passed.");
+    }
+
+    private static void VerifyMarketSelection(MarketSupervisorView view, MarketSupervisor supervisor,
+        SupervisorStore store, IServiceProvider provider)
+    {
+        static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Click(view.ReloadAccounts);
+        Require(view.StockAccount.SelectedIndex==0 && view.FutureAccount.SelectedIndex==0,
+            "explicit market opt-outs restored on refresh");
+        view.StockAccount.SelectedIndex = 1;
+        var reopened = new MarketSupervisorView(provider);
+        Click(reopened.ReloadAccounts);
+        Require(reopened.StockAccount.SelectedIndex==1 && reopened.FutureAccount.SelectedIndex==0 &&
+            !supervisor.AnalysisEnabled, "stock only restored without starting AI");
+        reopened.FutureAccount.SelectedIndex = 1;
+        supervisor.Configure(supervisor.Accounts, true);
+        reopened.StockAccount.SelectedIndex = 0;
+        Require(supervisor.Accounts.Length==2, "edits do not silently switch active accounts");
+        Click(reopened.ApplyAccounts);
+        Require(supervisor.Automatic && supervisor.Accounts.Single().Market=="OFuture" &&
+            reopened.MarketStatus.Text.Contains("국내주식 AI 꺼짐"), "disable stock and keep futures active");
+        Click(reopened.ReloadAccounts);
+        Require(reopened.StockAccount.SelectedIndex==0 && reopened.FutureAccount.SelectedIndex==1,
+            "account refresh preserves disabled stock market");
+        reopened.FutureAccount.SelectedIndex = 0;
+        Click(reopened.ApplyAccounts);
+        Require(!supervisor.AnalysisEnabled && !supervisor.Automatic && supervisor.Accounts.Length==0 &&
+            store.LoadSelectedAccounts() is { Length:2 } choices && choices.All(a=>a.AccountNumber==""),
+            "turn off both markets and persist empty selections");
     }
 
     private static void VerifyScalpTab(AiMonitoringView view, MarketSupervisor supervisor, SupervisorStore store, DateTimeOffset now)

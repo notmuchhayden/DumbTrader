@@ -171,7 +171,7 @@ internal sealed partial class MarketSupervisor
                 previous.GetValueOrDefault(work.Instrument.Id)?.IssuedAt == work.Previous!.IssuedAt &&
                 CurrentProfile(work.Previous,account.Market) &&
                 SupervisorStore.ReviewExpiry(work.Previous) > _clock.GetUtcNow();
-            var jobs = batch.Where(Valid).ToArray();
+            var jobs = batch.Where(j => !IsManual(j.Instrument) && Valid(j)).ToArray();
             if (jobs.Length == 0) return;
             Monitoring.UpdateStage(account.Market, $"{kind} · {jobs.Length}종목 재분석");
             foreach (var job in jobs)
@@ -201,7 +201,7 @@ internal sealed partial class MarketSupervisor
                 ReviewContext = string.Join("\n", active.Select(p =>
                     $"{p.Key} 재확인 · {p.Value.Cause} (발생 {p.Value.EventAt:O}) · 갱신 현재가 {prices[p.Key].LastPrice} ({refreshed:O}) · 직전 판단 {previous.GetValueOrDefault(p.Key)?.Selection.Reason}"))
             };
-            var result = await _analyst.PlanAsync(state, limited, run.Token).ConfigureAwait(false);
+            var result = await _analyst.PlanAsync(ForAnalysis(state), limited, run.Token).ConfigureAwait(false);
             var changed = false;
             lock (_settingsGate)
             {

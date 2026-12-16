@@ -10,9 +10,9 @@ internal sealed class StockOrderIdentityException(string reason)
 
 internal sealed partial class XingSupervisorBroker(IXASessionService session, AccountService accounts,
     AccountQuerySession login, XingQueryExecutor queries, StockOrderService stocks, OFutureOrderService futures,
-    IDbContextFactory<DumbTraderDbContext> factory, TimeProvider clock,
+    IDbContextFactory<DumbTraderDbContext> factory, TimeProvider clock, MarketReadState watchlists,
     StockDataService? stockMaster = null, OFutureDataService? futureMaster = null,
-    StrategyService? stockWatchlist = null, MarketDataService? marketData = null, MarketFeedCoordinator? feeds = null) : ISupervisorBroker
+    MarketDataService? marketData = null, MarketFeedCoordinator? feeds = null) : ISupervisorBroker
 {
     public long? Epoch => queries.SessionEpoch;
     public long ConnectionGeneration => queries.ConnectionGeneration;

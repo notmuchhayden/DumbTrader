@@ -62,11 +62,14 @@
                                 <ComboBox x:Name="FutureAccount" AutomationProperties.Name="해외선물 계좌"/>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,0,0,8">
-                                <Button Content="계좌 적용" Click="Apply_Click" Margin="0,0,8,0"/>
-                                <Button Content="계좌 다시 조회" Click="Accounts_Click"/>
+                                <Button x:Name="ApplyAccounts" Content="계좌 적용" Click="Apply_Click" Margin="0,0,8,0"/>
+                                <Button x:Name="ReloadAccounts" Content="계좌 다시 조회" Click="Accounts_Click"/>
                             </StackPanel>
                         </WrapPanel>
-                        <TextBlock Text="계좌 관리에서 저장한 계좌별 비밀번호를 사용합니다. 선택한 계좌는 자동 저장됩니다."
+                        <TextBlock x:Name="MarketStatus" FontWeight="SemiBold" Margin="0,0,0,5"/>
+                        <TextBlock Text="‘선택 안 함’은 해당 시장의 AI 분석과 자동매매를 끕니다. AI가 꺼져 있으면 선택이 자동 저장됩니다. 운용 중에는 ‘계좌 적용’을 누르세요. 기존 주문과 보유분은 자동 취소·청산되지 않습니다."
+                                   Foreground="{DynamicResource Brush.TextSecondary}" TextWrapping="Wrap" FontSize="12"/>
+                        <TextBlock Text="직접 등록한 관심종목·관심계약은 AI 관찰과 매매에서 제외됩니다. 해당 종목의 기존 주문과 보유분은 직접 관리하세요."
                                    Foreground="{DynamicResource Brush.TextSecondary}" TextWrapping="Wrap" FontSize="12"/>
                     </StackPanel>
                 </Border>

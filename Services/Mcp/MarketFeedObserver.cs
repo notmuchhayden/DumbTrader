@@ -9,18 +9,20 @@ internal sealed class MarketFeedObserver : IDisposable
     private readonly MarketReadState _state;
     private readonly IXASessionService _session;
     private readonly StrategyService _strategies;
+    private readonly OFutureDataService _contracts;
     private readonly StockRealDataService _stocks;
     private readonly OFutureRealDataService _futures;
     private readonly PerformanceMarketRecorder _recorder;
     private readonly TimeProvider _clock;
     private bool _disposed;
 
-    public MarketFeedObserver(MarketReadState state, IXASessionService session, StrategyService strategies,
+    public MarketFeedObserver(MarketReadState state, IXASessionService session, StrategyService strategies, OFutureDataService contracts,
         StockRealDataService stocks, OFutureRealDataService futures, PerformanceMarketRecorder recorder, TimeProvider clock)
     {
         _state = state;
         _session = session;
         _strategies = strategies;
+        _contracts = contracts;
         _stocks = stocks;
         _futures = futures;
         _recorder = recorder;
@@ -29,6 +31,8 @@ internal sealed class MarketFeedObserver : IDisposable
         _futures.OrderBookUpdated += OnBook;
         _state.Connected = _session.IsConnected;
         RefreshWatchlist(null, null);
+        RefreshContracts(null, EventArgs.Empty);
+        _contracts.WatchlistUpdated += RefreshContracts;
         _strategies.StrategyStocks.CollectionChanged += RefreshWatchlist;
         _session.AddLoginEventHandler(OnLogin);
         _session.AddLogoutEventHandler(OnDisconnected);
@@ -55,12 +59,16 @@ internal sealed class MarketFeedObserver : IDisposable
     private void RefreshWatchlist(object? sender, NotifyCollectionChangedEventArgs? args) =>
         _state.SetStockWatchlist(_strategies.StrategyStocks.Select(row => row.Stock.shcode));
 
+    private void RefreshContracts(object? sender, EventArgs args) =>
+        _state.SetFutureWatchlist(_contracts.Watchlist.Select(row => row.Symbol));
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
         _state.Connected = false;
         _strategies.StrategyStocks.CollectionChanged -= RefreshWatchlist;
+        _contracts.WatchlistUpdated -= RefreshContracts;
         _session.RemoveLoginEventHandler(OnLogin);
         _session.RemoveLogoutEventHandler(OnDisconnected);
         _session.RemoveDisconnectEventHandler(OnDisconnected);

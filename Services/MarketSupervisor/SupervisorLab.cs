@@ -3,7 +3,7 @@ using System.Text.Json;
 using DumbTrader.Models;
 
 namespace DumbTrader.Services;
-internal sealed partial class SupervisorLab(SupervisorStore store, SupervisorResearchData data, ResearchStore research, SupervisorCatalog catalog, StrategyCandidateRepository options, TimeProvider clock, MarketFeedCoordinator? feed = null)
+internal sealed partial class SupervisorLab(SupervisorStore store, SupervisorResearchData data, ResearchStore research, SupervisorCatalog catalog, StrategyCandidateRepository options, TimeProvider clock, MarketFeedCoordinator? feed = null, MarketReadState? watchlists = null)
 {
     private readonly CodexStrategyGenerator _interpreter = new(options);
     internal async Task<string> RegisterAsync(string account, Guid session, SupervisorInstrument item, SupervisorInstrument? peer, string hypothesis, SupervisorEvidence evidence, LabRequest request, string? start, string? end, CancellationToken token)
@@ -32,6 +32,12 @@ internal sealed partial class SupervisorLab(SupervisorStore store, SupervisorRes
         if (work is null)
             return;
         var s = work.Spec;
+        if (watchlists?.IsManual(s.Instrument.Market, s.Instrument.Symbol) == true ||
+            s.Peer is { } peer && watchlists?.IsManual(peer.Market, peer.Symbol) == true)
+        {
+            store.FinishLab(work, work.State, "사용자 관심 목록 등록으로 실험 보류", now.AddMinutes(5));
+            return;
+        }
         try
         {
             if (work.State == "needs_data")

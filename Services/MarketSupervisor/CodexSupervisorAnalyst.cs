@@ -150,12 +150,11 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
             }
         }
 
-        // 다중 팩터 후보 추리기: 거래대금 상위 + 등락률 상위 + 거래급증 상위 + 거래량 상위 + 관심종목
+        // 다중 팩터 후보 추리기: 거래대금 상위 + 등락률 상위 + 거래급증 상위 + 거래량 상위
         var initialMovers = marketCandidates.OrderByDescending(row => row.TradingValue ?? 0).Take(10)
             .Concat(marketCandidates.OrderByDescending(row => Math.Abs(row.ChangePercent ?? 0)).Take(10))
             .Concat(marketCandidates.OrderByDescending(row => row.VolumeSurgePercent ?? 0).Take(8))
             .Concat(marketCandidates.OrderByDescending(row => row.Volume ?? 0).Take(8))
-            .Concat(marketCandidates.Where(row => row.IsWatchlist || row.Instrument.IsWatchlist).Take(10))
             .DistinctBy(row => row.Instrument.Id)
             .ToDictionary(row => row.Instrument.Id, StringComparer.Ordinal);
 
@@ -482,7 +481,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                     }
                     var candidates = idsForCall.Select(id => universe.Instruments[id]).Select(row => new
                     {
-                        row.Id, row.Name, row.Exchange, row.ContractMonth, row.IsEtf, row.IsWatchlist,
+                        row.Id, row.Name, row.Exchange, row.ContractMonth, row.IsEtf,
                         Quote = movers.GetValueOrDefault(row.Id),
                         BlockedBuyStrategies = universe.Candidates.FirstOrDefault(c => c.Instrument.Id == row.Id)?.ChangePercent >= 15
                             ? BreakoutStrategies : Array.Empty<string>(),

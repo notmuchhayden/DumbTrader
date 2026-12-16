@@ -194,7 +194,7 @@ internal sealed partial class MarketSupervisor
 
     internal void OnSample(FeedSample sample)
     {
-        if (!_watches.TryGetValue((sample.Market,sample.Symbol), out var w)) return;
+        if (!_watches.TryGetValue((sample.Market,sample.Symbol), out var w) || IsManual(w.Item)) return;
         Interlocked.Increment(ref _events);
         _received.AddOrUpdate(sample.Code,1,(_,v) => v+1);
         if (_samples.Writer.TryWrite((w,sample,Interlocked.Increment(ref w.Sequence)))) return;
@@ -202,7 +202,7 @@ internal sealed partial class MarketSupervisor
         Interlocked.Increment(ref _lost);
     }
 
-    private bool Attached(Watch w) => _watches.GetValueOrDefault((w.Item.Market,w.Item.Symbol)) == w &&
+    private bool Attached(Watch w) => !IsManual(w.Item) && _watches.GetValueOrDefault((w.Item.Market,w.Item.Symbol)) == w &&
         w.Epoch == _broker.Epoch && (w.Protecting || CurrentProfile(w.Plan,w.Item.Market) && w.Plan.ExpiresAt > _clock.GetUtcNow());
 
     private async Task ConsumeSamplesAsync(CancellationToken token)
