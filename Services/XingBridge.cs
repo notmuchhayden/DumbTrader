@@ -110,7 +110,7 @@ internal sealed class XingBridge : IDisposable
                 }
                 // Losing a trade/fill silently would leave the strategy with inconsistent state.
                 if (Interlocked.Increment(ref _queued) > 8192) break;
-                _owner.BeginInvoke(() =>
+                _ = _owner.BeginInvoke(() =>
                 {
                     Interlocked.Decrement(ref _queued);
                     if (!Closed && _objects.TryGetValue(packet.Id, out var proxy)) proxy.Notify(packet);
@@ -125,7 +125,12 @@ internal sealed class XingBridge : IDisposable
     {
         if (Interlocked.Exchange(ref _closed, 1) != 0) return;
         _waiting?.TrySetException(new IOException("Xing worker disconnected"));
-        XingDiagnostics.Write("worker_lost");
+        try
+        {
+            var exit = _worker.HasExited ? $"0x{_worker.ExitCode:X8}" : "pipe_closed";
+            XingDiagnostics.Write($"worker_lost pid={_worker.Id} exit={exit} queued={Volatile.Read(ref _queued)}");
+        }
+        catch (Exception) { XingDiagnostics.Write("worker_lost"); }
         StopWorker();
         _owner.BeginInvoke(DispatcherPriority.Send, new Action(() =>
         {
@@ -163,6 +168,12 @@ internal class XingProxy : DispatchProxy, IDisposable
     private readonly Dictionary<(string, string), (int First, string[] Data)> _columns = [];
     private string[] _tick = [];
     private bool _disposed;
+
+    internal int[] RateCounters(string code)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return Bridge.Call(Id, "rate", code).Deserialize<int[]>()!;
+    }
 
     protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
     {

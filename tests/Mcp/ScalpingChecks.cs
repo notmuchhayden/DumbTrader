@@ -28,7 +28,7 @@ internal static class ScalpingChecks
         internal int Sent, Reads, Quotes, Rechecks;
         internal bool RevealOnCancel;
         internal long Executed;
-        internal bool ExpireOnPreflight, Holding, Pending;
+        internal bool ExpireOnPreflight, Holding, Pending, VerifiedBalance;
         internal string StrategyId = RealtimeStrategies.Id;
         internal int Cancelled;
         internal string? ExitTag;
@@ -43,7 +43,10 @@ internal static class ScalpingChecks
             return Task.FromResult(new SupervisorAccountState(Account,1,clock.Now,
                 Holding ? new Dictionary<string,SupervisorPosition> { [Stock.Symbol]=new(Stock.Symbol,HeldUnits,0,Math.Min(2,HeldUnits),1001) } :
                     new Dictionary<string,SupervisorPosition>(),
-                Pending ? [new(Stock.Symbol,"123",SupervisorOrderSide.Buy,5,1001,2,clock.Now) { Executed=Executed }] : []) { Funds = new Dictionary<string,decimal> {["KRW"]=1000000} });
+                Pending ? [new(Stock.Symbol,"123",SupervisorOrderSide.Buy,5,1001,2,clock.Now) { Executed=Executed }] : []) {
+                    TradeDay = DateOnly.FromDateTime(clock.Now.ToOffset(TimeSpan.FromHours(9)).Date),
+                    StockOrdersVerified = VerifiedBalance, StockEquity = VerifiedBalance ? 1000000m : null,
+                    Funds = new Dictionary<string,decimal> {["KRW"]=1000000} });
         }
         public Task<SupervisorAccountState> RecheckEntryAsync(SupervisorAccountState recent,CancellationToken token)
         {
@@ -104,7 +107,7 @@ internal static class ScalpingChecks
         internal Func<Task>? OnPreflight;
         internal Action? BeforeDispatch;
         internal Action<ExecutionNotice>? Notify;
-        internal int Sent, Quotes, Checks;
+        internal int Sent, Quotes, Checks, Rechecks;
         internal long Held;
         public long? Epoch { get; private set; } = 1;
         public bool CanSubmitScalp(SupervisorAccount account,long epoch) =>
@@ -125,8 +128,15 @@ internal static class ScalpingChecks
             return new SupervisorAccountState(account,Epoch!.Value,clock.Now,positions,[])
             {
                 TradeDay = new(2026,12,15),
+                StockOrdersVerified = !future, StockEquity = future ? null : 100000m,
                 Funds = new Dictionary<string,decimal>{{future ? "USD" : "KRW",100000}}
             };
+        }
+        public async Task<SupervisorAccountState> RecheckEntryAsync(SupervisorAccountState recent,CancellationToken token)
+        {
+            Interlocked.Increment(ref Rechecks);
+            if (Interlocked.Exchange(ref OnPreflight,null) is { } refresh) await refresh();
+            return recent;
         }
         public Task<SupervisorQuote> ReadQuoteAsync(SupervisorInstrument item,int interval,CancellationToken token) =>
             throw new Exception("Scalp requested bar history");
@@ -259,15 +269,17 @@ internal static class ScalpingChecks
     private static async Task VerifyPaperOrders(string folder,SupervisorCatalog catalog)
     {
         var clock = new Clock();
-        foreach (var mode in new[]{"stock","future","live","disconnect","manual","delayed","stale","watchStock","watchFuture"})
+        foreach (var mode in new[]{"stock","future","live","disconnect","manual","delayed","stale","watchStock","watchFuture","recover","noRecovery"})
         {
             var slow = mode is "delayed" or "stale";
             var future=mode is "future" or "watchFuture" || slow;
             var broker = new PaperBroker(clock,catalog,future,mode=="live",mode=="disconnect");
             var account = broker.Selected;
             var db = new SupervisorStore(Path.Combine(folder,"paper-"+mode+".db"));
-            if (slow) broker.Profile = Scalp with { Style="공격적" };
-            db.SaveCodexSettings(new(null,null){StockHorizon="Scalp",FutureHorizon="Scalp",FutureStyle=broker.Profile.Style});
+            var disturbance = mode is "recover" or "noRecovery";
+            if (slow || disturbance) broker.Profile = Scalp with { Style="공격적" };
+            db.SaveCodexSettings(new(null,null){StockHorizon="Scalp",FutureHorizon="Scalp",
+                StockStyle=broker.Profile.Style, FutureStyle=broker.Profile.Style});
             var market = new MarketReadState(clock);
             await using var supervisor = new MarketSupervisor(broker,broker,db,catalog,clock,new LoggingService(),market);
             if (mode == "watchStock") broker.BeforeDispatch = () => market.SetStockWatchlist([broker.Item.Symbol]);
@@ -278,6 +290,19 @@ internal static class ScalpingChecks
             string Debug() => mode+" "+supervisor.Message+" "+supervisor.RealtimeDiagnostics+" "+
                 string.Join(",",supervisor.GetStatus().Select(s=>s.State))+" "+string.Join(",",db.ReadSignalChecks().Select(s=>s.Outcome));
             await Until(()=>supervisor.GetStatus().Any(s=>s.State.StartsWith("단타")),Debug);
+            var checkingBook = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (disturbance)
+            {
+                // The periodic balance is still valid, but well outside the old three-second window.
+                clock.Now += TimeSpan.FromSeconds(40);
+                broker.OnPreflight = async () =>
+                {
+                    var book = Stream(clock).ToArray()[^3];
+                    supervisor.OnSample(book with { Ask=1002 });
+                    await Until(()=>supervisor.RealtimeDiagnostics.Contains(RealtimeScalpingEngine.RecheckingBook),Debug);
+                    checkingBook.TrySetResult();
+                };
+            }
             if (slow) broker.OnPreflight = async () =>
             {
                 for (var step=1; step<=2; step++)
@@ -295,6 +320,23 @@ internal static class ScalpingChecks
             foreach(var s in Stream(clock))
                 supervisor.OnSample(future ? s with { Market="OFuture",Symbol=broker.Item.Symbol,Code=s.Trade?"OVC":"OVH",
                     Buys=slow?0:s.Buys, Direction=slow && s.Trade?"+":null } : s);
+            if (disturbance)
+            {
+                await checkingBook.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await Task.Delay(50);
+                Check(broker.Sent==0 && broker.Rechecks==1 && db.ReadSignalChecks().Length==0,Debug());
+                if (mode=="recover")
+                {
+                    clock.Now += TimeSpan.FromMilliseconds(100);
+                    supervisor.OnSample(Stream(clock).ToArray()[^3]);
+                }
+                else
+                {
+                    await Until(()=>db.ReadSignalChecks().Any(c=>c.Outcome.Contains("호가 재확인")),Debug);
+                    Check(broker.Sent==0 && db.LastOrder(account.Key,broker.Item.Id)==null,Debug());
+                    continue;
+                }
+            }
             await Until(()=>db.ReadSamples(broker.Item.Id).Any(r=>r.Decision?.Triggered==true),Debug);
             SupervisorSubmission? Order() => db.LastOrder(account.Key,broker.Item.Id);
             ScalpMonitorRow Row() => new(db.ReadScalps([account]).Single());
@@ -326,6 +368,8 @@ internal static class ScalpingChecks
             }
             await Until(()=>Order()?.State=="reconciled" && db.Assignments(account.Key).SingleOrDefault()?.FirstFill!=null,Debug);
             Check(broker.Sent==1 && broker.Quotes==1 && Order()!.Filled==broker.Held && broker.Held>0,Debug());
+            if (disturbance)
+                await Until(()=>Row().Details.Contains("주문 내역 재조회") && Row().Details.Contains("호가 회복 대기"),Debug);
             var row = Row();
             Check(row is { Sent:true,HasEntryFill:true,Closed:false,Realized:null } &&
                 row.Details.Contains("#123") && db.Assignments(account.Key).Single().ScalpTradeId == row.Signal.Id,
@@ -460,7 +504,7 @@ internal static class ScalpingChecks
             SellableQuantity:1000, ProfitLoss:25450 },"execution balance and sellable cap");
 
         var clock = new Clock();
-        var broker = new Simulation(clock,catalog);
+        var broker = new Simulation(clock,catalog) { VerifiedBalance=true };
         var reader = new SupervisorAccountReader(broker,clock);
         var state = await reader.ReadAsync(Account,default);
         var manager = new SupervisorOrderManager(new SupervisorStore(Path.Combine(folder,"equity.db")),new LoggingService());
@@ -473,9 +517,27 @@ internal static class ScalpingChecks
         reader.Invalidate(Account.Key);
         Check(!fast.StillCurrent(),"fill invalidates preflight");
         await reader.PreflightAsync(Account,default,true);
-        clock.Now = clock.Now.AddSeconds(4);
+        clock.Now = clock.Now.AddSeconds(40);
+        var flat = await reader.PreflightAsync(Account,default,true);
+        Check(flat.StillCurrent() && broker.Rechecks==2 && broker.Reads==2,"recheck flat demo orders only");
+        clock.Now += TimeSpan.FromSeconds(5);
+        Check(!flat.StillCurrent(),"order checks never extend the original balance lifetime");
         await reader.PreflightAsync(Account,default,true);
-        Check(broker.Rechecks==1 && broker.Reads==3,"invalidation and age force full reads");
+        Check(broker.Rechecks==2 && broker.Reads==3,"invalidation and age force full reads");
+        await reader.PreflightAsync(Account,default,false);
+        Check(broker.Reads==4,"other profiles always refresh");
+        reader.Invalidate(Account.Key);
+        broker.VerifiedBalance=false;
+        await reader.ReadAsync(Account,default);
+        await reader.PreflightAsync(Account,default,true);
+        Check(broker.Reads==6 && broker.Rechecks==2,"ambiguous history needs both account queries");
+        broker.VerifiedBalance=true;
+        broker.Pending=true;
+        reader.Invalidate(Account.Key);
+        await reader.ReadAsync(Account,default);
+        await reader.PreflightAsync(Account,default,true);
+        Check(broker.Reads==8 && broker.Rechecks==2,"pending orders need a full refresh");
+        broker.Pending=false;
 
         var old = clock.Now.AddSeconds(-76);
         var outstanding = new SupervisorSubmission(Account.Key,Stock.Id,1,old,
@@ -580,6 +642,26 @@ internal static class ScalpingChecks
         testEngine.Observe(weakBook,1);
         testClock.Now=testClock.Now.AddMilliseconds(310);
         Check(testEngine.Observe(ovcSamples[^3],1).ValidUntil==null,"sustained book reversal invalidates");
+        var depthClock = new Clock();
+        var depthEngine = new RealtimeScalpingEngine(
+            ScalpingPolicy.For(Scalp with { Style="공격적" },RealtimeStrategies.ImbalanceId),depthClock,imbalance);
+        var depthFeed = Stream(depthClock).ToArray();
+        foreach (var tick in depthFeed[..^1]) depthEngine.Observe(tick,1);
+        var depthSignal = depthEngine.Observe(depthFeed[^1],1);
+        var book = depthFeed[^3];
+        var weakDepth = book with { BidSize=4, AskSize=6 };
+        var wait = depthEngine.Observe(weakDepth,1);
+        Check(depthSignal.Triggered && wait.RecheckUntil==depthClock.Now.AddMilliseconds(300) &&
+            wait.ValidUntil==null && !wait.Triggered, "depth-only disturbance is non-executable");
+        depthClock.Now += TimeSpan.FromMilliseconds(90);
+        Check(depthEngine.Observe(weakDepth,1).RecheckUntil==wait.RecheckUntil,"repeated ticks cannot extend recovery");
+        var depthBack = depthEngine.Observe(book,1);
+        Check(depthBack.ValidUntil==depthSignal.ValidUntil && depthBack.Transition==depthSignal.Transition &&
+            depthBack.Direction==1 && !depthBack.Triggered,"depth recovery preserves the original edge");
+        depthEngine.Observe(weakDepth,1);
+        var broken = depthEngine.Observe(depthFeed[^1] with { Price=1000,Total=63,Buys=63 },1);
+        Check(broken.RecheckUntil==null && broken.ValidUntil==null && depthEngine.Observe(book,1).ValidUntil==null,
+            "lost trade momentum cannot recover with the book");
         var opposite = new RealtimeScalpingEngine(aggressive,testClock,
             RealtimeRule.Compile("return s.Imbalance > 0 ? 1 : -1;"));
         var oppositeFrames = ovcSamples.Select(sample=>opposite.Observe(sample,1,entryDirection:"short")).ToArray();

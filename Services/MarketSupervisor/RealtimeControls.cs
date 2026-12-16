@@ -153,8 +153,17 @@ internal sealed class RealtimeControls(TimeProvider clock, Func<IXARealService> 
             _ => Optional.TryGetValue(code,out var opt) ? opt.Fields : ["shcode"]
         };
         var feed = create();
-        if (!feed.LoadFromResFile(XingTrInventory.FeedPath(code, field, fields))) throw new InvalidOperationException();
-        if (field != null) feed.SetFieldData("InBlock", field, input);
+        try
+        {
+            if (!feed.LoadFromResFile(XingTrInventory.FeedPath(code, field, fields))) throw new InvalidOperationException();
+            if (field != null) feed.SetFieldData("InBlock", field, input);
+        }
+        catch
+        {
+            // Sync can only clean up registrations that have reached _active.
+            (feed as IDisposable)?.Dispose();
+            throw;
+        }
         void Receive(string received)
         {
             if (_epoch != epoch || received != code || _active.GetValueOrDefault(key)?.Feed != feed) return;

@@ -133,6 +133,13 @@ internal sealed class ScalpMonitorRow
                 ? (Category == Reason ? Reason : $"{Category}   {Reason}")
                 : $"진입 주문   {Entry}    |    {Reason}    |    실현손익 {Profit}"
         };
+        if (Signal.AccountCheckMs is { } accountMs)
+        {
+            var kind = Signal.ReusedBalance switch { true => "주문 내역 재조회", false => "잔고·주문 전체 조회", _ => "계좌 검사 중단" };
+            lines.Add($"주문 전 계좌 검사   {kind} · {accountMs:N1}ms");
+        }
+        if (Signal.BookWaitMs is { } waitMs)
+            lines.Add($"호가 회복 대기   {waitMs:N1}ms");
         foreach (var order in orders)
         {
             var side = order.Order.Side == SupervisorOrderSide.Buy ? "매수" : "매도";

@@ -42,7 +42,7 @@ internal sealed record ScalpingPolicy(TimeSpan Warmup, TimeSpan MaxTradeAge, Tim
         profile is { Style: "공격적", Horizon: "Scalp" } ? Observation with
         {
             Aggressive = true,
-            BookRecoveryMs = strategy == RealtimeStrategies.Id ? 300 : 0,
+            BookRecoveryMs = RealtimeStrategies.Find(strategy) != null ? 300 : 0,
             // Three sequential account reads plus the order share the same 1.1 s scheduler.
             SignalTtl = TimeSpan.FromSeconds(6),
             Warmup = TimeSpan.FromSeconds(strategy == RealtimeStrategies.PullbackId ? 60 : 30),
@@ -94,5 +94,5 @@ internal static class RealtimeStrategies
         _ => []
     };
     internal static readonly string Hash = RoslynScriptRunner.ComputeHash(
-        JsonSerializer.Serialize(new { Version = 4, Policy = ScalpingPolicy.Observation, Fast = ScalpingPolicy.For(new("공격적","Scalp",Guid.Empty),Id) }));
+        JsonSerializer.Serialize(new { Version = 5, Policy = ScalpingPolicy.Observation, Fast = ScalpingPolicy.For(new("공격적","Scalp",Guid.Empty),Id) }));
 }

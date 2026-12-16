@@ -17,7 +17,10 @@ internal sealed record ScalpingMetrics(int Seconds, decimal? ReturnPct, decimal 
 internal sealed record SignalFrame(DateTimeOffset At, string Status, DateTimeOffset? TradeAt,
     DateTimeOffset? BookAt, decimal Bid, decimal Ask, decimal Price, decimal? Imbalance,
     ScalpingMetrics[] Windows, int Direction = 0, bool Triggered = false, long Transition = 0,
-    DateTimeOffset? ValidUntil = null);
+    DateTimeOffset? ValidUntil = null)
+{
+    internal DateTimeOffset? RecheckUntil { get; init; }
+}
 
 /// <summary>One consumer per feed generation. All decisions use the clock supplied by the caller.</summary>
 internal sealed class RealtimeScalpingEngine
@@ -55,7 +58,8 @@ internal sealed class RealtimeScalpingEngine
     private FeedSample? _last, _book;
     private DateTimeOffset _began, _next, _nextOpposite;
     private DateTimeOffset? _recoverBy;
-    internal const string RecheckingBook = "돌파 호가 재확인";
+    internal const string RecheckingBook = "진입 호가 재확인";
+    private decimal _entryImbalance, _entrySpread, _entryLimit, _entryPrice;
     private int _latched;
     private decimal _triggerLevel;
     private long _transition;
@@ -172,17 +176,24 @@ internal sealed class RealtimeScalpingEngine
                 holding == null ? 0 : (now-holding.FirstFill).TotalSeconds, _policy.Aggressive ? 1 : 0,
                 holding == null && _policy.Aggressive && _expires > now ? _latched : 0);
             direction = Rule.Evaluate(input);
-            // Preserve only the original edge during a brief book disturbance.
-            // A waiting frame is never executable and cannot extend the signal TTL.
-            if (_policy.BookRecoveryMs > 0 && input.PendingDirection != 0 &&
-                (wide || direction == 0) && direction != -_latched &&
-                (trade.Price - _triggerLevel) * _latched > 0 && pressure * _latched > 0 &&
-                input.UnknownRatio <= 0.2m && input.Rate10 >= input.ConfirmationRate)
-            {
-                _recoverBy ??= now.AddMilliseconds(_policy.BookRecoveryMs);
-                return Frame(RecheckingBook) with { Transition = _transition };
-            }
             if (direction is < -1 or > 1) return Reset("단타 스크립트 방향 오류");
+
+            // Test only the book contribution. All trade measurements must still
+            // support the original strategy, and the actual book must recover to send.
+            if (_policy.BookRecoveryMs > 0 && input.PendingDirection != 0 && direction != -_latched)
+            {
+                var limit = _latched > 0 ? book.Ask : book.Bid;
+                if ((wide || direction == 0 || limit != _entryLimit) &&
+                    Math.Abs(trade.Price - _entryPrice) <= tick && Math.Abs(limit - _entryLimit) <= tick &&
+                    Rule.Evaluate(input with { Imbalance = _entryImbalance, SpreadTicks = _entrySpread }) == _latched)
+                {
+                    _recoverBy ??= now.AddMilliseconds(_policy.BookRecoveryMs);
+                    return Frame(RecheckingBook) with
+                    {
+                        Transition = _transition, RecheckUntil = _recoverBy < _expires ? _recoverBy : _expires
+                    };
+                }
+            }
         }
         _recoverBy = null;
         if (wide)
@@ -209,6 +220,10 @@ internal sealed class RealtimeScalpingEngine
             if (aligned)
             {
                 _triggerLevel = direction > 0 ? recent.High : recent.Low;
+                _entryImbalance = imbalance;
+                _entrySpread = (book.Ask - book.Bid) / tick;
+                _entryLimit = direction > 0 ? book.Ask : book.Bid;
+                _entryPrice = trade.Price;
                 _expires = validUntil;
                 _next = now + _policy.Cooldown;
             }

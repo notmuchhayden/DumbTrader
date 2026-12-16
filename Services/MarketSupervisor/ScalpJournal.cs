@@ -7,7 +7,12 @@ internal sealed record ScalpFill(DateTimeOffset At, decimal Price, long Quantity
 
 internal sealed record ScalpSignal(string Id, string Account, string Market, string Instrument, string Label,
     string Strategy, DateTimeOffset At, int Direction, decimal Price, decimal Bid, decimal Ask,
-    string Currency, decimal Tick, decimal TickValue, string Outcome);
+    string Currency, decimal Tick, decimal TickValue, string Outcome)
+{
+    public double? AccountCheckMs { get; init; }
+    public bool? ReusedBalance { get; init; }
+    public double? BookWaitMs { get; init; }
+}
 
 internal sealed record ScalpTrade(ScalpSignal Signal, SupervisorSubmission[] Orders);
 

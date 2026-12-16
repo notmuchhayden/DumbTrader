@@ -34,12 +34,13 @@ internal sealed class XingTrafficLog : IDisposable
     }
 
     internal void Write(Guid id, string code, XingRequestPriority priority, string outcome,
-        double waitMs, double? responseMs, int queue, string? lastStatus)
+        double waitMs, double? responseMs, int queue, string? lastStatus,
+        XingTrQuerySchedulerService.ServerRateCounters? counters, bool fastPath)
     {
         var at = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, MarketTime.Seoul);
         _events.Writer.TryWrite((at, new { at, id, code, priority = priority.ToString(), outcome,
             waitMs = Math.Round(waitMs), responseMs = responseMs.HasValue ? Math.Round(responseMs.Value) : (double?)null,
-            queue, lastStatus }));
+            queue, lastStatus, counters, fastPath }));
     }
 
     public void Dispose()

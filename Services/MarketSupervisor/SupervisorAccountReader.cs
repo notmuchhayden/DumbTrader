@@ -6,6 +6,9 @@ internal sealed class OrderReadDeferredException() : InvalidOperationException("
 
 internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProvider clock)
 {
+    private static readonly TimeSpan IdleLifetime = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan DispatchReserve = TimeSpan.FromSeconds(3);
+
     private sealed class Entry
     {
         internal readonly SemaphoreSlim Gate = new(1);
@@ -22,33 +25,37 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
     internal void Invalidate(string key) => entries.TryRemove(key, out _);
 
     // Replace the entry so a queued routine read can never hold up preflight.
-    internal async Task<(SupervisorAccountState State, Func<bool> StillCurrent)> PreflightAsync(
+    internal async Task<(SupervisorAccountState State, Func<bool> StillCurrent, bool ReusedBalance)> PreflightAsync(
         SupervisorAccount account, CancellationToken token, bool fastDemo = false)
     {
         var entry = new Entry();
         await entry.Gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            // Exact entry replacement ties the fast path to notice invalidation. Never
-            // dispatch from the routine 45 s cache. A fresh order query is mandatory.
+            // A verified flat demo balance may cover multiple signals. Every signal still
+            // needs a fresh order history and the original balance expires even after a recheck.
             var old = entries.GetValueOrDefault(account.Key);
             var recent = old?.Snapshot;
             var now = clock.GetUtcNow();
-            var reuse = fastDemo && account.Market=="Stock" && recent is { Incomplete:false, EntryRestricted:false } &&
-                recent.Account==account && recent.Epoch==broker.Epoch && broker.CanSubmitScalp(account,recent.Epoch) &&
-                recent.ConnectionGeneration==broker.ConnectionGeneration && recent.ObservedAt<=now &&
-                now-recent.ObservedAt <= TimeSpan.FromSeconds(3) && Day(recent.ObservedAt)==Day(now) &&
-                recent.Positions.Count==0 && !recent.Orders.Any(o=>o.Remaining>0) &&
-                entries.TryUpdate(account.Key,entry,old!);
+            var reuse = fastDemo && account.Market == "Stock" &&
+                recent is { Incomplete: false, EntryRestricted: false, StockOrdersVerified: true, StockEquity: > 0 } &&
+                recent.Account == account && recent.Epoch == broker.Epoch && broker.CanSubmitScalp(account, recent.Epoch) &&
+                recent.ConnectionGeneration == broker.ConnectionGeneration && recent.ObservedAt <= now &&
+                now - recent.ObservedAt <= IdleLifetime - DispatchReserve && Day(recent.ObservedAt) == Day(now) &&
+                recent.TradeDay == DateOnly.FromDateTime(Day(now)) && recent.Funds.GetValueOrDefault("KRW") > 0 &&
+                recent.Positions.Count == 0 && !recent.Orders.Any(o => o.Remaining > 0) &&
+                old!.Gate.CurrentCount != 0 && entries.TryUpdate(account.Key, entry, old);
             if (!reuse) entries[account.Key] = entry;
             var state = await (reuse ? broker.RecheckEntryAsync(recent!,token) :
                 broker.ReadAccountAsync(account, token)).ConfigureAwait(false);
             entry.Snapshot = state;
             bool Current() => entries.GetValueOrDefault(account.Key) == entry && state.Epoch == broker.Epoch &&
-                (!reuse || clock.GetUtcNow()-state.ObservedAt <= TimeSpan.FromSeconds(6)) &&
+                (!reuse || !state.Incomplete && state.StockOrdersVerified && state.ObservedAt == recent!.ObservedAt &&
+                    clock.GetUtcNow() >= state.ObservedAt && clock.GetUtcNow() - state.ObservedAt < IdleLifetime &&
+                    broker.CanSubmitScalp(account, state.Epoch)) &&
                 state.ConnectionGeneration == broker.ConnectionGeneration &&
                 state.Account.Key == account.Key && Day(state.ObservedAt) == Day(clock.GetUtcNow());
-            return (state, Current);
+            return (state, Current, reuse);
         }
         finally { entry.Gate.Release(); }
     }
@@ -82,7 +89,7 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
                     now - last!.ObservedAt < TimeSpan.FromSeconds(3)) return last;
                 // Only analysis can otherwise reuse an exposed account.
                 if (valid && !unresolved && (idle || !execution) &&
-                    now - last!.ObservedAt < TimeSpan.FromSeconds(idle ? 45 : 8)) return last;
+                    now - last!.ObservedAt < (idle ? IdleLifetime : TimeSpan.FromSeconds(8))) return last;
 
                 SupervisorAccountState state;
                 if (idle)

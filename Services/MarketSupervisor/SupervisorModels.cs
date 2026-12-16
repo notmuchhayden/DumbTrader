@@ -36,6 +36,7 @@ internal sealed record SupervisorAccountState(SupervisorAccount Account, long Ep
 {
     internal long ConnectionGeneration { get; init; }
     internal decimal? StockEquity { get; init; }
+    internal bool StockOrdersVerified { get; init; }
     internal bool Incomplete { get; init; }
     internal bool EntryRestricted { get; init; }
     internal DateOnly TradeDay { get; init; }

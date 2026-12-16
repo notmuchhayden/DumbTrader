@@ -71,6 +71,7 @@ internal sealed partial class MarketSupervisor
         internal readonly SupervisorPlan Plan = plan;
         internal readonly long Epoch = epoch;
         internal volatile SignalFrame? Frame;
+        internal TaskCompletionSource? FrameChanged;
         internal volatile TradingWindow? Session;
         internal volatile SupervisorQuote? Basis;
         internal volatile string? Invalid;
@@ -84,6 +85,8 @@ internal sealed partial class MarketSupervisor
     {
         internal string SignalId => Entry.Id;
         internal DateTimeOffset? Preflight, Dispatch;
+        internal double? AccountCheckMs, BookWaitMs;
+        internal bool? ReusedBalance;
         internal string? Outcome;
     }
     private readonly ConcurrentDictionary<(string Market, string Symbol),Watch> _watches = new();
@@ -228,6 +231,7 @@ internal sealed partial class MarketSupervisor
                 var holding = w.Holding;
                 var frame = reason == null ? w.Engine.Observe(s,tick,holding,w.Plan.Selection.Direction) : w.Engine.Reset(reason);
                 w.Frame = frame;
+                Interlocked.Exchange(ref w.FrameChanged, null)?.TrySetResult();
                 var config = Volatile.Read(ref _settings);
                 var observation = !config.Auto || !frame.Triggered || !CanSubmitScalp(w);
                 var direction = w.Plan.Selection.Direction;
@@ -316,27 +320,49 @@ internal sealed partial class MarketSupervisor
             (original.Direction > 0 ? latest.Ask == original.Ask : latest.Bid == original.Bid);
     }
 
-    private async Task WaitForBookAsync(Trigger signal, CancellationToken token)
+    // Only the signal worker waits. The synchronous broker callback must reject
+    // immediately if a book becomes unstable again in the dispatch queue.
+    private async ValueTask<SignalFrame?> ConfirmSignalAsync(Trigger signal, CancellationToken token)
     {
-        for (int i = 0; i < 20 && signal.Frame.ValidUntil > _clock.GetUtcNow() &&
-            signal.Watch.Frame is { Status: RealtimeScalpingEngine.RecheckingBook } frame &&
-            frame.Transition == signal.Frame.Transition; i++)
-            await Task.Delay(15,token).ConfigureAwait(false);
+        var watch = signal.Watch;
+        var frame = watch.Frame;
+        while (frame?.RecheckUntil is { } until && frame.Transition == signal.Frame.Transition &&
+            Attached(watch) && !watch.Protecting && !watch.PendingEntry && watch.Invalid == null &&
+            !_urgentProtection.ContainsKey(watch.Plan.AccountKey))
+        {
+            var remaining = until - _clock.GetUtcNow();
+            if (remaining <= TimeSpan.Zero) break;
+            var start = System.Diagnostics.Stopwatch.GetTimestamp();
+            var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Interlocked.Exchange(ref watch.FrameChanged, changed);
+            try
+            {
+                // A tick can arrive between reading the frame and registering this waiter.
+                if (ReferenceEquals(watch.Frame, frame))
+                    await changed.Task.WaitAsync(remaining, _clock, token).ConfigureAwait(false);
+            }
+            catch (TimeoutException) { break; }
+            finally
+            {
+                Interlocked.CompareExchange(ref watch.FrameChanged, null, changed);
+                signal.BookWaitMs = (signal.BookWaitMs ?? 0) + System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            }
+            frame = watch.Frame;
+        }
+        return SignalCurrent(signal, frame) ? frame : null;
     }
 
-    private bool SignalCurrent(Trigger t) => SignalCurrent(t, out _);
-
-    private bool SignalCurrent(Trigger t, out SignalFrame? f)
+    private bool SignalCurrent(Trigger t, SignalFrame? f)
     {
         var w = t.Watch;
         var now = _clock.GetUtcNow();
-        f = w.Frame;
         string? reason = w.Protecting ? "보유 포지션 보호 중" : w.PendingEntry ? "진입 주문 대사 대기" :
             !Attached(w) ? "전략 배정 변경 또는 만료" : !CanSubmitScalp(w) ? "모의투자 연결·계좌 변경" :
             w.Invalid ?? (_reconcile.ContainsKey(w.Plan.AccountKey) ? "체결 누락 대사 대기" :
             _urgentProtection.ContainsKey(w.Plan.AccountKey) ? "보유 포지션 보호 우선" :
             w.Session is not { } window || now < window.Start || now >= window.EntryUntil ? "진입 가능 시간 경과" :
             !(t.Frame.ValidUntil > now) ? "신호 만료" :
+            f?.RecheckUntil != null ? "진입 호가 재확인 미완료" :
             f == null || f.Transition != t.Frame.Transition || f.Direction != t.Frame.Direction || !(f.ValidUntil > now)
                 ? "신호 조건 해제 또는 변경" :
             !EntryPriceCurrent(t.Frame,f,w.Plan.Profile?.Style == "공격적",t.Entry.Tick) ? "신호 이후 체결가·호가 변경" :
@@ -364,8 +390,7 @@ internal sealed partial class MarketSupervisor
             try
             {
                 if (!IsCurrent(config) || !config.Auto) { signal.Outcome = "자동매매 설정 또는 로그인 변경"; return; }
-                await WaitForBookAsync(signal,token).ConfigureAwait(false);
-                if (!SignalCurrent(signal)) return;
+                if (await ConfirmSignalAsync(signal, token).ConfigureAwait(false) is null) return;
                 if (!_lastAccountStates.TryGetValue(account.Key,out var state)) { signal.Outcome = "계좌 조회 결과 대기"; return; }
                 var assignment = _store.Assignments(account.Key).FirstOrDefault(a => a.InstrumentId == w.Item.Id);
                 await ProcessInstrumentAsync(config,state,w.Item,w.Plan,assignment,RiskSettings,
@@ -389,7 +414,11 @@ internal sealed partial class MarketSupervisor
             try
             {
                 _store.SaveSignalCheck(new(w.Generation,signal.Frame.Transition,signal.Preflight,signal.Dispatch,now,result),
-                    signal.Entry with { Outcome = result });
+                    signal.Entry with
+                    {
+                        Outcome = result, AccountCheckMs = signal.AccountCheckMs,
+                        ReusedBalance = signal.ReusedBalance, BookWaitMs = signal.BookWaitMs
+                    });
                 Monitoring.Record(account,w.Item.Id,"단타 모의 검사",result);
             }
             catch (Exception ex) { Interlocked.Increment(ref _missingTape); Report("단타 검사 기록",ex); }

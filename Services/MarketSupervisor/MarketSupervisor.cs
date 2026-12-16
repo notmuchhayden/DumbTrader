@@ -1098,7 +1098,8 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             watch.Basis = basis;
             watch.Session = window;
         }
-        if (signal != null && (!realtime || !SignalCurrent(signal) || hasPosition || pendingBuy + pendingSell > 0))
+        if (signal != null && (!realtime || hasPosition || pendingBuy + pendingSell > 0 ||
+            await ConfirmSignalAsync(signal, token).ConfigureAwait(false) is null))
         {
             signal.Outcome ??= hasPosition ? "이미 보유 중" : pendingBuy + pendingSell > 0 ? "기존 미체결 주문 있음" : "유효한 단타 배정 없음";
             return;
@@ -1216,8 +1217,8 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         if (!IsCurrent(config) || IsManual(instrument)) return;
         if (signal != null)
         {
-            if (!SignalCurrent(signal, out var observed)) return;
-            quote = ApplyFrame(quote,observed!);
+            if (await ConfirmSignalAsync(signal, token).ConfigureAwait(false) is not { } observed) return;
+            quote = ApplyFrame(quote, observed);
         }
         if (!hasPosition && applied.Horizon != "Auto" && instrument.Market == "OFuture" &&
             (quote.FinalTradeDay == null || MarketTime.FutureZone(instrument.Exchange) is not { } zone ||
@@ -1321,9 +1322,9 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             if (!hasPosition)
             {
                 // Revalidate the order history before sizing, even on the fast demo path.
-                if (signal != null && !SignalCurrent(signal)) return;
+                if (signal != null && await ConfirmSignalAsync(signal, token).ConfigureAwait(false) is null) return;
                 // Bound only the read. Never cancel an order in flight when its signal expires.
-                (SupervisorAccountState fresh, Func<bool> current) check;
+                (SupervisorAccountState fresh, Func<bool> current, bool reusedBalance) check;
                 if (signal == null)
                     check = await _accounts.PreflightAsync(account.Account,token).ConfigureAwait(false);
                 else
@@ -1333,19 +1334,22 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                     if (remaining <= TimeSpan.Zero) { signal.Outcome = "신호 만료"; return; }
                     using var deadline = new CancellationTokenSource(remaining,_clock);
                     using var read = CancellationTokenSource.CreateLinkedTokenSource(token,deadline.Token);
+                    var started = System.Diagnostics.Stopwatch.GetTimestamp();
                     try
                     {
                         check = await _accounts.PreflightAsync(account.Account,read.Token,
-                            fastDemo: profile.Style == "공격적" && !_store.HasUnresolvedOrder(account.Account.Key))
-                            .ConfigureAwait(false);
+                            fastDemo: account.Account.Market == "Stock" && profile.Style == "공격적" &&
+                                !_store.HasUnresolvedOrder(account.Account.Key)).ConfigureAwait(false);
+                        signal.ReusedBalance = check.reusedBalance;
                     }
                     catch (OperationCanceledException) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
                     {
                         signal.Outcome = "계좌 검사 중 신호 만료";
                         return;
                     }
+                    finally { signal.AccountCheckMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds; }
                 }
-                var (fresh, current) = check;
+                var (fresh, current, _) = check;
                 accountCurrent = current;
                 if (fresh.Incomplete || fresh.EntryRestricted || !current() || fresh.Epoch != config.Epoch || fresh.Account.Key != key.Key || fresh.TradeDay != account.TradeDay ||
                     fresh.Positions.GetValueOrDefault(instrument.Symbol) is { LongQuantity: not 0 } or { ShortQuantity: not 0 } ||
@@ -1365,9 +1369,8 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 _lastAccountStates[key.Key] = account = fresh;
                 if (signal != null)
                 {
-                    await WaitForBookAsync(signal,token).ConfigureAwait(false);
-                    if (!SignalCurrent(signal, out var latest)) return;
-                    quote = ApplyFrame(quote,latest!);
+                    if (await ConfirmSignalAsync(signal, token).ConfigureAwait(false) is not { } latest) return;
+                    quote = ApplyFrame(quote, latest);
                 }
             }
             var (sizedOrder, sizingRejection) = PositionSizer.SizeOrder(account, quote, input, order, risk);
@@ -1432,12 +1435,13 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             if (risk != RiskSettings || killSwitch) return Block("리스크 설정 또는 손실 한도 변경");
             if (plan == null || !CurrentProfile(plan,instrument.Market)) return Block("투자 설정 변경 또는 배정 없음");
             if (_clock.GetUtcNow() >= session?.EntryUntil) return Block("신규 진입 마감");
-            if (signal != null && !SignalCurrent(signal)) return false;
+            if (signal != null && !SignalCurrent(signal, signal.Watch.Frame)) return false;
             if (plan.ExpiresAt + grace <= _clock.GetUtcNow()) return Block("전략 배정 만료");
             return _store.Plans(key.Key).Any(row => row.Selection.InstrumentId == key.Id && row.IssuedAt == plan.IssuedAt)
                 || Block("전략 재배정");
         }
 
+        if (signal != null && await ConfirmSignalAsync(signal, token).ConfigureAwait(false) is null) return;
         if (!Current()) return;
 
         storedOrder = new(key.Key, key.Id, barStamp, _clock.GetUtcNow(), order!, null, "pending")

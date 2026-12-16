@@ -10,6 +10,9 @@
     <ApplicationIcon>Assets\dumbtrader.ico</ApplicationIcon>
     <DefaultItemExcludes>$(DefaultItemExcludes);**\obj\**;**\bin\**;artifacts\**;installer\**;DumbTrader.McpHost\**;DumbTrader.Charts\**;DumbTrader.Charts.Demo\**;DumbTrader.TrInventory\**</DefaultItemExcludes>
     <TrInventoryOutput>$(BaseIntermediateOutputPath)$(Configuration)\$(TargetFramework)\broker-tr-inventory.json</TrInventoryOutput>
+    <!-- Broker resource updates may carry older timestamps than the last local build. -->
+    <TrResourceCopyMode>Always</TrResourceCopyMode>
+    <TrResourceCopyMode Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(MSBuildVersion)', '17.14'))">IfDifferent</TrResourceCopyMode>
   </PropertyGroup>
 
   <ItemGroup>
@@ -57,10 +60,10 @@
     <ProjectReference Include="DumbTrader.TrInventory\DumbTrader.TrInventory.csproj" ReferenceOutputAssembly="false" OutputItemType="TrInventoryTool"
                       GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PlatformTarget;OutDir;OutputPath" />
     <Content Include="$(TrInventoryOutput)" Link="Res\broker-tr-inventory.json"
-             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+             CopyToOutputDirectory="$(TrResourceCopyMode)" CopyToPublishDirectory="Always" />
     <None Include="Res\**\*">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <CopyToOutputDirectory>$(TrResourceCopyMode)</CopyToOutputDirectory>
+      <CopyToPublishDirectory>Always</CopyToPublishDirectory>
     </None>
   </ItemGroup>
 

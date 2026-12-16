@@ -18,7 +18,7 @@ internal sealed class XingWorker(Dispatcher owner, StreamWriter output)
         internal readonly Type Contract = contract;
         internal string[] Fields = [];
         internal Action? Detach;
-        internal bool Pending, Retired;
+        internal bool Pending, Retired, Subscribed;
     }
 
     private readonly Dictionary<int, Handle> _handles = [];
@@ -96,11 +96,11 @@ internal sealed class XingWorker(Dispatcher owner, StreamWriter output)
             case "query":
                 var query = new XAQueryService();
                 var state = new Handle(query, typeof(IXAQueryService));
-                query.AddReceiveMessageEventHandler((error, code, message) =>
+                XA_DATASETLib._IXAQueryEvents_ReceiveMessageEventHandler onMessage = (error, code, message) =>
                 {
                     if (!state.Retired) Emit(new(id, "ReceiveMessage", new object[] { error, code, message }));
-                });
-                query.AddReceiveDataEventHandler(code =>
+                };
+                XA_DATASETLib._IXAQueryEvents_ReceiveDataEventHandler onData = code =>
                 {
                     state.Pending = false;
                     if (!state.Retired) Emit(new(id, "ReceiveData", code));
@@ -110,7 +110,14 @@ internal sealed class XingWorker(Dispatcher owner, StreamWriter output)
                         _retained--;
                         Release(id, state);
                     });
-                });
+                };
+                query.AddReceiveMessageEventHandler(onMessage);
+                query.AddReceiveDataEventHandler(onData);
+                state.Detach = () =>
+                {
+                    query.RemoveReceiveMessageEventHandler(onMessage);
+                    query.RemoveReceiveDataEventHandler(onData);
+                };
                 _handles.Add(id, state);
                 return null;
         }
@@ -130,6 +137,12 @@ internal sealed class XingWorker(Dispatcher owner, StreamWriter output)
             return null;
         }
         if (handle.Retired) throw new ObjectDisposedException("Xing");
+        if (call.Method == "rate" && handle.Target is IXAQueryService rate)
+        {
+            var code = call.Args[0].GetString()!;
+            return new[] { rate.GetTRCountPerSec(code), rate.GetTRCountBaseSec(code),
+                rate.GetTRCountRequest(code), rate.GetTRCountLimit(code) };
+        }
         if (call.Method == "column" && handle.Target is IXAQueryService rows)
         {
             var block = call.Args[0].GetString()!;
@@ -157,6 +170,8 @@ internal sealed class XingWorker(Dispatcher owner, StreamWriter output)
             handle.Pending = true;
         }
         var value = method.Invoke(handle.Target, args);
+        if (call.Method == "AdviseRealData") handle.Subscribed = true;
+        if (call.Method == "UnadviseRealData") handle.Subscribed = false;
         if (call.Method == "get_IsConnected" && value is false && _loggedIn)
         {
             _loggedIn = false;
@@ -174,8 +189,11 @@ internal sealed class XingWorker(Dispatcher owner, StreamWriter output)
 
     private void Release(int id, Handle handle)
     {
-        if (!_handles.Remove(id)) return;
+        owner.VerifyAccess();
+        if (!_handles.ContainsKey(id) || handle.Pending) return;
+        if (handle.Subscribed && handle.Target is IXARealService feed) feed.UnadviseRealData();
         handle.Detach?.Invoke();
         (handle.Target as IDisposable)?.Dispose();
+        _handles.Remove(id);
     }
 }

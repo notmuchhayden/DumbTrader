@@ -66,6 +66,7 @@ internal static class XingQueryChecks
             VerifyPeriodReturnEcho();
             Completed("resource inventory");
 
+            await OrderPacingAsync(token);
             await SchedulerBudgetAsync(token);
             await SameTrAsync(dispatcher, executor, sender, token);
             await SharedReadAsync(dispatcher, executor, sender, token);
@@ -120,6 +121,16 @@ internal static class XingQueryChecks
             inventory.Sum(row => row.Variants.Sum(variant => variant.Files.Length)) == paths.Length &&
             inventory.Single(row => row.Code == "t1109").Variants.Single().Files.Length == 2 &&
             inventory.Count(row => row.Code is "S3_" or "s3_") == 2, "build inventory covers exact duplicate and case collision");
+        // An incremental build can leave a newer, incompatible .res beside a fresh inventory.
+        var hashes = inventory.SelectMany(entry => entry.Variants)
+            .SelectMany(variant => variant.Files.Select(file => (file, variant.Schema.ContentHash)))
+            .ToDictionary(pair => pair.file, pair => pair.ContentHash, StringComparer.Ordinal);
+        foreach (var path in paths)
+        {
+            var file = Path.GetFileName(path);
+            Check(hashes.TryGetValue(file, out var expected) && XingTrResource.ReadFile(path).ContentHash == expected,
+                $"installed resource differs from inventory: {file}");
+        }
         var schema = XingTrResource.Load("t1101");
         Check(XingTrInventory.MatchesInstalled(schema, "t1101.res") &&
             !XingTrInventory.MatchesInstalled(schema with { ContentHash = "CHANGED" }, "t1101.res"),
@@ -240,6 +251,75 @@ internal static class XingQueryChecks
                 e.GetProperty("outcome").GetString() == "cancelled_before_send") &&
             events.All(e => e.GetProperty("waitMs").GetDouble() >= 0), "durable TR counters include queue and refusal");
         logs.Delete(true);
+    }
+
+    private static async Task OrderPacingAsync(CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(6));
+        var clock = new SchedulerClock();
+        var scheduler = await Task.Run(() => new XingTrQuerySchedulerService(clock), token);
+        async Task Send(string code, int per, int seconds, int used, int limit,
+            string? waitFor = null, int result = 0, XingRequestPriority priority = XingRequestPriority.Order)
+        {
+            var query = DispatchProxy.Create<IXAQueryService, CounterProxy>();
+            ((CounterProxy)query).Values = (per, seconds, used, limit);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            var observed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Check(scheduler.Enqueue(code, query, () =>
+            {
+                if (result >= 0) scheduler.Complete(code, query);
+                observed.TrySetResult("sent");
+                return result;
+            }, priority: priority, responseTimeout: Timeout.InfiniteTimeSpan, cancellationToken: stop.Token,
+                onStatusChanged: status =>
+                {
+                    if (status.EndsWith("대기", StringComparison.Ordinal)) observed.TrySetResult(status);
+                }), "accept test TR");
+            var actual = await observed.Task.WaitAsync(deadline.Token);
+            stop.Cancel();
+            Check(actual == (waitFor ?? "sent"), $"{code} expected {waitFor ?? "sent"}, got {actual}");
+        }
+
+        const string trWait = "서버 TR 한도 대기", pace = "호출 한도 대기";
+        // No clock advancement between account checks and the order.
+        await Send("t0425", 1, 1, 1, 0);
+        await Send("CSPAT00600", 1, 1, 0, 0);
+        await Send("CSPAT00600", 1, 1, 0, 0, trWait);
+        await Send("t0425", 1, 1, 2, 0, trWait);
+        await Send("t1102", 5, 1, 0, 0, pace, priority: XingRequestPriority.Background);
+        await Send("CSPAT00800", -1, -1, -1, -1, pace);
+        await Send("CSPAT00800", 1, 1, -1, 200, pace);
+        await Send("CIDBQ01500", 1, 1, 200, 200, trWait);
+        await Send("CIDBT00100", 2, 3, 0, 3);
+        await Send("CIDBT00100", 2, 3, 1, 3);
+        clock.Advance(TimeSpan.FromSeconds(2));
+        await Send("CIDBT00100", 2, 3, 2, 3, trWait);
+        await Send("CSPAT00600", 1, 1, 0, 0);
+        clock.Advance(TimeSpan.FromSeconds(2));
+        await Send("CIDBT00100", 2, 3, 2, 3);
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await Send("CIDBT00100", 2, 3, 0, 3, trWait); // server count lagging local history
+        clock.Advance(TimeSpan.FromMinutes(10));
+        await Send("CIDBT00100", 2, 3, 0, 3);
+        await Send("CSPAT00600", 1, 1, 0, 0, result: -21);
+        await Send("CSPAT00800", 1, 1, 0, 0, pace);
+        Check(scheduler.Transmissions == 8, "no duplicate dispatch or retry after -21");
+        Console.WriteLine("Order pacing, same-code windows, missing counters and quota rejection passed.");
+    }
+
+    public class CounterProxy : DispatchProxy
+    {
+        internal (int Per, int Base, int Used, int Limit) Values;
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) => targetMethod!.Name switch
+        {
+            "GetTRCountPerSec" => Values.Per,
+            "GetTRCountBaseSec" => Values.Base,
+            "GetTRCountRequest" => Values.Used,
+            "GetTRCountLimit" => Values.Limit,
+            "GetErrorMessage" => "",
+            _ => throw new NotSupportedException()
+        };
     }
 
     private sealed class SchedulerClock : TimeProvider
@@ -1117,11 +1197,13 @@ internal static class XingQueryChecks
                     _input[fieldName] = (string)args[3]!;
                     return null;
                 case "Request": Broker.Publish(new(_code, (bool)args![0]!, new(_input), this)); return 0;
-                case "GetTRCountLimit": return 1;
+                // Model a real rolling window. A limit of one would also prohibit
+                // the second page of every successful query for ten minutes.
+                case "GetTRCountLimit": return 200;
                 case "GetTRCountRequest":
                     if (!Broker.RateLimited.GetValueOrDefault(_code)) return 0;
                     Broker.RateChecked.TrySetResult();
-                    return 1;
+                    return 200;
                 case "GetTRCountPerSec" or "GetTRCountBaseSec": return -1;
                 case "AddReceiveDataEventHandler": _handlers["Data"] = (Delegate)args![0]!; return null;
                 case "AddReceiveMessageEventHandler": _handlers["Message"] = (Delegate)args![0]!; return null;

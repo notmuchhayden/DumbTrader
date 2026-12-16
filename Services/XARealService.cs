@@ -1,8 +1,9 @@
+using System.Runtime.InteropServices;
 using XA_DATASETLib;
 
 namespace DumbTrader.Services
 {
-    public class XARealService : IXARealService
+    public class XARealService : IXARealService, IDisposable
     {
         private IXAReal? _xaReal;
 
@@ -17,6 +18,16 @@ namespace DumbTrader.Services
                 System.Diagnostics.Debug.WriteLine($"Failed to create XAReal: {ex.Message}");
                 throw;
             }
+        }
+
+        // The worker owns this RCW exclusively. Release on its STA after unadvising
+        // and disconnecting the event sink, never from a finalizer thread.
+        public void Dispose()
+        {
+            var real = _xaReal;
+            _xaReal = null;
+            if (real != null && Marshal.IsComObject(real)) Marshal.FinalReleaseComObject(real);
+            GC.SuppressFinalize(this);
         }
 
         // Property

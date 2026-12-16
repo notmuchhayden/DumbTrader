@@ -68,11 +68,12 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
         if (account.Market!="Stock" || !CanSubmitScalp(account,epoch) || recent.Epoch!=epoch ||
             recent.ConnectionGeneration!=ConnectionGeneration || recent.TradeDay!=KoreaDay(clock.GetUtcNow()))
             throw new InvalidOperationException("모의 계좌 세션 변경");
-        var orders = await ReadStockOrdersAsync(account,Password(account),recent.TradeDay,epoch,
+        var (orders, verified) = await ReadStockOrdersAsync(account,Password(account),recent.TradeDay,epoch,
             XingRequestPriority.Order,token).ConfigureAwait(false);
         CheckEpoch(epoch);
         // A new order/fill between the balance and this read invalidates the optimization.
-        if (!orders.OrderBy(o=>o.Number).SequenceEqual(recent.Orders.OrderBy(o=>o.Number)))
+        if (!verified || !recent.StockOrdersVerified ||
+            !orders.OrderBy(o=>o.Number).SequenceEqual(recent.Orders.OrderBy(o=>o.Number)))
             return recent with { Orders=orders, Incomplete=true };
         return recent with { Orders=orders };
     }
@@ -97,7 +98,7 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
         var beginning = clock.GetUtcNow();
         if (account.Market == "Stock")
         {
-            var orders = await ReadStockOrdersAsync(account, password, date, epoch, priority, token).ConfigureAwait(false);
+            var (orders, verified) = await ReadStockOrdersAsync(account, password, date, epoch, priority, token).ConfigureAwait(false);
             var expected = orders.GroupBy(o => o.Symbol)
                 .Where(g => g.Sum(o => o.Side == SupervisorOrderSide.Buy ? o.Executed : -o.Executed) > 0)
                 .Select(g => g.Key).ToArray();
@@ -118,7 +119,7 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
                 h.SellableQuantity,(decimal)h.AveragePrice)));
             return new(account, epoch, beginning, holdings, orders)
             {
-                ConnectionGeneration=generation, TradeDay=date, StockEquity=balances.Equity,
+                ConnectionGeneration=generation, TradeDay=date, StockEquity=balances.Equity, StockOrdersVerified=verified,
                 Incomplete=balances.Incomplete, EntryRestricted=balances.Available is null || balances.Equity is null or <=0,
                 Funds = new Dictionary<string,decimal> { ["KRW"] = balances.Available ?? 0 }
             };
@@ -143,10 +144,11 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
         };
     }
 
-    private async Task<SupervisorBrokerOrder[]> ReadStockOrdersAsync(SupervisorAccount account, string password,
+    private async Task<(SupervisorBrokerOrder[] Orders, bool Verified)> ReadStockOrdersAsync(SupervisorAccount account, string password,
         DateOnly date, long epoch, XingRequestPriority priority, CancellationToken token)
     {
         long total = 0, buys = 0, sells = 0;
+        var verified = true;
         var pages = await PagesAsync("t0425", epoch, (q, cursor) => XingTrInput.Set(q, "t0425InBlock",
             ("accno", account.Number), ("passwd", password), ("expcode", ""), ("chegb", "0"), ("medosu", "0"),
             ("sortgb", "1"), ("cts_ordno", cursor ?? "")), q =>
@@ -161,10 +163,12 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
                 NumberStyles.Integer,CultureInfo.InvariantCulture,out var value) ? value : 0;
             if (rows.Length == BlockCount(q,block))
                 (total,buys,sells) = (Summary("tcheqty"),Summary("tmsamt"),Summary("tmdamt"));
+            else verified = false;
             return (rows, Next(q, Text(q, "t0425OutBlock", "cts_ordno")));
         }, token, priority).ConfigureAwait(false);
         if (pages.Length == 1) AttachExecutionAmounts(pages[0], total, buys, sells);
-        return UniqueOrders(pages.SelectMany(page => page));
+        var orders = UniqueOrders(pages.SelectMany(page => page));
+        return (orders, verified && orders.Length == pages.Sum(page => page.Length));
     }
 
     // t0425 reports amounts per side for the *account*. They are only attributable
