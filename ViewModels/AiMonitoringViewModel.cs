@@ -18,6 +18,8 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
     private readonly MarketSupervisor _supervisor;
     private readonly MonitoringData _data;
     private readonly SupervisorStore _store;
+    private readonly XingTrQuerySchedulerService? _scheduler;
+    internal string CapacityText => _scheduler?.CapacityText ?? "";
     private readonly TimeProvider _clock;
     private CancellationTokenSource? _active;
     private long _version = -1;
@@ -38,11 +40,13 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
     private IReadOnlyList<SupervisorCandidate>? _lastCandidates;
     private string _overviewHeading = "두 시장의 최근 판단";
 
-    public AiMonitoringViewModel(MarketSupervisor supervisor, MonitoringData data, TimeProvider clock, SupervisorStore store)
+    public AiMonitoringViewModel(MarketSupervisor supervisor, MonitoringData data, TimeProvider clock, SupervisorStore store,
+        XingTrQuerySchedulerService? scheduler = null)
     {
         _supervisor = supervisor;
         _data = data;
         _store = store;
+        _scheduler = scheduler;
         _clock = clock;
         Stock = new("Stock", supervisor.Monitoring, data, Refresh);
         Future = new("OFuture", supervisor.Monitoring, data, Refresh);

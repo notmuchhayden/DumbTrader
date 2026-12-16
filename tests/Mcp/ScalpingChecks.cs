@@ -208,6 +208,40 @@ internal static class ScalpingChecks
         Check(new ScalpMonitorRow(trade with { Signal=signal with { TickValue=0 } }).Realized==null,"missing tick data");
         Check(new ScalpMonitorRow(trade with { Signal=signal with { Market="Stock",Direction=1,Currency="KRW" } }).Realized==-0.5m,
             "long stock realized loss");
+        var stockSignal = signal with { Id="stock-entry", Instrument=Stock.Id, Market="Stock", Currency="KRW", Direction=1 };
+        var journal = new SupervisorStore(Path.Combine(folder,"stock-amounts.db"));
+        journal.SaveSignalCheck(new(Guid.NewGuid(),1,now,now,now,"접수"),stockSignal);
+        var buy = new SupervisorSubmission(Account.Key,Stock.Id,1,now,new(SupervisorOrderSide.Buy,3,110),"321","reconciled")
+        {
+            TradingDay="20261215", ScalpTradeId=stockSignal.Id, Opening=true, ReportedFilled=3,
+            Filled=1, ScalpFills=[new(now,100,1,"321","1")]
+        };
+        var sell = buy with { Opening=false, Bar=2, BrokerNumber="322", Order=new(SupervisorOrderSide.Sell,3,108),
+            Filled=3, ScalpFills=[new(now,108,3,"322","2")] };
+        Check(journal.Reserve(buy) && journal.Reserve(sell),"stock orders persisted");
+        ScalpMonitorRow Summary() => new(journal.ReadScalps([Account]).Single());
+        Check(Summary() is { Closed:true,Realized:null } && Summary().Details.Contains("금액 미확인"),
+            "cumulative fill fixes closed quantity but no guessed execution price");
+        var single = new SupervisorBrokerOrder(Stock.Symbol,"321",SupervisorOrderSide.Buy,3,110,0,now) { Executed=3 };
+        SupervisorBrokerOrder[] multiple = [single,single with { Number="323" }];
+        XingSupervisorBroker.AttachExecutionAmounts(multiple,6,610,0);
+        Check(multiple.All(r=>r.ExecutionAmount==null),"cannot allocate account total to two buys");
+        SupervisorBrokerOrder[] rows = [single];
+        XingSupervisorBroker.AttachExecutionAmounts(rows,4,310,0);
+        Check(rows[0].ExecutionAmount==null,"reject incomplete page totals");
+        XingSupervisorBroker.AttachExecutionAmounts(rows,3,310,0);
+        var state = new SupervisorAccountState(Account,1,now,new Dictionary<string,SupervisorPosition>(),rows)
+            { TradeDay=new DateOnly(2026,12,15) };
+        journal.SaveScalpAmounts(state with { TradeDay=state.TradeDay.AddDays(1) });
+        Check(Summary().Realized==null,"never match the same number on another date");
+        journal.SaveScalpAmounts(state);
+        journal.SaveScalpAmounts(state);
+        Check(Summary() is { Closed:true, Realized:14 } && journal.ReadScalps([Account]).Single().Orders[0].Filled==1,
+            "recover exact cost without creating executions or double counting");
+        Check(new ScalpMonitorRow(new(stockSignal with { Outcome="AI 배정 방향과 신호 불일치" },[]))
+            is { Candidate:false,Unsent:false } &&
+            new ScalpMonitorRow(new(stockSignal,[buy with { State="rejected" }]))
+            is { Category:"증권사 거부",Unsent:false,Sent:false },"classify decision and rejection separately");
         Console.WriteLine("Scalp journal: account isolation, restart, partial exits, fill prices, stock and futures P&L passed.");
     }
 
@@ -253,12 +287,12 @@ internal static class ScalpingChecks
             if (mode is "live" or "manual")
             {
                 Check(broker.Sent==0 && broker.Quotes==0 && Order()==null && db.ReadSignalChecks().Length==0,Debug());
-                Check(Row().Unsent && Row().Reason.Contains(mode=="live" ? "실서버" : "자동매매 꺼짐"),"missing blocked reason");
+                Check(Row().Category=="조건 미충족" && Row().Reason.Contains(mode=="live" ? "실서버" : "자동매매 꺼짐"),"missing blocked reason");
                 continue;
             }
             if (mode=="stale")
             {
-                await Until(()=>Row().Unsent && Row().Reason.Contains("유효시간"),Debug);
+                await Until(()=>Row().Category=="신호 만료" && Row().Reason.Contains("유효시간"),Debug);
                 Check(broker.Sent==0 && Order()==null,Debug());
                 continue;
             }

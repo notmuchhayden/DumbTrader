@@ -59,7 +59,7 @@ public partial class AiMonitoringView : UserControl
         ScalpStrategy.SelectedIndex = 0;
         ScalpStrategy.SelectionChanged += (_,_) => FilterScalps();
         ScalpMarket.SelectionChanged += (_,_) => FilterScalps();
-        ScalpUnsent.Click += (_,_) => FilterScalps();
+        ScalpResult.SelectionChanged += (_,_) => FilterScalps();
         _timer.Tick += (_, _) => RefreshSelectedTab();
         MonitoringTabs.SelectionChanged += (_, e) =>
         {
@@ -159,6 +159,7 @@ public partial class AiMonitoringView : UserControl
     private async void RefreshScalps()
     {
         var model = Model;
+        ScalpCapacity.Text = model.CapacityText;
         var (accounts,version) = model.ScalpScope;
         if (!ReferenceEquals(accounts,_scalpAccounts))
         {
@@ -190,17 +191,26 @@ public partial class AiMonitoringView : UserControl
         if (_scalpAccounts is not { Length: > 0 } || _scalpVersion < 0) return;
         var strategy = ScalpStrategy.SelectedIndex > 0 ? RealtimeStrategies.All[ScalpStrategy.SelectedIndex-1].Id : null;
         var market = (ScalpMarket.SelectedItem as ComboBoxItem)?.Tag as string;
+        var category = (ScalpResult.SelectedItem as ComboBoxItem)?.Content as string;
         var rows = _scalps.Where(r => (strategy == null || r.Signal.Strategy == strategy) &&
-            (market == null || r.Signal.Market == market) && (ScalpUnsent.IsChecked != true || r.Unsent)).ToArray();
+            (market == null || r.Signal.Market == market) && (category switch
+            {
+                null or "전체 결과" => true,
+                "주문 후보" => r.Candidate,
+                _ => r.Category == category
+            })).ToArray();
         var selected = (ScalpGrid.SelectedItem as ScalpMonitorRow)?.Signal.Id;
         ScalpGrid.ItemsSource = rows;
         ScalpGrid.SelectedItem = rows.FirstOrDefault(r=>r.Signal.Id == selected) ?? rows.FirstOrDefault();
         ScalpSummary.Text = rows.Length == 0 ? "조건에 맞는 단타 진입 신호가 없습니다." :
-            $"진입 신호 {rows.Length:N0}건     전송 확인 {rows.Count(r=>r.Sent):N0}건     미전송 {rows.Count(r=>r.Unsent):N0}건     " +
-            $"진입 체결 {rows.Count(r=>r.HasEntryFill):N0}건     전량 청산 {rows.Count(r=>r.Closed):N0}건";
+            $"신호 {rows.Length:N0}건   주문 후보 {rows.Count(r=>r.Candidate):N0}건   진입 체결 {rows.Count(r=>r.HasEntryFill):N0}건   전량 청산 {rows.Count(r=>r.Closed):N0}건" +
+            Environment.NewLine + string.Join("   ",rows.GroupBy(r=>r.Category).OrderByDescending(g=>g.Count())
+                .Select(g=>$"{g.Key} {g.Count():N0}건"));
         var totals = rows.Where(r=>r.Realized.HasValue).GroupBy(r=>r.Signal.Currency)
             .Select(g=>ScalpMonitorRow.Money(g.Sum(r=>r.Realized!.Value),g.Key)).ToArray();
-        ScalpProfit.Text = "실현손익    " + (totals.Length == 0 ? "—" : string.Join("    ·    ",totals));
+        var missing = rows.Count(r=>r.Closed && r.Realized == null);
+        ScalpProfit.Text = "실현손익    " + (totals.Length == 0 ? "—" : string.Join("    ·    ",totals)) +
+            (missing > 0 ? $"    ·    금액 미확인 {missing}건 제외" : "");
     }
 
     private void OpenLog(object sender, RoutedEventArgs e) => ShowReasoningLog(Model.Detail?.Decision?.AnalysisSessionId);

@@ -735,6 +735,16 @@ internal static class SupervisorChecks
         broker.UnknownOrder = false;
         await Read();
         Check(broker.AccountReads == 13, "failed reads back off and recover without a stale balance");
+        var exposed = await reader.ReadAsync(Broker.Future,default,true);
+        broker.PendingRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstRead = reader.ReadAsync(Broker.Future,default,true);
+        var overlap = reader.ReadAsync(Broker.Future,default,true);
+        broker.PendingRead.SetResult(exposed);
+        broker.PendingRead = null;
+        await Task.WhenAll(firstRead,overlap);
+        Check(broker.AccountReads == 15, "overlapping checks share one fresh priority read");
+        await reader.ReadAsync(Broker.Future,default,true);
+        Check(broker.AccountReads == 16, "a later risk check still reads the broker");
         Check(XingTrQuerySchedulerService.EstimateQuoteBudget(TimeSpan.Zero, 0).TotalSeconds == 3 &&
             XingTrQuerySchedulerService.EstimateQuoteBudget(TimeSpan.Zero, 2).TotalSeconds == 5 &&
             XingTrQuerySchedulerService.EstimateQuoteBudget(TimeSpan.FromSeconds(12), 5).TotalSeconds == 7,
@@ -811,6 +821,7 @@ internal static class SupervisorChecks
         internal TimeProvider AccountClock { get; init; } = TimeProvider.System;
         internal int AccountReads, RoutineReads;
         internal bool UnknownOrder;
+        internal TaskCompletionSource<SupervisorAccountState>? PendingRead;
         public Task<SupervisorAccountState> ReadRoutineAccountAsync(SupervisorAccount account, CancellationToken token)
         {
             Interlocked.Increment(ref RoutineReads);
@@ -820,6 +831,7 @@ internal static class SupervisorChecks
         public Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account, CancellationToken token)
         {
             Interlocked.Increment(ref AccountReads);
+            if (PendingRead != null) return PendingRead.Task;
             if (UnknownOrder)
                 throw new XingQueryException("response_error", "test", new StockOrderIdentityException("test"));
             var positions = new Dictionary<string, SupervisorPosition>();

@@ -777,6 +777,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             var loss = _reconcile.GetValueOrDefault(account.Key);
             var state = await _accounts.ReadAsync(account, token, execution: true,
                 unresolved: _store.HasUnresolvedOrder(account.Key)).ConfigureAwait(false);
+            var newSnapshot = !ReferenceEquals(state, _lastAccountStates.GetValueOrDefault(account.Key));
             _lastAccountStates[account.Key] = state;
             _reconcile.TryRemove(new KeyValuePair<string,long>(account.Key,loss));
             var risk = RiskSettings;
@@ -835,6 +836,11 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                     _rows[(account.Key, id)] = Status(state, item, plan, assignment,
                         position, null, null, $"실행 대기 · {ex.Message}", _store.LastOrder(account.Key, id));
                 }
+            }
+            if (newSnapshot)
+            {
+                try { _store.SaveScalpAmounts(state); }
+                catch (Microsoft.Data.Sqlite.SqliteException error) { Report("단타 체결금액 기록", error); }
             }
             if (urgent != default)
                 _urgentProtection.TryRemove(new KeyValuePair<string,DateTimeOffset>(account.Key,urgent));
@@ -1234,10 +1240,31 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             if (!hasPosition)
             {
                 // Revalidate the order history before sizing, even on the fast demo path.
-                if (signal != null) signal.Preflight = _clock.GetUtcNow();
-                var (fresh, current) = await _accounts.PreflightAsync(account.Account, token,
-                    fastDemo: signal != null && profile.Style == "공격적" && !_store.HasUnresolvedOrder(account.Account.Key))
-                    .ConfigureAwait(false);
+                if (signal != null && !SignalCurrent(signal)) return;
+                // Bound only the read. Never cancel an order in flight when its signal expires.
+                (SupervisorAccountState fresh, Func<bool> current) check;
+                if (signal == null)
+                    check = await _accounts.PreflightAsync(account.Account,token).ConfigureAwait(false);
+                else
+                {
+                    signal.Preflight = _clock.GetUtcNow();
+                    var remaining = signal.Frame.ValidUntil!.Value - signal.Preflight.Value;
+                    if (remaining <= TimeSpan.Zero) { signal.Outcome = "신호 만료"; return; }
+                    using var deadline = new CancellationTokenSource(remaining,_clock);
+                    using var read = CancellationTokenSource.CreateLinkedTokenSource(token,deadline.Token);
+                    try
+                    {
+                        check = await _accounts.PreflightAsync(account.Account,read.Token,
+                            fastDemo: profile.Style == "공격적" && !_store.HasUnresolvedOrder(account.Account.Key))
+                            .ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
+                    {
+                        signal.Outcome = "계좌 검사 중 신호 만료";
+                        return;
+                    }
+                }
+                var (fresh, current) = check;
                 accountCurrent = current;
                 if (fresh.Incomplete || fresh.EntryRestricted || !current() || fresh.Epoch != config.Epoch || fresh.Account.Key != key.Key || fresh.TradeDay != account.TradeDay ||
                     fresh.Positions.GetValueOrDefault(instrument.Symbol) is { LongQuantity: not 0 } or { ShortQuantity: not 0 } ||

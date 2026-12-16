@@ -9,7 +9,8 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
     private sealed class Entry
     {
         internal readonly SemaphoreSlim Gate = new(1);
-        internal SupervisorAccountState? Snapshot;
+        internal volatile SupervisorAccountState? Snapshot;
+        internal int PriorityReads;
         internal int Failures;
         internal DateTimeOffset RetryAt;
         internal long? FailedEpoch;
@@ -60,6 +61,7 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
         while (true)
         {
             var entry = entries.GetOrAdd(account.Key, _ => new());
+            var beforeWait = Volatile.Read(ref entry.PriorityReads);
             await entry.Gate.WaitAsync(token).ConfigureAwait(false);
             try
             {
@@ -74,7 +76,11 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
                     Day(last.ObservedAt) == Day(now) && last.ObservedAt <= now;
                 var idle = valid && !unresolved && !last!.Positions.Values.Any(p => p.LongQuantity != 0 || p.ShortQuantity != 0)
                     && !last.Orders.Any(o => o.Remaining > 0);
-                // Only analysis can reuse an exposed account. Execution always refreshes it.
+                // Concurrent callers can share a priority read that finished while waiting.
+                // Never promote a background refresh, stale session or unresolved order.
+                if (valid && !unresolved && entry.PriorityReads != beforeWait &&
+                    now - last!.ObservedAt < TimeSpan.FromSeconds(3)) return last;
+                // Only analysis can otherwise reuse an exposed account.
                 if (valid && !unresolved && (idle || !execution) &&
                     now - last!.ObservedAt < TimeSpan.FromSeconds(idle ? 45 : 8)) return last;
 
@@ -94,6 +100,7 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
                 // A burst of partial fills must not starve cancellation by restarting
                 // the full account read indefinitely. Never use this snapshot for orders.
                 if (entries.GetValueOrDefault(account.Key) != entry) return state with { Incomplete=true };
+                if (!idle) Interlocked.Increment(ref entry.PriorityReads);
                 entry.Failures = 0;
                 entry.RetryAt = default;
                 return entry.Snapshot = state;

@@ -146,6 +146,7 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
     private async Task<SupervisorBrokerOrder[]> ReadStockOrdersAsync(SupervisorAccount account, string password,
         DateOnly date, long epoch, XingRequestPriority priority, CancellationToken token)
     {
+        long total = 0, buys = 0, sells = 0;
         var pages = await PagesAsync("t0425", epoch, (q, cursor) => XingTrInput.Set(q, "t0425InBlock",
             ("accno", account.Number), ("passwd", password), ("expcode", ""), ("chegb", "0"), ("medosu", "0"),
             ("sortgb", "1"), ("cts_ordno", cursor ?? "")), q =>
@@ -155,9 +156,34 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
                 StockSymbol(Text(q, block, "expcode", i)), Text(q, block, "ordno", i), Text(q, block, "medosu", i), Text(q, block, "ordgb", i),
                 Integer(q, block, "qty", i), Decimal(q, block, "price", i), Integer(q, block, "ordrem", i),
                 KoreaTime(date, Text(q, block, "ordtime", i)),OptionalInteger(q,block,"cheqty",i))).OfType<SupervisorBrokerOrder>().ToArray();
+            // Optional evidence for the journal. Never fail an order query on missing totals.
+            long Summary(string field) => long.TryParse(Text(q,"t0425OutBlock",field),
+                NumberStyles.Integer,CultureInfo.InvariantCulture,out var value) ? value : 0;
+            if (rows.Length == BlockCount(q,block))
+                (total,buys,sells) = (Summary("tcheqty"),Summary("tmsamt"),Summary("tmdamt"));
             return (rows, Next(q, Text(q, "t0425OutBlock", "cts_ordno")));
         }, token, priority).ConfigureAwait(false);
+        if (pages.Length == 1) AttachExecutionAmounts(pages[0], total, buys, sells);
         return UniqueOrders(pages.SelectMany(page => page));
+    }
+
+    // t0425 reports amounts per side for the *account*. They are only attributable
+    // when all rows reconcile and exactly one order on that side has executions.
+    internal static void AttachExecutionAmounts(SupervisorBrokerOrder[] rows, long total, long buys, long sells)
+    {
+        if (total <= 0 || rows.Any(r=>r.Executed < 0 || r.Executed > r.Quantity) ||
+            rows.Sum(r=>(decimal)r.Executed) != total || rows.DistinctBy(r=>r.Number).Count()!=rows.Length) return;
+        foreach (var group in rows.Where(r=>r.Executed>0).GroupBy(r=>r.Side))
+        {
+            if (group.Count()!=1) continue;
+            var row = group.Single();
+            var amount = row.Side == SupervisorOrderSide.Buy ? buys : sells;
+            if (amount <= 0 || row.Remaining != 0 || row.Executed != row.Quantity) continue;
+            var limitAmount = row.Price * row.Quantity;
+            if (limitAmount > 0 && (row.Side == SupervisorOrderSide.Buy ? amount > limitAmount : amount < limitAmount))
+                continue;
+            rows[Array.IndexOf(rows,row)] = row with { ExecutionAmount = amount };
+        }
     }
 
     private async Task<(DateOnly? Day, string Currency, decimal Cash)[]> ReadFutureCashAsync(SupervisorAccount account,

@@ -21,6 +21,8 @@ internal sealed record SupervisorSubmission(string AccountKey, string Instrument
     public long Filled { get; init; }
     // Broker snapshots are cumulative. Never add them to individual execution notices.
     public long ReportedFilled { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal long? JournalAmount { get; init; }
     internal long KnownFilled => Math.Max(Filled, ReportedFilled);
     public long? QuantityBeforeScalpOrder { get; init; }
     public long BalanceConfirmedFills { get; init; }
@@ -92,6 +94,9 @@ internal sealed partial class SupervisorStore
             CREATE TABLE IF NOT EXISTS SupervisorOrders (
                 Account TEXT NOT NULL, Instrument TEXT NOT NULL, Bar INTEGER NOT NULL, At INTEGER NOT NULL,
                 Body TEXT NOT NULL, PRIMARY KEY (Account, Instrument, Bar));
+            CREATE TABLE IF NOT EXISTS SupervisorScalpAmounts (
+                Account TEXT, Instrument TEXT, Bar INTEGER, Number TEXT, Quantity INTEGER, Amount INTEGER,
+                PRIMARY KEY(Account,Instrument,Bar));
             CREATE TABLE IF NOT EXISTS SupervisorScalpSignals (
                 Account TEXT NOT NULL, Id TEXT NOT NULL, At INTEGER NOT NULL, Body TEXT NOT NULL,
                 PRIMARY KEY (Account, Id));

@@ -182,7 +182,7 @@ internal static class XingQueryChecks
         var scheduler = await Task.Run(() => new XingTrQuerySchedulerService(clock) { TrafficLog = journal }, token);
         for (var i = 0; i < 200; i++)
         {
-            if (i==192)
+            if (i==184)
             {
                 using var background=CancellationTokenSource.CreateLinkedTokenSource(token);
                 var held=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -194,19 +194,19 @@ internal static class XingQueryChecks
                 await held.Task.WaitAsync(token);
                 Check(!scheduler.CanQueueResearch(TimeSpan.FromSeconds(12), out var blocked) &&
                     blocked.Contains("잔여 0회"), "research admission observes the protected order reserve");
-                Check(!leaked && scheduler.Transmissions==192,"reserve must stop research");
+                Check(!leaked && scheduler.Transmissions==184 && scheduler.CapacityText.Contains("전체 잔여 16회"),"reserve must stop research");
                 background.Cancel();
             }
             var code = i % 2 == 0 ? "t1101" : "o3105";
             var id = new object();
             var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             Check(scheduler.Enqueue(code, id, () => { scheduler.Complete(code, id); sent.TrySetResult(); return 0; },
-                cancellationToken: token, priority:i>=192 ? XingRequestPriority.Order : XingRequestPriority.Interactive,
+                cancellationToken: token, priority:i>=184 ? XingRequestPriority.Order : XingRequestPriority.Interactive,
                 responseTimeout: Timeout.InfiniteTimeSpan), "shared budget admits requests");
             await sent.Task.WaitAsync(token);
             clock.Advance(TimeSpan.FromMilliseconds(1100));
         }
-        Check(scheduler.Transmissions==200,"all eight protected sends remain available");
+        Check(scheduler.Transmissions==200,"all sixteen protected sends remain available");
         using var waiting = CancellationTokenSource.CreateLinkedTokenSource(token);
         var waitingForLimit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var unexpected = false;

@@ -332,12 +332,25 @@
                         <ComboBoxItem Content="국내주식" Tag="Stock"/>
                         <ComboBoxItem Content="해외선물" Tag="OFuture"/>
                     </ComboBox>
-                    <CheckBox x:Name="ScalpUnsent" Content="미전송만" VerticalAlignment="Center" Margin="0,0,16,0"/>
+                    <ComboBox x:Name="ScalpResult" Width="140" Margin="0,0,12,0" SelectedIndex="0" AutomationProperties.Name="단타 처리 결과">
+                        <ComboBoxItem Content="전체 결과"/>
+                        <ComboBoxItem Content="주문 후보"/>
+                        <ComboBoxItem Content="방향 불일치"/>
+                        <ComboBoxItem Content="조건 미충족"/>
+                        <ComboBoxItem Content="신호 만료"/>
+                        <ComboBoxItem Content="조회·검사 오류"/>
+                        <ComboBoxItem Content="미전송"/>
+                        <ComboBoxItem Content="증권사 거부"/>
+                        <ComboBoxItem Content="확인 대기"/>
+                        <ComboBoxItem Content="전송 확인"/>
+                    </ComboBox>
                     <TextBlock Style="{StaticResource Note}" Text="적용 계좌별 최근 신호 500건 · 한국 시각"/>
                 </WrapPanel>
                 <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,0,8">
                     <StackPanel>
                         <TextBlock x:Name="ScalpSummary" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                        <TextBlock x:Name="ScalpCapacity" Style="{StaticResource Note}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                   ToolTip="전체 잔여에는 주문·계좌 위험 확인을 위해 확보한 전송 여력이 포함됩니다. 일반 조회는 이 여력을 제외합니다."/>
                         <TextBlock x:Name="ScalpProfit" Foreground="{DynamicResource Perf.Gold}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                 </Border>
@@ -353,7 +366,7 @@
                                             ElementStyle="{StaticResource ScalpCell}"/>
                         <DataGridTextColumn Header="주문 · 체결" Binding="{Binding EntrySummary}" Width="1.15*" MinWidth="102"
                                             ElementStyle="{StaticResource ScalpCell}"/>
-                        <DataGridTextColumn Header="청산 · 미전송 사유" Binding="{Binding Result}" Width="2.15*" MinWidth="188"
+                        <DataGridTextColumn Header="청산 · 처리 사유" Binding="{Binding Result}" Width="2.15*" MinWidth="188"
                                             ElementStyle="{StaticResource ScalpCell}"/>
                         <DataGridTextColumn Header="실현손익" Binding="{Binding Profit}" Width="1.1*" MinWidth="104"
                                             ElementStyle="{StaticResource ScalpCell}"/>
@@ -363,7 +376,7 @@
                 <TextBox Grid.Row="4" x:Name="ScalpDetails" IsReadOnly="True" Padding="8" TextWrapping="Wrap"
                          VerticalScrollBarVisibility="Auto" Text="{Binding SelectedItem.Details, ElementName=ScalpGrid, Mode=OneWay}"/>
                 <TextBlock Grid.Row="5" Margin="0,5,0,0" Foreground="{DynamicResource Brush.TextSecondary}" TextWrapping="Wrap"
-                           Text="체결 수량 @ 평균가 · 실현손익은 체결 통보로 확인된 청산 수량 기준이며 수수료·세금은 제외합니다. — 는 미청산 또는 계산 자료 부족입니다."/>
+                           Text="주문 후보는 방향 불일치를 제외한 신호입니다. 미전송은 주문 생성 후 전송 전 중단된 건입니다. 실현손익은 확인된 체결금액 기준이며 수수료·세금은 제외합니다."/>
             </Grid>
         </TabItem>
         <TabItem x:Name="ResearchTab" Header="시장 조사">

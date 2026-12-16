@@ -28,6 +28,7 @@ internal sealed record SupervisorBrokerOrder(string Symbol, string Number, Super
     decimal Price, long Remaining, DateTimeOffset? SubmittedAt)
 {
     internal long Executed { get; init; }
+    internal long? ExecutionAmount { get; init; }
 }
 
 internal sealed record SupervisorAccountState(SupervisorAccount Account, long Epoch, DateTimeOffset ObservedAt,

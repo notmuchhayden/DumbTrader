@@ -84,7 +84,7 @@ internal static class MonitoringViewChecks
         using var supervisor = new MarketSupervisor(ScalpingChecks.MonitoringBroker(catalog), null!, store, catalog, clock, new LoggingService(), reasoningLogs: logs);
         using var provider = new ServiceCollection().AddSingleton(supervisor).AddSingleton(store)
             .AddSingleton<TimeProvider>(clock).AddSingleton<MonitoringTape>().AddSingleton<MonitoringData>()
-            .AddSingleton<AiMonitoringViewModel>().BuildServiceProvider();
+            .AddSingleton<XingTrQuerySchedulerService>().AddSingleton<AiMonitoringViewModel>().BuildServiceProvider();
         var main = new MainViewModel(provider, 8);
         var view = (AiMonitoringView)main.CurrentView!;
         var model = (AiMonitoringViewModel)view.DataContext;
@@ -431,16 +431,17 @@ internal static class MonitoringViewChecks
             }
             Render(view,"scalp-signals");
             Require(view.ScalpGrid.Items.Count==2 && view.ScalpDetails.Text.Contains("신호 만료") &&
-                view.ScalpSummary.Text.Contains("미전송 1건"), "display order and expiry");
+                view.ScalpSummary.Text.Contains("신호 만료 1건") && view.ScalpCapacity.Text.Contains("0/200회"), "display order and expiry");
             view.ScalpStrategy.SelectedIndex=1;
             Render(view,"scalp-fill");
             Require(view.ScalpGrid.Items.Count==1 && view.ScalpDetails.Text.Contains("체결 #7") &&
                 view.ScalpDetails.Text.Contains("손절가 도달") && view.ScalpProfit.Text.Contains("-9 KRW") &&
                 !view.ScalpDetails.Text.Contains(account.Key), "strategy filter, exit reason, realized amount and fill detail");
             view.ScalpStrategy.SelectedIndex=0;
-            view.ScalpUnsent.IsChecked=true;
-            view.ScalpUnsent.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-            Require(view.ScalpGrid.Items.Count==1 && view.ScalpDetails.Text.Contains("신호 만료"), "unsent only");
+            view.ScalpResult.SelectedIndex=6;
+            Require(view.ScalpGrid.Items.Count==0, "expiry is not an unsent order");
+            view.ScalpResult.SelectedIndex=4;
+            Require(view.ScalpGrid.Items.Count==1 && view.ScalpDetails.Text.Contains("신호 만료"), "expiry only");
             view.ScalpMarket.SelectedIndex=2;
             Require(view.ScalpGrid.Items.Count==0, "market filter");
             view.ScalpMarket.SelectedIndex=0;

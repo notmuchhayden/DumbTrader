@@ -45,6 +45,7 @@ namespace DumbTrader.Services
             public long EnqueuedAt { get; init; }
             public int Rank => Priority switch
             {
+                XingRequestPriority.Order when IsOrder => -1,
                 XingRequestPriority.Interactive => Owner?.Rank ?? 1,
                 XingRequestPriority.Research => Owner?.Rank ?? 4,
                 _ => 0
@@ -64,7 +65,9 @@ namespace DumbTrader.Services
         private const int OrderReserve = 16;
         // Reserve actual transmission capacity too. Queue slots alone cannot protect
         // an order arriving after background readers have consumed the full window.
-        private const int ProtectedTransmissions = 8;
+        // Keep the last 16 slots for order submission and account/risk checks, including
+        // when the foreground dashboard is rolling through many symbols.
+        internal const int ProtectedTransmissions = 16;
         internal XingTrafficLog? TrafficLog { get; init; }
         private void Record(ScheduledRequest request, string outcome)
         {
@@ -108,6 +111,22 @@ namespace DumbTrader.Services
                 $"대기열 {Waiting}건 · 조사 가능 잔여 {Remaining}회 · 전역 제한 대기 {Earliest.TotalSeconds:F1}초";
         }
 
+        internal string CapacityText
+        {
+            get
+            {
+                var waiting = PendingCount;
+                lock (_sentAt)
+                {
+                    var delay = GetGlobalDelay(_clock.GetTimestamp());
+                    var remaining = WindowLimit - _sentAt.Count;
+                    var regular = Math.Max(0,remaining - ProtectedTransmissions);
+                    return $"최근 10분 TR {_sentAt.Count}/{WindowLimit}회 · 전체 잔여 {remaining}회 · 일반 조회 가능 {regular}회 · 대기 {waiting}건" +
+                        (delay > TimeSpan.Zero ? $" · 다음 전송까지 {delay.TotalSeconds:F1}초" : "");
+                }
+            }
+        }
+
         internal Capacity ResearchCapacity()
         {
             var waiting = PendingCount;
@@ -116,8 +135,6 @@ namespace DumbTrader.Services
                 var now = _clock.GetTimestamp();
                 var limit = WindowLimit - ProtectedTransmissions;
                 var delay = GetGlobalDelay(now, limit);
-                if (_sentAt.Count >= limit)
-                    delay = Window - _clock.GetElapsedTime(_sentAt.ElementAt(_sentAt.Count - limit), now);
                 return new(waiting, Math.Max(0, limit - _sentAt.Count), delay > TimeSpan.Zero ? delay : TimeSpan.Zero);
             }
         }
@@ -382,8 +399,7 @@ namespace DumbTrader.Services
                     NotifyWaiting(request, "호출 한도 대기");
                     continue;
                 }
-                if (request.Priority is XingRequestPriority.Research or XingRequestPriority.Background or XingRequestPriority.AnalysisQuote &&
-                    researchDelay > TimeSpan.Zero)
+                if (request.Priority != XingRequestPriority.Order && researchDelay > TimeSpan.Zero)
                 {
                     if (wait == Timeout.InfiniteTimeSpan || researchDelay < wait) wait = researchDelay;
                     NotifyWaiting(request, "주문·위험 관리용 전송 여력 확보");
@@ -508,7 +524,7 @@ namespace DumbTrader.Services
                 var intervalDelay = _lastSentTimestamp is { } latest
                     ? MinimumInterval - _clock.GetElapsedTime(latest, now) : TimeSpan.Zero;
                 var windowDelay = _sentAt.Count < ceiling
-                    ? TimeSpan.Zero : Window - _clock.GetElapsedTime(_sentAt.Peek(), now);
+                    ? TimeSpan.Zero : Window - _clock.GetElapsedTime(_sentAt.ElementAt(_sentAt.Count - ceiling), now);
                 return intervalDelay > windowDelay ? intervalDelay : windowDelay;
             }
         }
