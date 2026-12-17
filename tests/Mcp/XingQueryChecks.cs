@@ -1118,6 +1118,12 @@ internal static class XingQueryChecks
         output["CIDBQ02400OutBlock1"][0]["QryEndDt"] = "20261208";
         try { XingSupervisorBroker.ParseFutureExecutions(detail,account,tradeDay); throw new Exception("accepted wrong history day"); }
         catch (InvalidOperationException) { }
+        output["CIDBQ02400OutBlock1"][0]["QryEndDt"] = "20261210";
+        output["CIDBQ02400OutBlock2"][0]["OrdSndDttm"] = "20261209230348000";
+        output["CIDBQ02400OutBlock2"][0]["ExecDttm"] = "20261209230349001";
+        var overnight = XingSupervisorBroker.ParseFutureExecutions(detail,account,tradeDay.AddDays(1),tradeDay).Rows.Single();
+        Check(overnight.Day==tradeDay && overnight.SentLocal?.Hour==23 && overnight.FilledLocal?.Millisecond==1,
+            "detail range preserves broker day and millisecond timestamps");
 
         var monthPairs = new (string Code, string Expected)[]
         {

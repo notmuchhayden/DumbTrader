@@ -775,6 +775,26 @@ internal static class SupervisorChecks
         SupervisorSubmission Recover(SupervisorAccountState snapshot, params FutureExecution[] fills) =>
             SupervisorOrderRules.RecoverFutureEntry(local, snapshot, fills, out _);
         var recovered = Recover(exposed, first, first, second);
+        var overnight = local with { InstrumentId = "OFuture/HKEX/HSIZ26@2026-12",
+            At = new DateTimeOffset(2026,12,16,15,3,47,TimeSpan.Zero) };
+        var hk = exposed with { Positions = new Dictionary<string,SupervisorPosition>
+            { ["HSIZ26"] = new("HSIZ26",0,2,0,101) } };
+        var nightFill = first with { Symbol="HSIZ26", Day=new(2026,12,16), Quantity=2, Price=101,
+            SentLocal=new(2026,12,16,23,3,48), FilledLocal=new(2026,12,16,23,3,49) };
+        var prior = nightFill with { OrderNumber="11", ExecutionNumber="17", FilledLocal=new(2026,12,16,20,30,0) };
+        SupervisorSubmission Night(params FutureExecution[] fills) =>
+            SupervisorOrderRules.RecoverFutureEntry(overnight,hk,fills,out _);
+        Check(SupervisorOrderRules.ExecutionStart(overnight,flat.TradeDay)==nightFill.Day &&
+            Night(prior,nightFill) is { State:"reconciled", TradingDay:"20261216", KnownFilled:2 } &&
+            Night(nightFill with { SentLocal=new(2026,12,17,0,3,48) }).State=="reconciled",
+            "prior Hong Kong date requires verified dispatch time and matching position");
+        Check(Night(nightFill with { SentLocal=null })==overnight &&
+            Night(nightFill with { SentLocal=new(2026,12,16,22,3,48) })==overnight &&
+            Night(nightFill,nightFill with { Day=flat.TradeDay })==overnight &&
+            Night(nightFill,prior with { FilledLocal=null })==overnight &&
+            Night(nightFill,prior with { FilledLocal=new(2026,12,17,0,10,0) })==overnight &&
+            SupervisorOrderRules.RecoverFutureEntry(overnight,flat,[nightFill],out _)==overnight,
+            "ambiguous date, intervening execution or missing position cannot change the ledger");
         Check(recovered is { State: "reconciled", KnownFilled: 2, BalanceConfirmedFills: 2 } &&
             Recover(exposed, first, first) == local && Recover(held, first, second) == local &&
             Recover(exposed, first, second with { ExecutionNumber = "1" }) == local &&

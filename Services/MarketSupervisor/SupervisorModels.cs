@@ -35,7 +35,8 @@ internal sealed record SupervisorBrokerOrder(string Symbol, string Number, Super
 }
 
 internal sealed record FutureExecution(DateOnly Day, string OrderNumber, string ExecutionNumber,
-    string Symbol, SupervisorOrderSide Side, long OrderQuantity, decimal LimitPrice, long Quantity, decimal Price);
+    string Symbol, SupervisorOrderSide Side, long OrderQuantity, decimal LimitPrice, long Quantity, decimal Price,
+    DateTime? SentLocal = null, DateTime? FilledLocal = null);
 
 internal sealed record SupervisorAccountState(SupervisorAccount Account, long Epoch, DateTimeOffset ObservedAt,
     IReadOnlyDictionary<string, SupervisorPosition> Positions, IReadOnlyList<SupervisorBrokerOrder> Orders)
@@ -237,7 +238,7 @@ internal interface ISupervisorBroker
         ReadAccountAsync(account, token);
     Task<SupervisorBrokerOrder[]> ReadPastOrdersAsync(SupervisorAccountState state, DateOnly date, CancellationToken token) =>
         Task.FromResult(Array.Empty<SupervisorBrokerOrder>());
-    Task<FutureExecution[]> ReadFutureExecutionsAsync(SupervisorAccountState state, DateOnly date, CancellationToken token) =>
+    Task<FutureExecution[]> ReadFutureExecutionsAsync(SupervisorAccountState state, DateOnly start, DateOnly date, CancellationToken token) =>
         Task.FromResult(Array.Empty<FutureExecution>());
     Task<SupervisorAccountState> RecheckEntryAsync(SupervisorAccountState recent, CancellationToken token) =>
         ReadAccountAsync(recent.Account,token);

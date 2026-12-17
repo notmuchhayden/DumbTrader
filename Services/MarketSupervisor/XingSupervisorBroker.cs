@@ -251,29 +251,32 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
         return (rows, NextBlockB(q));
     }
 
-    public async Task<FutureExecution[]> ReadFutureExecutionsAsync(SupervisorAccountState state, DateOnly date, CancellationToken token)
+    public async Task<FutureExecution[]> ReadFutureExecutionsAsync(SupervisorAccountState state, DateOnly start, DateOnly date, CancellationToken token)
     {
-        if (state.Account.Market != "OFuture" || date > state.TradeDay ||
+        if (state.Account.Market != "OFuture" || date > state.TradeDay || date.DayNumber - start.DayNumber is < 0 or > 1 ||
             state.ConnectionGeneration != ConnectionGeneration || state.Epoch != RequireEpoch())
             throw new InvalidOperationException("해외선물 체결 대사 세션 변경");
         var account = state.Account;
         var password = Password(account);
         var pages = await PagesAsync("CIDBQ02400", state.Epoch, (q, _) =>
             XingTrInput.Set(q, "CIDBQ02400InBlock1", ("RecCnt", "1"), ("AcntNo", account.Number),
-                ("Pwd", password), ("IsuCodeVal", " "), ("QrySrtDt", DateKey(date)), ("QryEndDt", DateKey(date)),
+                ("Pwd", password), ("IsuCodeVal", " "), ("QrySrtDt", DateKey(start)), ("QryEndDt", DateKey(date)),
                 ("ThdayTpCode", " "), ("OrdStatCode", "0"), ("BnsTpCode", "0"), ("QryTpCode", "2"),
                 ("OrdPtnCode", "00"), ("OvrsDrvtFnoTpCode", "A")),
-            q => ParseFutureExecutions(q, account, date), token, XingRequestPriority.Order).ConfigureAwait(false);
+            q => ParseFutureExecutions(q, account, date, start), token, XingRequestPriority.Order).ConfigureAwait(false);
         if (state.ConnectionGeneration != ConnectionGeneration) throw new InvalidOperationException("체결 대사 중 재접속");
         return pages.SelectMany(page => page).Distinct().ToArray();
     }
 
     internal static (FutureExecution[] Rows, string? Continuation) ParseFutureExecutions(
-        IXAQueryService q, SupervisorAccount account, DateOnly date)
+        IXAQueryService q, SupervisorAccount account, DateOnly date, DateOnly? start = null)
     {
         const string header = "CIDBQ02400OutBlock1", block = "CIDBQ02400OutBlock2";
+        static DateTime? Timestamp(string value) => DateTime.TryParseExact(value,
+            ["yyyyMMddHHmmssfff", "yyyyMMddHHmmss"], CultureInfo.InvariantCulture, DateTimeStyles.None,
+            out var at) ? at : null;
         var echo = Text(q, header, "AcntNo");
-        if (echo.Length == 0 || Text(q, header, "QrySrtDt") != DateKey(date) || Text(q, header, "QryEndDt") != DateKey(date))
+        if (echo.Length == 0 || Text(q, header, "QrySrtDt") != DateKey(start ?? date) || Text(q, header, "QryEndDt") != DateKey(date))
             throw new InvalidOperationException("해외선물 체결 조회 계좌 또는 기간 불일치");
         RequireAccount(echo, account);
         var fills = new List<FutureExecution>();
@@ -285,14 +288,16 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
             var execution = Text(q, block, "OvrsFutsExecNo", i).TrimStart('0');
             var symbol = Text(q, block, "IsuCodeVal", i);
             var side = Text(q, block, "BnsTpCode", i);
-            if (Text(q, block, "OrdDt", i) != DateKey(date) || number.Length == 0 || execution.Length == 0 ||
+            if (TryParseDay(Text(q, block, "OrdDt", i)) is not { } orderDay || orderDay < (start ?? date) ||
+                orderDay > date || number.Length == 0 || execution.Length == 0 ||
                 symbol.Length == 0 || side is not ("1" or "2") ||
                 Text(q, block, "ExecBnsTpCode", i) is { Length: > 0 } execSide && execSide != side ||
                 Text(q, block, "OvrsDrvtExecIsuCode", i) is { Length: > 0 } execSymbol && execSymbol != symbol)
                 throw new InvalidOperationException("해외선물 체결 식별 정보 불일치");
-            fills.Add(new(date, number, execution, symbol, side == "2" ? SupervisorOrderSide.Buy : SupervisorOrderSide.Sell,
+            fills.Add(new(orderDay, number, execution, symbol, side == "2" ? SupervisorOrderSide.Buy : SupervisorOrderSide.Sell,
                 Integer(q, block, "OrdQty", i), Decimal(q, block, "OvrsDrvtOrdPrc", i), qty,
-                Decimal(q, block, "AbrdFutsExecPrc", i)));
+                Decimal(q, block, "AbrdFutsExecPrc", i), Timestamp(Text(q, block, "OrdSndDttm", i)),
+                Timestamp(Text(q, block, "ExecDttm", i))));
         }
         return (fills.ToArray(), NextBlockB(q));
     }

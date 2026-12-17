@@ -66,13 +66,40 @@ internal static class SupervisorOrderRules
     internal static string? FutureSymbol(SupervisorSubmission order) =>
         order.InstrumentId.Split('/') is ["OFuture", _, var contract] ? contract.Split('@')[0] : null;
 
+    private static TimeZoneInfo? ExchangeZone(SupervisorSubmission order) =>
+        order.InstrumentId.Split('/') is ["OFuture", var exchange, _] ? MarketTime.FutureZone(exchange) : null;
+
+    internal static DateOnly ExecutionStart(SupervisorSubmission order, DateOnly day)
+    {
+        if (MarketTime.KoreaDay(order.At) != day || ExchangeZone(order) is not { } zone) return day;
+        var exchangeDay = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(order.At, zone).Date);
+        return day.DayNumber - exchangeDay.DayNumber == 1 ? exchangeDay : day;
+    }
+
+    // Raw detail timestamps carry no offset. Never discard another fill unless both
+    // possible clocks place its execution strictly before this entry.
+    private static bool EarlierFill(FutureExecution fill, SupervisorSubmission order) =>
+        fill.FilledLocal is { } local && ExchangeZone(order) is { } zone &&
+        MarketTime.TryUtc(local, zone, out var exchange) && MarketTime.TryUtc(local, MarketTime.Seoul, out var korea) &&
+        exchange < order.At.AddSeconds(-2) && korea < order.At.AddSeconds(-2);
+
+    private static bool MatchesSendTime(FutureExecution fill, SupervisorSubmission order)
+    {
+        if (fill.SentLocal is not { } sent || ExchangeZone(order) is not { } zone) return false;
+        bool Near(TimeZoneInfo clock) => MarketTime.TryUtc(sent, clock, out var instant) &&
+            instant >= order.At.AddSeconds(-2) && instant <= order.At.AddSeconds(30);
+        return Near(MarketTime.Seoul) || Near(zone);
+    }
+
     internal static SupervisorSubmission RecoverFutureEntry(SupervisorSubmission local, SupervisorAccountState state,
         FutureExecution[] executions, out string reason)
     {
         reason = "진입 주문 식별 정보 부족";
         if (!local.Opening || !InFlight(local) || local.QuantityBeforeScalpOrder != 0 ||
             local.BrokerNumber?.TrimStart('0') is not { Length: > 0 } number || local.PriorNumbers.Length != 0 ||
-            FutureSymbol(local) is not { } symbol || local.Order.Quantity <= 0) return local;
+            FutureSymbol(local) is not { } symbol || local.Order.Quantity <= 0 ||
+            !DateOnly.TryParseExact(local.TradingDay,"yyyyMMdd",System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None,out var day)) return local;
         reason = "미체결 또는 주문 내역 충돌";
         if (state.Orders.Any(o => o.Symbol == symbol && (o.Remaining > 0 ||
             o.Number.TrimStart('0') == number && (o.Cancelled > 0 || o.Rejected > 0 ||
@@ -80,16 +107,20 @@ internal static class SupervisorOrderRules
             o.Executed > 0 && o.Executed != local.Order.Quantity)))) return local;
         // Net balance and average price alone cannot distinguish a manual close and re-entry.
         reason = "동일 계약의 다른 체결 존재 · 보유분 귀속 확인 필요";
-        if (executions.Any(e => e.Symbol == symbol && e.OrderNumber != number) ||
+        if (executions.Any(e => e.Symbol == symbol && e.OrderNumber != number && !EarlierFill(e, local)) ||
             state.Orders.Any(o => o.Symbol == symbol && o.Executed > 0 &&
                 o.Number.TrimStart('0') != number && (o.SubmittedAt == null || o.SubmittedAt >= local.At))) return local;
-        var rows = executions.Where(e => e.OrderNumber == number).Distinct().ToArray();
-        reason = "일치하는 체결번호 없음";
+        var rows = executions.Where(e => e.OrderNumber == number && e.Symbol == symbol).Distinct().ToArray();
+        reason = "주문번호와 종목이 일치하는 상세 체결 없음";
         if (rows.Length == 0) return local;
+        var brokerDay = rows[0].Day;
+        reason = "주문일 중복 또는 야간 주문 전송 시각 미확인";
+        if (rows.Any(e => e.Day != brokerDay) ||
+            brokerDay != day && (brokerDay != ExecutionStart(local, day) || rows.Any(e => !MatchesSendTime(e, local))))
+            return local;
         reason = "체결번호 중복 또는 주문 조건 불일치";
         if (rows.Select(e => e.ExecutionNumber).Distinct().Count() != rows.Length ||
-            rows.Any(e => e.Day.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture) != local.TradingDay ||
-                e.Symbol != symbol || e.Side != local.Order.Side || e.OrderQuantity != local.Order.Quantity ||
+            rows.Any(e => e.Side != local.Order.Side || e.OrderQuantity != local.Order.Quantity ||
                 e.LimitPrice != local.Order.LimitPrice || e.Quantity <= 0 || e.Price <= 0 ||
                 (e.Side == SupervisorOrderSide.Buy ? e.Price > e.LimitPrice : e.Price < e.LimitPrice))) return local;
         reason = "체결 합계 또는 보유 평균가 불일치";
@@ -98,8 +129,11 @@ internal static class SupervisorOrderRules
             rows.Sum(e => e.Price * e.Quantity) / local.Order.Quantity != position.AveragePrice) return local;
         var proof = new SupervisorBrokerOrder(symbol, number, local.Order.Side, local.Order.Quantity,
             local.Order.LimitPrice, 0, local.At) { ConfirmedDay = rows[0].Day, Executed = local.Order.Quantity };
-        var result = ReconcileFuture(local, state, [proof]);
-        reason = result == local ? "보유 방향·수량 또는 계좌 불일치" : "상세 체결과 잔고 일치";
+        var candidate = local with { TradingDay = brokerDay.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture) };
+        var result = ReconcileFuture(candidate, state, [proof]);
+        reason = "보유 방향·수량 또는 계좌 불일치";
+        if (result == candidate) return local;
+        reason = $"상세 체결과 잔고 일치 · 주문일 {brokerDay:yyyyMMdd}";
         return result;
     }
 

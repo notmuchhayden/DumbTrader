@@ -110,7 +110,7 @@ internal static class ScalpingChecks
         internal int Sent, Quotes, Checks, Rechecks;
         internal bool RecoverShort, MissingProof;
         internal int DetailReads;
-        public Task<FutureExecution[]> ReadFutureExecutionsAsync(SupervisorAccountState snapshot,DateOnly day,CancellationToken token)
+        public Task<FutureExecution[]> ReadFutureExecutionsAsync(SupervisorAccountState snapshot,DateOnly start,DateOnly day,CancellationToken token)
         {
             Interlocked.Increment(ref DetailReads);
             return Task.FromResult<FutureExecution[]>(MissingProof ? [] :

@@ -874,13 +874,15 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                     System.Globalization.DateTimeStyles.None, out var date) || date > state.TradeDay) continue;
                 try
                 {
-                    var executions = await _broker.ReadFutureExecutionsAsync(state, date, budget.Token).ConfigureAwait(false);
+                    var start = group.Min(o => SupervisorOrderRules.ExecutionStart(o, date));
+                    var executions = await _broker.ReadFutureExecutionsAsync(state, start, date, budget.Token).ConfigureAwait(false);
                     foreach (var local in group)
                     {
                         if (!_accounts.IsCurrent(state)) return;
                         var result = SupervisorOrderRules.RecoverFutureEntry(local, state, executions, out var reason);
                         if (result != local) _store.RecordOrder(result);
-                        RiskLog(state.Account.Key, local.InstrumentId + " 상세", reason);
+                        RiskLog(state.Account.Key, local.InstrumentId + " 상세",
+                            $"{start:yyyyMMdd}~{date:yyyyMMdd} · 체결 {executions.Length}건 · 해당 종목 {executions.Count(e => e.Symbol == SupervisorOrderRules.FutureSymbol(local))}건 · {reason}");
                     }
                 }
                 catch (Exception ex) when (!token.IsCancellationRequested)
