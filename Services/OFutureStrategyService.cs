@@ -16,6 +16,16 @@ namespace DumbTrader.Services
         private readonly OFutureDataService? _oFutureDataService;
         private readonly LoggingService _loggingService;
         private readonly MarketReadState? _marketReadState;
+        private readonly StrategyCandidateRepository? _settings;
+        private readonly ExecutionLedgerArchive? _archive;
+        internal ManualRiskStore RiskStore { get; init; } = ManualRiskStore.Future;
+
+        internal (StrategyCosts Costs, FeeTerm[] Terms) PaperCosts(StrategyInstrument instrument)
+        {
+            var costs = _settings?.LoadOptions().Costs ?? new StrategyEvolutionOptions().Costs;
+            StrategyEvolutionOptions.ValidateCosts(costs);
+            return (costs, _archive?.Terms(instrument) ?? []);
+        }
         private readonly RoslynScriptRunner _scriptRunner = new();
         private readonly string _configPath;
         private readonly Dictionary<string, OFutureStrategyAssignment> _assignments = new(StringComparer.OrdinalIgnoreCase);
@@ -31,11 +41,14 @@ namespace DumbTrader.Services
         public OFutureStrategyService(
             IDbContextFactory<DumbTraderDbContext> dbFactory,
             OFutureDataService oFutureDataService,
-            LoggingService loggingService, MarketReadState? marketReadState = null)
+            LoggingService loggingService, MarketReadState? marketReadState = null,
+            StrategyCandidateRepository? settings = null, ExecutionLedgerArchive? archive = null)
             : this(dbFactory, loggingService)
         {
             _oFutureDataService = oFutureDataService;
             _marketReadState = marketReadState;
+            _settings = settings;
+            _archive = archive;
             LoadConfig();
             SynchronizeWatchlist();
             _oFutureDataService.WatchlistUpdated += OnWatchlistUpdated;
@@ -69,7 +82,7 @@ namespace DumbTrader.Services
             if (GetStrategyContractMismatch(assignment) is { } mismatch) return mismatch;
             if (CompletedBarInterval(assignment) is { } interval)
                 return $"전략 준비됨: {assignment.MainStrategyPath} · {(interval == 0 ? "일봉" : $"{interval}분봉")} 확정 대기 · 페이퍼 전용";
-            return $"전략 준비됨: {assignment.MainStrategyPath} · OVC 신호 대기 · 주문 미전송";
+            return $"전략 준비됨: {assignment.MainStrategyPath} · OVC 지표 전용 · 자본 및 보유량 미확인";
         }
 
         public void SaveConfig()
@@ -115,11 +128,13 @@ namespace DumbTrader.Services
                 var context = _liveContexts.GetOrAdd(realData.Symbol, _ => new Dictionary<string, object>());
                 var result = await RunMainScriptAsync(code, assignment.Contract, realData, db, context,
                     isSimulation: false, seedMoney: 0, cancellationToken: cancellationToken).ConfigureAwait(false);
-                if (result.MainResult is { Success: true, Message: "BUY" or "SELL" or "HOLD" } signal)
+                if (result.MainResult is { Success: true } raw)
                 {
-                    if (signal.Message is "BUY" or "SELL")
-                        _marketReadState?.RecordSignal("OFuture", realData.Symbol, "live", signal.Message, signal.Count,
-                            RoslynScriptRunner.ComputeHash(code), DateTimeOffset.UtcNow);
+                    var observed = ManualRiskPolicy.ObserveOnly(raw);
+                    result = result with { Action = observed.Message, MainResult = observed };
+                }
+                if (result.MainResult is { Success: true } signal)
+                {
                     var hasTimestamp = DateTime.TryParseExact(realData.OverseasDate + realData.TradeTime,
                         "yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture,
                         System.Globalization.DateTimeStyles.None, out var timestamp);
@@ -129,11 +144,6 @@ namespace DumbTrader.Services
                     {
                         ChartTrace = hasTimestamp && signal.Traces is { Count: > 0 }
                             ? new(realData.Symbol, assignment.MainStrategyPath, timestamp, signal.Traces.ToArray())
-                            : null,
-                        ChartEvent = signal.Message is "BUY" or "SELL" && hasTimestamp
-                            ? new OFutureChartEvent(Guid.NewGuid(), timestamp, realData.Price, signal.Count,
-                                signal.Message, OFutureChartEventKind.Signal, realData.Symbol,
-                                assignment.MainStrategyPath, "실시간", Detail: "주문 미전송")
                             : null
                     });
                     _loggingService.LogFutureStrategyResult(realData.Symbol, Path.GetFileName(scriptPath),
@@ -324,7 +334,8 @@ namespace DumbTrader.Services
                 var saved = JsonSerializer.Deserialize<List<SavedStrategy>>(File.ReadAllText(_configPath));
                 if (saved is null) return;
                 foreach (var item in saved.Where(item => !string.IsNullOrWhiteSpace(item.Symbol)))
-                    _savedStrategies[item.Symbol] = item;
+                    _savedStrategies[item.Symbol] = SupervisorCatalog.IsSimulationFileName(item.MainStrategyPath, out _)
+                        ? item with { MainStrategyPath = string.Empty } : item;
             }
             catch (Exception ex)
             {

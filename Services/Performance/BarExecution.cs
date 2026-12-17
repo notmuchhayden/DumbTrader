@@ -37,13 +37,17 @@ internal static class BarExecution
     }
 
     internal static ExecutionOrder Fill(StrategyLedger ledger, StrategyInstrument instrument, StrategyCosts costs,
-        ExecutionOrder order, ExecutionBar b, FeeTerm[]? terms = null, int datedCostMultiplier = 1)
+        ExecutionOrder order, ExecutionBar b, FeeTerm[]? terms = null, int datedCostMultiplier = 1,
+        ManualRiskPolicy? manual = null, double capital = 0)
     {
         var before = ledger.Save();
         var term = terms is { Length: > 0 } ? FeeTerm.At(terms, instrument, b.OpenAt) : null;
         if (term is not null) costs = Scale(term.Fees, datedCostMultiplier);
         var direction = order.Action == "BUY" ? StrategyAction.Buy : StrategyAction.Sell;
-        ledger.Fill(new(direction, (int)Math.Clamp(order.Requested, 0, int.MaxValue), "", 0), b.Open, costs);
+        var quantity = (int)Math.Clamp(order.Requested, 0, int.MaxValue);
+        if (manual is not null && before.Position == 0)
+            quantity = manual.Limit(instrument, costs, capital, b.Open, direction == StrategyAction.Buy ? 1 : -1, quantity);
+        ledger.Fill(new(direction, quantity, "", 0), b.Open, costs);
         var after = ledger.Save();
         var filled = Math.Abs(after.Position - before.Position);
         var state = filled > 0 ? "filled" : order.Requested <= 0 ? "invalid_quantity"

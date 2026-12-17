@@ -60,7 +60,9 @@ static async Task RunTestProgramAsync(string[] args)
             VerifyChartEventHistory();
             VerifyChartRefreshPolicy();
             await VerifyStockChartReplayAsync(root);
+            VerifyStockPaper(root);
             await VerifyFutureChartReplayAsync();
+            await VerifyDailyBarConfirmationAsync();
             await VerifyOneMinuteChartReplayAsync();
             Console.WriteLine("Stock and futures chart replay and WPF rendering passed.");
         }
@@ -98,13 +100,13 @@ static void VerifyWorkspaceTheme(string root)
             var detail = new DumbTrader.Views.OFutureDetailView();
             var detailTabs = (System.Windows.Controls.TabControl)detail.FindName("DetailTabs");
             var tabs = detailTabs.Items.Cast<System.Windows.Controls.TabItem>().ToArray();
-            Check(tabs.Select(tab => tab.Header).SequenceEqual(new[] { "과거 데이터", "시뮬레이션 차트", "거래별 원장", "AI 판단" }) &&
+            Check(tabs.Select(tab => tab.Header).SequenceEqual(new[] { "과거 데이터", "시뮬레이션 차트", "거래별 원장", "설정" }) &&
                 detail.FindName("MainStrategySelector") is System.Windows.Controls.ComboBox &&
                 detail.FindName("HistoryChart") is DumbTrader.Charts.StockChart &&
                 detail.FindName("SimulationChart") is DumbTrader.Charts.StockChart &&
                 tabs[2].Content is DumbTrader.Views.PerformanceLedgerPanel { CurrentRunOnly: true } &&
-                tabs[3].Content is DumbTrader.Views.SupervisorStatusPanel,
-                "futures detail shows script selector, replay chart, current ledger and AI status");
+                tabs[3].Content is DumbTrader.Views.ManualRiskPanel { Market: "OFuture" },
+                "futures detail shows script selector, replay chart, current ledger and risk settings");
             detail.DataContext = new FutureDetailThemeSample();
             detail.FontFamily = (System.Windows.Media.FontFamily)app.FindResource("AppFont");
             var details = (System.Windows.Controls.WrapPanel)detail.FindName("DetailSettings");
@@ -290,6 +292,7 @@ static async Task RunAsync(string root)
     await VerifyStockMinuteRetentionAsync();
     VerifyChartEventHistory();
     await VerifyStockChartReplayAsync(root);
+    VerifyStockPaper(root);
     await VerifyFutureChartReplayAsync();
     await VerifyDailyBarConfirmationAsync();
     await VerifyOneMinuteChartReplayAsync();
@@ -802,6 +805,70 @@ static void VerifyChartEventHistory()
         "late chart deliveries cannot repopulate a new receiving session");
 }
 
+static void VerifyStockPaper(string root)
+{
+    var store = new ManualRiskStore(Path.Combine(root, "stock-paper.json"));
+    var policy = new ManualRiskPolicy { StockPaperCapital = 100_000 };
+    store.Save(policy);
+    var service = new StrategyService(new TestDbFactory(), new LoggingService(), null!) { RiskStore = store };
+    var script = Path.Combine(root, "paper.cs");
+    File.WriteAllText(script, """
+        if (IsSimulation || SeedMoney <= 0 || Context["AvailableCapital"] is not double capital ||
+            Context["PositionQuantity"] is not long qty || (bool)Context["HasPosition"] != (qty > 0))
+            throw new InvalidOperationException("Missing paper account");
+        return new ScriptResult(true, "BUY", 99999) {
+            Traces = new[] { new StrategyTraceValue("capital", StrategyTraceKind.Line, capital),
+                new StrategyTraceValue("held", StrategyTraceKind.Line, qty) }
+        };
+        """);
+    var item = new StrategyStockInfo { Stock = new() { shcode = "PAPER" }, Strategy = new() { MainStrategyPath = script } };
+    var start = new DateTime(2026, 12, 17, 9, 0, 0);
+    (StrategyExecutionResult Result, IReadOnlyList<OFutureChartEvent> Events) Tick(int sec, long price, long volume, long generation = 0)
+    {
+        var t = start.AddSeconds(sec);
+        return service.RunPaperStep(item, new RealS3_K3_Data { shcode = "PAPER", price = price, chetime = t.ToString("HHmmss"),
+            cvolume = 1, volume = volume }, t, generation);
+    }
+    var signal = Tick(0, 100, 1);
+    Check(signal.Events is [{ Kind: OFutureChartEventKind.Signal, Quantity: 49 }], "stock paper caps requested shares with fees");
+    Check(Tick(0, 100, 1).Events.Count == 0, "duplicate cannot fill");
+    var entry = Tick(1, 200, 2);
+    Check(entry.Events is [{ Kind: OFutureChartEventKind.Entry, Quantity: 24, Price: 200 }] &&
+        entry.Events[0].SignalId == signal.Events[0].Id && entry.Result.MainResult!.Traces[1].Value == 24,
+        "gap recheck, filled position reaches script, no averaging");
+    store = new ManualRiskStore(Path.Combine(root, "stock-paper.json"));
+    service = new StrategyService(new TestDbFactory(), new LoggingService(), null!) { RiskStore = store };
+    var open = store.Journal.Accounts().Single();
+    Check(open.Snapshot?.Ledger is { Position: 24, Entry: 200 } &&
+        store.Journal.Recent(open.Key).Select(e => e.Id).SequenceEqual(new[] { signal.Events[0].Id, entry.Events[0].Id }),
+        "stock state and original marker IDs survive a new process");
+    Check(Tick(1, 200, 2).Events.Count == 0, "replayed stock fill tick ignored");
+    store.Save(policy with { StockPaperCapital = 50000 });
+    var stop = Tick(2, 196, 3);
+    Check(stop.Events is [{ Action: "SELL", Quantity: 24 }] && stop.Result.MainResult!.Traces[0].Value == 49995.2,
+        "stock paper stop overrides BUY and preserves fees after capital change");
+    var exit = Tick(3, 195, 4);
+    Check(exit.Events is [{ Kind: OFutureChartEventKind.Exit, Quantity: 24, PositionAfter: 0 }]
+        && exit.Events[0].SignalId == stop.Events[0].Id && Tick(59, 100, 5).Events.Count == 0,
+        "stock paper full exit and no reentry in the same minute");
+    Check(Tick(60, 100, 6).Events is [{ Action: "BUY", Quantity: 24 }], "new minute, reduced capital");
+    Check(Tick(61, 100, 7, 1).Events is [{ Kind: OFutureChartEventKind.Signal }], "no stale fill after restart");
+    var closed = store.Journal.Accounts().Single();
+    Check(closed.Snapshot?.Ledger is { Position: 0, Trades: 1, Realized: < -120 } &&
+        store.Journal.History(closed.Key, 50).Length == 6, "realized loss and fees persisted");
+    try { store.Journal.Reset(open); throw new Exception("stale reset accepted"); }
+    catch (InvalidOperationException) { }
+    var other = store.Journal.Open(MarketSnapshotBuilder.Stock(item.Stock), "other.cs");
+    store.Journal.Reset(closed);
+    Check(store.Journal.Accounts().Single().Key == other.Key && store.Journal.Recent(closed.Key).Length == 0,
+        "reset deletes only one ledger and its events");
+    try { store.Journal.Commit(closed, closed.Snapshot!, entry.Events); throw new Exception("stale write accepted"); }
+    catch (InvalidOperationException) { }
+    var fresh = Tick(62, 100, 8, 1);
+    Check(fresh.Events is [{ Kind: OFutureChartEventKind.Signal }] && fresh.Result.MainResult!.Traces[0].Value == 50000,
+        "reset drops pending stock entry and realized P&L but retains settings");
+}
+
 static async Task VerifyStockChartReplayAsync(string root)
 {
     const string symbol = "CHARTSTK";
@@ -836,17 +903,17 @@ static async Task VerifyStockChartReplayAsync(string root)
         Strategy = new StrategyInfo { MainStrategyPath = main } };
     var log = new LoggingService();
     var result = await new SimulationService(factory, new StrategyService(factory, log, null!), log)
-        .RunAsync(assignment, 1000, firstDay) ?? throw new Exception("Missing stock simulation snapshot.");
+        .RunAsync(assignment, 10000, firstDay) ?? throw new Exception("Missing stock simulation snapshot.");
     Check(result.ChartBars.Count == 5 && result.ChartTraces.Count(f => f.Strategy == main) == 5 &&
         result.ChartTraces.All(f => f.IntervalMinutes == 0),
         "Stock daily replay records successful stages on HOLD and signal bars.");
     var signals = result.ChartEvents.Where(e => e.Kind == OFutureChartEventKind.Signal).ToDictionary(e => e.Id);
     var fills = result.ChartEvents.Where(e => e.Kind != OFutureChartEventKind.Signal).ToArray();
-    Check(signals.Count == 4 && signals.Values.All(e => e.Quantity == 1) &&
+    Check(signals.Count == 2 && signals.Values.All(e => e.Quantity == 1) &&
         fills is [{ Kind: OFutureChartEventKind.Entry, Price: 108, Quantity: 1 },
                   { Kind: OFutureChartEventKind.Exit, Price: 138, Quantity: 1 }] &&
         fills.All(e => e.SignalId.HasValue && signals[e.SignalId.Value].Timestamp < e.Timestamp) &&
-        result is { BuyCount: 1, SellCount: 1, HasOpenPosition: false } && Math.Abs(result.FinalCapital - 1029.34) < 1e-8,
+        result is { BuyCount: 1, SellCount: 1, HasOpenPosition: false } && Math.Abs(result.FinalCapital - 10029.34) < 1e-8,
         "Requested size, next-open fills and both sides' costs match the stock simulation ledger.");
 
     var sizedMain = Path.Combine(root, "stock-sized-main.cs");
@@ -863,11 +930,11 @@ static async Task VerifyStockChartReplayAsync(string root)
     var sizedAssignment = new StrategyStockInfo { Stock = new StockInfo { shcode = symbol },
         Strategy = new StrategyInfo { MainStrategyPath = sizedMain } };
     var sizedResult = await new SimulationService(factory, new StrategyService(factory, log, null!), log)
-        .RunAsync(sizedAssignment, 1000, firstDay) ?? throw new Exception("Missing sized stock simulation snapshot.");
+        .RunAsync(sizedAssignment, 12000, firstDay) ?? throw new Exception("Missing sized stock simulation snapshot.");
     var sizedFills = sizedResult.ChartEvents.Where(e => e.Kind != OFutureChartEventKind.Signal).ToArray();
     Check(sizedFills is [{ Kind: OFutureChartEventKind.Entry, Price: 108, Quantity: 5 },
                          { Kind: OFutureChartEventKind.Exit, Price: 138, Quantity: 5 }],
-        "Stock simulation honors script-computed quantity within available capital.");
+        "Stock simulation clamps the 50% script request to the 5% allocation at the next open.");
 }
 
 static async Task VerifyFutureChartReplayAsync()
@@ -883,12 +950,15 @@ static async Task VerifyFutureChartReplayAsync()
         },
         MainStrategyPath = "minute10_HBIX26.cs"
     };
-    var services = new OFutureStrategyService(factory, new LoggingService());
+    var store = new ManualRiskStore(Path.Combine(Directory.GetCurrentDirectory(), "paper-risk.json"));
+    var services = new OFutureStrategyService(factory, new LoggingService()) { RiskStore = store };
+    var policy = new ManualRiskPolicy(Contracts: 5, PaperCapital: 70_000);
+    store.Save(policy);
     var start = new DateTime(2026, 11, 17, 10, 0, 0);
     await using (var db = factory.CreateDbContext())
     {
         db.EnsureCreatedAndExtended();
-        for (var i = -20; i <= 3; i++)
+        for (var i = -24; i <= 3; i++)
         {
             var timestamp = start.AddMinutes(i * 10);
             var price = i switch { 1 => 110, 2 => 90, 3 => 90, _ => 100 };
@@ -916,19 +986,30 @@ static async Task VerifyFutureChartReplayAsync()
 
     var live = new OFutureCompletedBarStrategy(services, assignment, 10);
     Check((await live.EvaluateAsync(Quote(0, 100), default)).Count == 0, "no markers during bar warmup");
-    Check(live.PriceGuide is { Position: 0, Levels: { LongEntry: 101, ShortEntry: 99 } },
+    Check(live.PriceGuide is { Position: 0, Levels: { LongEntry: 100, ShortEntry: 100 } },
         "warm history exposes entry levels without emitting a trade signal");
     Check((await live.EvaluateAsync(Quote(10, 110), default)).Count == 0, "first partial bucket is skipped");
     var traces = new List<StrategyTraceFrame>();
     var buy = await live.EvaluateAsync(Quote(20, 90), default, traces);
-    Check(live.PriceGuide is { Position: 1, Levels.ExitBoundary: 105 },
-        "paper entry moves the guide to the next bar's exit boundary");
+    // 175 risk budget / (3 ticks * 10 + 24 round-trip costs) = 3 contracts.
+    Check(live.PriceGuide is { Position: 3, Levels.ExitBoundary: 100 },
+        "paper sizing uses configured capital, risk, fees and the next bar's exit boundary");
     Check((await live.EvaluateAsync(Quote(20, 90), default, traces)).Count == 0, "repeated bucket emits no duplicate markers");
+    store = new ManualRiskStore(Path.Combine(Directory.GetCurrentDirectory(), "paper-risk.json"));
+    services = new OFutureStrategyService(factory, new LoggingService()) { RiskStore = store };
+    live = new OFutureCompletedBarStrategy(services, assignment, 10);
+    Check((await live.EvaluateAsync(Quote(0, 100), default)).Count == 0 &&
+        (await live.EvaluateAsync(Quote(20, 90), default)).Count == 0 &&
+        live.PriceGuide?.Position == 3, "futures restart restores position and skips previous signals");
+    store.Save(policy with { PaperCapital = 1000, Contracts = 1 });
     var sell = await live.EvaluateAsync(Quote(30, 90), default, traces);
+    Check(sell.Count == 2 && sell[1].Quantity == 3 && sell[1].PositionAfter == 0,
+        "reducing paper capital and contract cap must not truncate an existing exit");
+    store.Save(policy);
     var paper = buy.Concat(sell).ToArray();
-    var simulation = await new OFutureSimulationService(factory, services).RunAsync(assignment, 100_000, start.Date, 10, 1);
+    var simulation = await new OFutureSimulationService(factory, services).RunAsync(assignment, policy.PaperCapital, start.Date, 10, policy.Contracts);
     Check(traces.Count == 2 && traces[0].Timestamp == start.AddMinutes(10)
-        && traces[0].Values.Any(v => v.Series == "상단 돌파 기준" && v.Value == 101)
+        && traces[0].Values.Any(v => v.Series == "상단 돌파선(20)" && v.Value == 100)
         && traces[0].Values.Any(v => v.Kind == StrategyTraceKind.Condition && v.Value == 110)
         && traces.All(trace => trace.Strategy == assignment.MainStrategyPath && trace.IntervalMinutes == 10
             && simulation.ChartTraces.Single(v => v.Timestamp == trace.Timestamp).Values.SequenceEqual(trace.Values)),
@@ -937,13 +1018,20 @@ static async Task VerifyFutureChartReplayAsync()
         && t.Values.Any(v => v.Kind == StrategyTraceKind.Step)),
         "HOLD bars retain their thresholds without trade markers");
     Check(paper.Length == 4 && simulation.ChartEvents.Count == 4, "signal and actual position change markers in both paths");
-    Check(paper.Select(e => (e.Timestamp, e.Price, e.Kind, e.Action))
-        .SequenceEqual(simulation.ChartEvents.Select(e => (e.Timestamp, e.Price, e.Kind, e.Action))),
+    Check(paper.Select(e => (e.Timestamp, e.Price, e.Kind, e.Action, e.Quantity))
+        .SequenceEqual(simulation.ChartEvents.Select(e => (e.Timestamp, e.Price, e.Kind, e.Action, e.Quantity))),
         "shared completed-bar script and signal/fill coordinates");
     Check(paper[1].SignalId == paper[0].Id && paper[3].SignalId == paper[2].Id
         && paper[1].Kind == OFutureChartEventKind.Entry && paper[3].Kind == OFutureChartEventKind.Exit,
         "paper fill markers link to the originating signal");
     Check(simulation.EntryCount == 1 && simulation.ExitCount == 1, "simulation marker counts match ledger");
+    var book = store.Journal.Accounts().Single();
+    Check(book.Snapshot?.Ledger is { Position: 0, Trades: 1, Realized: -72 } &&
+        store.Journal.Recent(book.Key).Select(e => e.Id).SequenceEqual(paper.Select(e => e.Id)),
+        "futures restart preserves both sides of fees and complete fill history");
+    store.Journal.Reset(book);
+    Check(!live.Matches(assignment) && store.Journal.History(book.Key, 10).Length == 0,
+        "reset invalidates the running futures evaluator and removes stored events");
     VerifyRenderedChartMarkers(simulation);
 
     var simulator = new OFutureSimulationService(factory, services);
@@ -960,15 +1048,16 @@ static async Task VerifyFutureChartReplayAsync()
         () => simulator.RunAsync(mismatched, 100_000, start.Date, 10, 1),
         "a futures strategy from another contract is rejected before replaying");
     var insufficientMargin = await simulator.RunAsync(assignment, 50, start.Date, 10, 1);
-    Check(insufficientMargin.EntryCount == 0 && insufficientMargin.ChartEvents.Count == 2
-        && insufficientMargin.ChartEvents.All(e => e.Kind == OFutureChartEventKind.Signal
-            && e.Detail?.Contains("증거금") == true),
-        "insufficient margin keeps signal markers without creating simulated fills");
+    Check(insufficientMargin.EntryCount == 0 && insufficientMargin.ChartEvents.Count == 0,
+        "insufficient margin blocks the entry signal before scheduling a fill");
 
     await using (var db = factory.CreateDbContext())
     {
-        var finalBar = await db.OFutureMinuteBars.SingleAsync(bar => bar.Symbol == symbol && bar.TradeTime == "103000");
-        finalBar.Open = finalBar.High = finalBar.Low = finalBar.Close = 130;
+        db.OFutureMinuteBars.Add(new OFutureMinuteBar
+        {
+            Symbol = symbol, IntervalMinutes = 10, TradeDate = "20261117", TradeTime = "104000",
+            Open = 130, High = 130, Low = 130, Close = 130, Volume = 1
+        });
         await db.SaveChangesAsync();
     }
     var finalSignal = await simulator.RunAsync(assignment, 100_000, start.Date, 10, 1);
@@ -980,10 +1069,11 @@ static async Task VerifyFutureChartReplayAsync()
 static async Task VerifyDailyBarConfirmationAsync()
 {
     var factory = new TestDbFactory();
-    var service = new OFutureStrategyService(factory, new LoggingService());
+    var service = new OFutureStrategyService(factory, new LoggingService())
+        { RiskStore = new ManualRiskStore(Path.GetFullPath("daily-paper.json")) };
     var assignment = new OFutureStrategyAssignment
     {
-        Contract = new OFutureContract { Symbol = "CUSZ26", TickSize = 1, TickValue = 10, OpeningMargin = 100 },
+        Contract = new OFutureContract { Symbol = "CUSZ26", CurrencyCode = "USD", TickSize = 1, TickValue = 10, OpeningMargin = 100 },
         MainStrategyPath = "daily_CUSZ26.cs"
     };
     var date = new DateTime(2026, 11, 17);
@@ -1032,7 +1122,7 @@ static async Task VerifyDailyBarConfirmationAsync()
 static async Task VerifyOneMinuteChartReplayAsync()
 {
     var factory = new TestDbFactory();
-    var contract = new OFutureContract { Symbol = "MINUTE-FIXTURE", TickSize = 1, TickValue = 10, OpeningMargin = 100 };
+    var contract = new OFutureContract { Symbol = "MINUTE-FIXTURE", CurrencyCode = "USD", TickSize = 1, TickValue = 10, OpeningMargin = 100 };
     var assignment = new OFutureStrategyAssignment { Contract = contract, MainStrategyPath = "main01.cs" };
     var start = new DateTime(2026, 11, 17, 23, 40, 0);
     await using var db = factory.CreateDbContext();

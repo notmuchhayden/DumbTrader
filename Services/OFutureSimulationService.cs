@@ -135,6 +135,7 @@ namespace DumbTrader.Services
             SupervisorStrategy? supervisorStrategy = null;
             if (_supervisorCatalog is not null && _supervisorCatalog.TryGetBySimulationFile(strategy, out var resolvedSup))
                 supervisorStrategy = resolvedSup;
+            var manual = supervisorStrategy is null ? _strategyService.RiskStore.Current : null;
             var riskSettings = _supervisorStore?.LoadRiskSettings() ?? SupervisorRiskSettings.Default;
             var supervisorWindow = new List<SupervisorBar>(64);
             var replayBars = new List<ExecutionBar>();
@@ -162,11 +163,14 @@ namespace DumbTrader.Services
                 var simData = CreateRealData(contract.Symbol, bar, intervalMinutes);
 
                 // 종가에서 나온 신호는 다음 봉 시가에 체결해 같은 봉 종가를 미리 아는 편향을 줄인다.
+                var exited = false;
                 if (pending is not null && barDate >= startDate.Date)
                 {
                     var before = ledger.Position;
                     var previousCosts = ledger.Metrics.TotalCosts;
-                    var fill = BarExecution.Fill(ledger, instrument, costs, order!, replayBar, terms);
+                    var fill = BarExecution.Fill(ledger, instrument, costs, order!, replayBar, terms,
+                        manual: manual, capital: seedMoney + ledger.Realized);
+                    exited = fill.Before != 0 && fill.After == 0;
                     orders.Add(fill);
                     if (before != ledger.Position)
                     {
@@ -275,12 +279,13 @@ namespace DumbTrader.Services
                     if (main.Traces is { Count: > 0 } values)
                         chartTraces.Add(new(contract.Symbol, strategy, bar.Timestamp, values.ToArray())
                             { IntervalMinutes = intervalMinutes });
-                    if (execution.Action is "BUY" or "SELL")
+                    var decision = manual!.Decide(main, ledger, instrument, costs, seedMoney + ledger.Realized, bar.Close, exited);
+                    if (decision.Message is "BUY" or "SELL")
                     {
-                        var quantity = main.Count;
-                        var signalOrder = BarExecution.Signal(replayBar, instrument, execution.Action, quantity);
+                        var quantity = Math.Min(maxContracts, decision.Count);
+                        var signalOrder = BarExecution.Signal(replayBar, instrument, decision.Message, quantity);
                         var signal = new OFutureChartEvent(signalOrder.SignalId, bar.Timestamp, bar.Close,
-                            quantity, execution.Action, OFutureChartEventKind.Signal, contract.Symbol, strategy, "모의")
+                            quantity, decision.Message, OFutureChartEventKind.Signal, contract.Symbol, strategy, "모의")
                         {
                             RunId = runId, IntervalMinutes = intervalMinutes
                         };
@@ -301,7 +306,7 @@ namespace DumbTrader.Services
             var sourceHash = RoslynScriptRunner.ComputeHash(scriptCode);
             var report = new ExecutionReport(runId, DateTimeOffset.UtcNow, "해외선물 상세", strategy,
                 sourceHash, BarExecution.Hash(new { intervalMinutes, bars }),
-                BarExecution.Version, instrument, costs, maxContracts, seedMoney, seedMoney + metrics.NetProfit,
+                manual?.Version ?? BarExecution.Version, instrument, costs, maxContracts, seedMoney, seedMoney + metrics.NetProfit,
                 (zone is null ? "거래소 현지 시각 · 시간대 미상" : "UTC · " + zone.Id)
                     + (intervalMinutes == 0 ? " · 일봉 날짜 경계 추정" : ""), replayBars.ToArray(), orders.ToArray()) { FeeTerms = terms };
             cancellationToken.ThrowIfCancellationRequested();

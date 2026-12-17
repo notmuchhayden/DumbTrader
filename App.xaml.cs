@@ -193,7 +193,9 @@ namespace DumbTrader
                 sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<Services.DumbTraderDbContext>>(),
                 sp.GetRequiredService<Services.LoggingService>(),
                 sp.GetRequiredService<Services.StockDataService>(),
-                sp.GetRequiredService<MarketReadState>()));
+                sp.GetRequiredService<MarketReadState>(),
+                sp.GetService<Services.StrategyCandidateRepository>(),
+                sp.GetService<Services.ExecutionLedgerArchive>()));
             
 
             // ViewModel 생성 ========================================

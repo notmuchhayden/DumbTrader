@@ -293,8 +293,8 @@
                     <TabItem Header="거래별 원장">
                         <views:PerformanceLedgerPanel CurrentRunOnly="True" Report="{Binding StrategyViewModel.Result.Ledger}"/>
                     </TabItem>
-                    <TabItem Header="AI 판단">
-                        <views:SupervisorStatusPanel Instrument="{Binding SelectedOFutureContract}" />
+                    <TabItem Header="설정">
+                        <views:ManualRiskPanel Market="OFuture"/>
                     </TabItem>
                 </TabControl>
             </Grid>

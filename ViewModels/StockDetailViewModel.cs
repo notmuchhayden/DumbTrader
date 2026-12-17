@@ -99,6 +99,8 @@ namespace DumbTrader.ViewModels
                 {
                     if (SelectedWatchlist?.Strategy != null)
                     {
+                        if (SelectedWatchlist.Strategy.MainStrategyPath != (value ?? string.Empty))
+                            _strategyService.ResetContext(SelectedWatchlist.Stock.shcode);
                         SelectedWatchlist.Strategy.MainStrategyPath = value ?? string.Empty;
                         _simulationViewModel.ResetSimulationResult();
                         _strategyService.SaveConfig();
@@ -368,17 +370,6 @@ namespace DumbTrader.ViewModels
             var strategyRoot = Path.Combine(baseDir, "strategy");
 
             LoadStrategyFiles(Path.Combine(strategyRoot, "stock"), _mainStrategyFiles, baseDir);
-            if (SupervisorCatalog.TryLoadDefault() is { } catalog)
-            {
-                foreach (var sup in catalog.Strategies.Values
-                    .Where(s => s.Markets.Contains("Stock", StringComparer.Ordinal))
-                    .OrderBy(s => s.Id, StringComparer.OrdinalIgnoreCase))
-                {
-                    var simName = SupervisorCatalog.SimulationFileName(sup);
-                    if (!_mainStrategyFiles.Contains(simName))
-                        _mainStrategyFiles.Add(simName);
-                }
-            }
         }
 
         private static void LoadStrategyFiles(string folderPath, ObservableCollection<string> target, string baseDir)
@@ -394,7 +385,7 @@ namespace DumbTrader.ViewModels
             foreach (var file in files)
             {
                 var fileName = Path.GetFileName(file);
-                if (!string.IsNullOrWhiteSpace(fileName))
+                if (!string.IsNullOrWhiteSpace(fileName) && !SupervisorCatalog.IsSimulationFileName(fileName, out _))
                 {
                     target.Add(fileName);
                 }

@@ -104,10 +104,7 @@ public sealed class OFutureStrategyViewModel : ViewModelBase
         _simulationService = simulationService;
         _loggingService = loggingService;
         _selectedPeriod = SimulationPeriods[0];
-        var catalogNames = SupervisorCatalog.TryLoadDefault()?.Strategies.Values
-            .Where(s => s.Markets.Contains("OFuture", StringComparer.Ordinal))
-            .Select(SupervisorCatalog.SimulationFileName) ?? [];
-        MainStrategyFiles = LoadFiles(StrategySourceFiles.Installed.FutureMainNames().Concat(catalogNames));
+        MainStrategyFiles = LoadFiles(StrategySourceFiles.Installed.FutureMainNames());
         StartSimulationCommand = new AsyncRelayCommand(RunSimulationAsync);
         ResetSimulationCommand = new RelayCommand(_ => ResetSimulation());
     }
@@ -126,6 +123,7 @@ public sealed class OFutureStrategyViewModel : ViewModelBase
         var directory = Path.Combine(AppContext.BaseDirectory, "strategy", "ofuture");
         var local = Directory.Exists(directory) ? Directory.EnumerateFiles(directory, "*.cs").Select(Path.GetFileName) : [];
         return [string.Empty, .. local.OfType<string>().Concat(installed ?? [])
+            .Where(name => !SupervisorCatalog.IsSimulationFileName(name, out _))
             .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase)];
     }
 
@@ -137,12 +135,6 @@ public sealed class OFutureStrategyViewModel : ViewModelBase
         {
             SetProperty(ref _selectedPeriod, matching, nameof(SelectedPeriod));
             return;
-        }
-        if (SupervisorCatalog.TryLoadDefault() is { } catalog &&
-            catalog.TryGetBySimulationFile(assignment.MainStrategyPath, out var sup) &&
-            SimulationPeriods.FirstOrDefault(period => period.IntervalMinutes == sup.IntervalMinutes) is { } supPeriod)
-        {
-            SetProperty(ref _selectedPeriod, supPeriod, nameof(SelectedPeriod));
         }
     }
 

@@ -55,6 +55,17 @@ internal static class ExistingSignalChecks
         Check(await Evaluate(live, 80, true) is { Message: "SELL", Count: 1 }, $"{name} same-day stop");
         Check((await Evaluate(live, price, true)).Message == "HOLD", $"{name} same-day re-entry");
 
+        var paper = Seed();
+        paper["AvailableCapital"] = 10000d;
+        paper["HasPosition"] = false;
+        paper["PositionQuantity"] = 0L;
+        Check((await Evaluate(paper, price, true)).Message == "BUY", $"{name} paper signal");
+        Check((await Evaluate(paper, 80, true)).Message == "HOLD", $"{name} no phantom paper position");
+        paper["HasPosition"] = true;
+        paper["PositionQuantity"] = 3L;
+        paper["PaperEntryPrice"] = (double)price;
+        Check(await Evaluate(paper, 79, true) is { Message: "SELL", Count: 3 }, $"{name} paper exit quantity");
+
         var state = Seed();
         state["AvailableCapital"] = 0d;
         Check((await Evaluate(state, price)).Message == "HOLD", $"{name} no capital");

@@ -40,6 +40,7 @@ namespace DumbTrader.ViewModels
         private readonly ConcurrentDictionary<string, OFutureStrategySignalEventArgs> _pendingManualStatus =
             new(StringComparer.OrdinalIgnoreCase);
         private bool _chartMarkersDirty;
+        private int _paperResetVersion;
         private bool _oneMinutePlotDirty;
         private bool _tenMinutePlotDirty;
         private bool _flushingTradeBatch;
@@ -649,6 +650,14 @@ namespace DumbTrader.ViewModels
 
         private void RefreshLivePlots()
         {
+            if (_paperResetVersion != _strategyService.RiskStore.Journal.ResetVersion)
+            {
+                _paperResetVersion = _strategyService.RiskStore.Journal.ResetVersion;
+                foreach (var (symbol, evaluator) in _completedBarStrategies.ToArray())
+                    if (!evaluator.Current) _completedBarStrategies.Remove(symbol);
+                RefreshStrategySignalStatus();
+                _chartMarkersDirty = true;
+            }
             if (_chartMarkersDirty) UpdatePlot();
             if (_chartMarkersDirty || _oneMinutePlotDirty || _tenMinutePlotDirty)
                 RefreshMinutePlots(updateOne: _chartMarkersDirty || _oneMinutePlotDirty,
@@ -770,7 +779,8 @@ namespace DumbTrader.ViewModels
                     || !_completedBarStrategies.TryGetValue(symbol, out var current)
                     || !ReferenceEquals(evaluator, current))
                     return;
-                foreach (var marker in markers) AddChartEvent(marker, quote.ReceivedAtUtc);
+                if (!evaluator.Current) return;
+                if (markers.Count > 0 && IsSelected(symbol)) _chartMarkersDirty = true;
                 foreach (var trace in traces) AddChartTrace(trace, quote.ReceivedAtUtc);
                 if (IsSelected(symbol) && previousGuide != evaluator.PriceGuide) _chartMarkersDirty = true;
                 if (IsSelected(symbol) && markers.LastOrDefault() is { } latest)
@@ -1148,6 +1158,10 @@ namespace DumbTrader.ViewModels
         {
             if (!_isActive || SelectedOFutureCard?.Symbol is not { } symbol) return [];
             var manual = _chartEvents.ForSymbol(symbol);
+            if (_strategyService.FindAssignment(symbol) is { } assignment &&
+                OFutureStrategyService.CompletedBarInterval(assignment) is { } interval)
+                manual = manual.Concat(_strategyService.RiskStore.Journal.ChartEvents(
+                    PaperJournal.Key(symbol, assignment.MainStrategyPath, interval), _loggingService));
             var ai = _supervisor?.GetChartEvents("OFuture", symbol) ?? [];
             return manual.Concat(ai).OrderBy(e => e.Timestamp);
         }

@@ -211,7 +211,9 @@ var movedBelowAverage = hasPriorMa20 && currentPrice < ma20 && prevClose >= prev
 var hardBreakdown = currentPrice < ma20 * (1.0 - breakdownBuffer);
 
 // 6. 포지션 상태 및 당일 중복 신호 여부 확인
-var hasPosition = IsSimulation
+// 페이퍼 신호는 다음 틱에서 거절되거나 감량될 수 있으므로 원장을 우선한다.
+var hasLedger = IsSimulation || Context.ContainsKey("PositionQuantity");
+var hasPosition = hasLedger
     ? (Context.TryGetValue("HasPosition", out var posObj) && posObj is bool simPos && simPos)
     : (Context.TryGetValue(keyPrefix + "LiveHasPosition", out var liveObj) && liveObj is bool livePos && livePos);
 
@@ -276,7 +278,7 @@ if (hasPosition)
                 : "20일선 버퍼 하회";
 
         traces.Add(new("청산 조건 포착", StrategyTraceKind.Condition, currentPrice, exitReason));
-        var positionQty = IsSimulation
+        var positionQty = hasLedger
             ? (Context.TryGetValue("PositionQuantity", out var qtyObj) && qtyObj is long simQty && simQty > 0 ? simQty : 1L)
             : (Context.TryGetValue(keyPrefix + "LivePositionQuantity", out var lqObj) && lqObj is long liveQty && liveQty > 0 ? liveQty : 1L);
         var sellQuantity = (int)Math.Clamp(positionQty, 1L, int.MaxValue);

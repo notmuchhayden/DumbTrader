@@ -103,6 +103,18 @@
         <Border Grid.Row="3" Style="{StaticResource PanelSurface}" Padding="6,4">
             <DockPanel>
                 <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4" LastChildFill="True">
+                    <TextBlock DockPanel.Dock="Bottom" Text="{Binding StrategySignalText}" FontSize="12"
+                               Foreground="{DynamicResource Brush.TextPrimary}" TextTrimming="CharacterEllipsis">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Style.Triggers>
+                                    <Trigger Property="Text" Value="">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
                     <Button x:Name="LatestButton" DockPanel.Dock="Right" Content="최신으로"
                             Click="LatestButton_Click" IsEnabled="False"
                             Height="22" Padding="10,1" FontSize="11.5" Margin="8,0,0,0"

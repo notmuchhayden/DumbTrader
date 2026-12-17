@@ -1,0 +1,68 @@
+<UserControl x:Class="DumbTrader.Views.ManualRiskPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Loaded="OnLoaded">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="20,14" MaxWidth="650" HorizontalAlignment="Left">
+            <TextBlock x:Name="Heading" FontSize="16" FontWeight="SemiBold"/>
+            <TextBlock x:Name="Scope" Margin="0,6,0,12" TextWrapping="Wrap"/>
+            <Grid HorizontalAlignment="Left">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="190"/>
+                    <ColumnDefinition Width="140"/>
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <Label x:Name="AllocationLabel" Target="{Binding ElementName=Allocation}"/>
+                <TextBox x:Name="Allocation" Grid.Column="1" Margin="0,2" AutomationProperties.Name="자본 배정 비율"/>
+                <Label Grid.Row="1" Content="1회 예상 손실 한도 (%)" Target="{Binding ElementName=Risk}"/>
+                <TextBox Grid.Row="1" Grid.Column="1" x:Name="Risk" Margin="0,2" AutomationProperties.Name="1회 예상 손실 한도"/>
+                <Label Grid.Row="2" Content="진입가 대비 손절 폭 (%)" Target="{Binding ElementName=Stop}"/>
+                <TextBox Grid.Row="2" Grid.Column="1" x:Name="Stop" Margin="0,2" AutomationProperties.Name="손절 폭"/>
+                <Label Grid.Row="3" x:Name="ContractsLabel" Content="최대 계약 수" Target="{Binding ElementName=Contracts}"/>
+                <TextBox Grid.Row="3" Grid.Column="1" x:Name="Contracts" Margin="0,2" AutomationProperties.Name="최대 계약 수"/>
+                <Label Grid.Row="4" x:Name="CapitalLabel" Content="페이퍼 초기 자본금" Target="{Binding ElementName=Capital}"/>
+                <TextBox Grid.Row="4" Grid.Column="1" x:Name="Capital" Margin="0,2" AutomationProperties.Name="페이퍼 초기 자본금"/>
+            </Grid>
+            <StackPanel Orientation="Horizontal" Margin="0,12,0,6">
+                <Button Content="저장" Padding="18,5" Click="Save"/>
+                <Button Content="기본값 불러오기" Margin="8,0,0,0" Padding="12,5" Click="Defaults"/>
+            </StackPanel>
+            <TextBlock x:Name="Status" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,0,0,10"/>
+            <TextBlock TextWrapping="Wrap" Text="초기 자본과 실현손익을 합한 금액을 기준으로 요청 수량을 줄입니다. 필수 정보가 없거나 한도 내 수량이 1 미만이면 진입을 보류합니다."/>
+            <TextBlock x:Name="ExecutionNote" Margin="0,6" TextWrapping="Wrap" Text="추가 진입과 청산한 봉의 재진입은 금지됩니다. 반대 신호나 완성봉 종가 기준 손절 시 전량 청산을 요청합니다. 다음 체결 가격에 따라 실제 손실이 예상 한도를 넘을 수 있습니다."/>
+            <TextBlock x:Name="ScopeNote" TextWrapping="Wrap" Text="자본과 보유량을 알 수 없는 실시간 틱에서는 지표만 표시합니다. 실제 계좌 주문과 AI 자율 운용에는 적용되지 않습니다."/>
+            <Separator Margin="0,16,0,10"/>
+            <TextBlock FontSize="15" FontWeight="SemiBold" Text="페이퍼 원장 및 거래 내역"/>
+            <TextBlock Margin="0,4,0,8" TextWrapping="Wrap" Text="종목과 전략별로 보유 포지션, 실현손익, 신호와 체결 내역을 저장합니다. 초기화하면 선택한 원장의 기록만 삭제됩니다."/>
+            <WrapPanel>
+                <ComboBox x:Name="Accounts" Width="320" DisplayMemberPath="Label" SelectionChanged="SelectAccount"
+                          AutomationProperties.Name="페이퍼 원장"/>
+                <Button Content="새로고침" Click="RefreshAccounts" Margin="6,0" Padding="10,4"/>
+                <Button x:Name="ResetBook" Content="페이퍼 원장 초기화" Click="ResetAccount" Padding="10,4" IsEnabled="False"/>
+            </WrapPanel>
+            <TextBlock x:Name="Balance" Margin="0,8" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <DataGrid x:Name="History" Height="190" AutoGenerateColumns="False" CanUserAddRows="False"
+                      IsReadOnly="True" CanUserSortColumns="False" HeadersVisibility="Column" AutomationProperties.Name="페이퍼 거래 내역">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="거래 시각" Binding="{Binding Time}" Width="145"/>
+                    <DataGridTextColumn Header="구분" Binding="{Binding Kind}" Width="52"/>
+                    <DataGridTextColumn Header="방향" Binding="{Binding Side}" Width="52"/>
+                    <DataGridTextColumn Header="수량" Binding="{Binding Quantity}" Width="60"/>
+                    <DataGridTextColumn Header="가격" Binding="{Binding Price}" Width="85"/>
+                    <DataGridTextColumn Header="세부 내용" Binding="{Binding Detail}" Width="SizeToCells" MinWidth="200"/>
+                </DataGrid.Columns>
+            </DataGrid>
+            <StackPanel Orientation="Horizontal" Margin="0,6">
+                <Button x:Name="Newer" Content="이전 페이지" Click="PreviousPage" IsEnabled="False" Padding="8,3"/>
+                <TextBlock x:Name="PageNumber" Margin="10,0" VerticalAlignment="Center"/>
+                <Button x:Name="Older" Content="다음 페이지" Click="NextPage" IsEnabled="False" Padding="8,3"/>
+            </StackPanel>
+            <TextBlock x:Name="JournalStatus" TextWrapping="Wrap"/>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

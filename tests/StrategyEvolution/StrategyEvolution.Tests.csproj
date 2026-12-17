@@ -10,4 +10,11 @@
   <ItemGroup>
     <ProjectReference Include="..\..\DumbTrader.csproj" />
   </ItemGroup>
+  <!-- Test-only filenames select the completed-bar runtime for the installed user script. -->
+  <Target Name="CopyCompletedBarFixtures" AfterTargets="Build">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\..\strategy\ofuture\main01.cs"
+          DestinationFiles="$(TargetDir)strategy\ofuture\minute10_HBIX26.cs" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\..\strategy\ofuture\main01.cs"
+          DestinationFiles="$(TargetDir)strategy\ofuture\daily_CUSZ26.cs" />
+  </Target>
 </Project>

@@ -262,8 +262,8 @@
                       <TabItem Header="거래별 원장">
                           <views:PerformanceLedgerPanel CurrentRunOnly="True" Report="{Binding SimulationViewModel.Report}"/>
                       </TabItem>
-                      <TabItem Header="AI 판단">
-                          <views:SupervisorStatusPanel Instrument="{Binding SelectedWatchlist.Stock}" />
+                      <TabItem Header="설정">
+                        <views:ManualRiskPanel Market="Stock"/>
                       </TabItem>
                     </TabControl>
                 </Grid>

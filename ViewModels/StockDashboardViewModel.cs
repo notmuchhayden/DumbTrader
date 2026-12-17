@@ -34,7 +34,7 @@ namespace DumbTrader.ViewModels
             IReadOnlyList<StockStrategyPriceLevel> Levels)> _pendingStrategyLevels = new();
         private long _strategyGeneration;
         private bool _shuttingDown;
-        private readonly OFutureChartEventHistory _signals = new();
+        private int _paperResetVersion;
         private readonly StrategyTraceHistory _traces = new();
         private readonly Dictionary<string, (string Strategy, IReadOnlyList<StockStrategyPriceLevel> Levels)> _levels = new();
         private readonly Dictionary<string, SortedDictionary<DateTime, StockMinuteBar>> _minutes = new();
@@ -164,6 +164,11 @@ namespace DumbTrader.ViewModels
                         _levels[symbol] = (result.Strategy, result.Levels);
                         if (SelectedStockCard?.shcode == symbol) _chartDirty = true;
                     }
+                if (_paperResetVersion != _strategyService.RiskStore.Journal.ResetVersion)
+                {
+                    _paperResetVersion = _strategyService.RiskStore.Journal.ResetVersion;
+                    _chartDirty = true;
+                }
                 if (!_chartDirty) return;
                 _chartDirty = false;
                 UpdateChart();
@@ -260,6 +265,12 @@ namespace DumbTrader.ViewModels
         {
             var epoch = IsReceivingRealData ? _stockDataService.SessionEpoch : null;
             var changed = epoch != _feedEpoch;
+            if (changed)
+            {
+                Interlocked.Increment(ref _strategyGeneration);
+                _strategyWork.ClearPending();
+                _pendingStrategyLevels.Clear();
+            }
             _feedEpoch = epoch;
             _retryAt = DateTime.MaxValue;
             var wanted = new Dictionary<string, MarketType>(StringComparer.OrdinalIgnoreCase);
@@ -477,28 +488,20 @@ namespace DumbTrader.ViewModels
         {
             if (generation != Volatile.Read(ref _strategyGeneration)
                 || date != StockMinuteBarStore.MarketNow.Date) return;
-            var result = _strategyService.RunLiveStep(assignment, quote);
-            if (generation != Volatile.Read(ref _strategyGeneration) || result.MainResult is not { Success: true } signal)
-                return;
+            if (!TimeOnly.TryParseExact(quote.chetime, "HHmmss", out var time)) return;
+            var timestamp = date + time.ToTimeSpan();
+            var (result, events) = _strategyService.RunPaperStep(assignment, quote, timestamp, generation);
+            if (generation != Volatile.Read(ref _strategyGeneration)) return;
             var strategy = assignment.Strategy.MainStrategyPath;
-            _pendingStrategyLevels[quote.shcode] = (generation, strategy, signal.StockPriceLevels);
-            if (!DateTime.TryParseExact(quote.chetime, "HHmmss",
-                CultureInfo.InvariantCulture, DateTimeStyles.None, out var time)) return;
-            var timestamp = date.Add(time.TimeOfDay);
+            if (result.MainResult is { Success: true } signal)
+                _pendingStrategyLevels[quote.shcode] = (generation, strategy, signal.StockPriceLevels);
             var frames = result.ChartTraces(assignment, timestamp).ToArray();
-            var isSignal = signal.Message is "BUY" or "SELL";
-            if (!isSignal && frames.Length == 0) return;
+            if (events.Count == 0 && frames.Length == 0) return;
             _ = _dispatcher.InvokeAsync(() =>
             {
                 if (date != StockMinuteBarStore.MarketNow.Date || !IsCurrentStrategy(quote.shcode, generation, strategy)) return;
                 foreach (var frame in frames) AddTrace(frame);
-                if (isSignal)
-                {
-                    if (SelectedStockCard?.shcode == quote.shcode)
-                        StrategySignalText = $"{signal.Message} · {signal.Count} · 신호 전용";
-                    AddSignal(new(Guid.NewGuid(), timestamp, quote.price, signal.Count,
-                        signal.Message, OFutureChartEventKind.Signal, quote.shcode, strategy, "실시간", Detail: "전략 신호"));
-                }
+                if (events.Count > 0 && SelectedStockCard?.shcode == quote.shcode) _chartDirty = true;
             });
         }
 
@@ -542,10 +545,20 @@ namespace DumbTrader.ViewModels
             var aiLevels = _supervisor?.GetStockChartLevels(card.shcode) ?? [];
             var combinedLevels = (manualLevels ?? []).Concat(aiLevels).ToArray();
             var aiEvents = _supervisor?.GetChartEvents("Stock", card.shcode) ?? [];
-            var combinedSignals = _signals.ForSymbol(card.shcode).Concat(aiEvents).OrderBy(e => e.Timestamp).ToArray();
+            var manualStrategy = assignment?.Strategy?.MainStrategyPath;
+            var paper = string.IsNullOrEmpty(manualStrategy) ? [] :
+                _strategyService.RiskStore.Journal.ChartEvents(PaperJournal.Key(card.shcode, manualStrategy), _loggingService);
+            var combinedSignals = paper.Concat(aiEvents).OrderBy(e => e.Timestamp).ToArray();
             var strategyName = aiLevels.Count > 0 ? $"AI:{card.StrategyLabel}" : guide.Strategy;
             if (SelectedStockCard?.shcode == card.shcode && card.IsAiManaged)
                 StrategySignalText = $"[AI 운용] {card.StrategyLabel} · {card.ExecutionStateText}";
+            else
+            {
+                var last = combinedSignals.LastOrDefault(e => e.Source == "페이퍼" && e.Strategy == assignment?.Strategy?.MainStrategyPath);
+                StrategySignalText = last is null ? "" :
+                    $"페이퍼 · {last.Timestamp:HH:mm:ss} {LoggingService.TradeActionLabel(last.Action)} {last.Quantity:N0}주 " +
+                    (last.Kind == OFutureChartEventKind.Signal ? "신호" : $"체결 · 보유 {last.PositionAfter:N0}주");
+            }
             var aiTraces = _supervisor?.GetChartTraces("Stock", card.shcode) ?? [];
             var combinedTraces = _traces.ForSymbol(card.shcode).Concat(aiTraces).ToArray();
             DisplayChart = StockChartDataAdapter.Create(instrument, rows, combinedSignals,
@@ -654,17 +667,10 @@ namespace DumbTrader.ViewModels
             _latestQuotes.Clear();
             _levels.Clear();
             _latestSelectedRealData = null;
-            _signals.StartSession(DateTime.UtcNow);
             _traces.Clear();
             _ = LoadSelectedMinutesAsync(SelectedStockCard?.shcode);
         }
 
-        private void AddSignal(OFutureChartEvent marker)
-        {
-            EnsureSession(StockMinuteBarStore.MarketNow.Date);
-            _signals.Add(marker, DateTime.UtcNow);
-            if (SelectedStockCard?.shcode == marker.Symbol) _chartDirty = true;
-        }
 
         private void AddTrace(StrategyTraceFrame frame)
         {

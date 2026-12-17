@@ -119,6 +119,7 @@ namespace DumbTrader.Services
                 supervisorSource = _supervisorCatalog.ReadSource(resolved);
             }
 
+            var manual = supervisorStrategy is null ? _strategyService.RiskStore.Current : null;
             var scripts = supervisorSource is not null
                 ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [mainPath] = supervisorSource }
                 : _strategyService.CaptureScripts(watchlist.Strategy);
@@ -150,9 +151,12 @@ namespace DumbTrader.Services
                 bars.Add(bar);
                 if (!BarExecution.Tradable(instrument, bar.Open, bar.Low, bar.Volume)) continue;
                 var day = open.Date;
+                var exited = false;
                 if (pending is not null)
                 {
-                    var fill = BarExecution.Fill(ledger, instrument, costs, pending, bar, terms);
+                    var fill = BarExecution.Fill(ledger, instrument, costs, pending, bar, terms,
+                        manual: manual, capital: seedMoney + ledger.Realized);
+                    exited = fill.Before != 0 && fill.After == 0;
                     orders.Add(fill);
                     if (fill.Filled > 0)
                         events.Add(new(Guid.NewGuid(), day, bar.Open, fill.Filled, fill.Action,
@@ -211,19 +215,20 @@ namespace DumbTrader.Services
                 context["AvailableCapital"] = Math.Max(0.0, seedMoney + ledger.Realized);
                 var execution = _strategyService.RunSimulationStep(watchlist, CreateSimulationData(item), seedMoney, context, scripts);
                 traces.AddRange(execution.ChartTraces(watchlist, day).Select(frame => frame with { IntervalMinutes = 0 }));
-                if (execution.MainResult is not { Success: true, Message: "BUY" or "SELL" } main) continue;
+                var main = manual!.Decide(execution.MainResult ?? new(false, "HOLD", 0), ledger, instrument,
+                    costs, seedMoney + ledger.Realized, bar.Close, exited);
+                if (main.Message == "HOLD") continue;
                 var legSignal = BarExecution.Signal(bar, instrument, main.Message, main.Count);
                 events.Add(new(legSignal.SignalId, day, bar.Close, main.Count, main.Message, OFutureChartEventKind.Signal,
                     instrument.Symbol, mainPath, "일봉 종가 판단")
                     { RunId = runId, IntervalMinutes = 0 });
-                if (execution.Success) pending = legSignal;
-                else orders.Add(legSignal with { State = "strategy_rejected", Before = ledger.Position, After = ledger.Position });
+                pending = legSignal;
             }
             if (pending is not null) orders.Add(pending with { Before = ledger.Position, After = ledger.Position });
             var m = ledger.Metrics;
             var report = new ExecutionReport(runId, DateTimeOffset.UtcNow, "국내주식 상세", System.IO.Path.GetFileName(mainPath),
                 BarExecution.Hash(scripts.Select(x => new { File = System.IO.Path.GetFileName(x.Key), Source = x.Value })),
-                BarExecution.Hash(bars), BarExecution.Version, instrument, costs, stockMaxQuantity, seedMoney,
+                BarExecution.Hash(bars), manual?.Version ?? BarExecution.Version, instrument, costs, stockMaxQuantity, seedMoney,
                 seedMoney + m.NetProfit, "UTC · 서울 거래 세션", bars.ToArray(), orders.ToArray()) { FeeTerms = terms };
             _archive?.Save(report);
             return new SimulationRunResult(instrument.Symbol, watchlist.Stock.hname, seedMoney, report.Final,

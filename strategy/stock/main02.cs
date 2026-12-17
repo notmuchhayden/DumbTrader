@@ -203,7 +203,9 @@ Context["Main02UpStreak"] = upStreak;
 Context["Main02DownStreak"] = downStreak;
 
 // 9. 포지션 상태 및 중복 신호 여부 확인
-var hasPosition = IsSimulation
+// 페이퍼 신호는 다음 틱에서 거절되거나 감량될 수 있으므로 원장을 우선한다.
+var hasLedger = IsSimulation || Context.ContainsKey("PositionQuantity");
+var hasPosition = hasLedger
     ? (Context.TryGetValue("HasPosition", out var positionValue) && positionValue is bool position && position)
     : (Context.TryGetValue("Main02LiveHasPosition", out var livePosObj) && livePosObj is bool livePos && livePos);
 
@@ -241,7 +243,9 @@ if (standardDeviation > 0)
 // 11. 보유 포지션 관리 (평균회귀 익절 또는 고정 손절)
 if (hasPosition)
 {
-    var entryPrice = Context.TryGetValue("Main02EntryPrice", out var entryObj) && entryObj is double savedEntry && savedEntry > 0
+    var entryPrice = Context.TryGetValue("PaperEntryPrice", out var paper) && paper is double filled && filled > 0
+        ? filled
+        : Context.TryGetValue("Main02EntryPrice", out var entryObj) && entryObj is double savedEntry && savedEntry > 0
         ? savedEntry
         : (double)(IsSimulation && RealData.open > 0 ? RealData.open : currentPrice);
     Context["Main02EntryPrice"] = entryPrice;
@@ -261,7 +265,7 @@ if (hasPosition)
 
     if ((!IsSimulation || !alreadySignaledToday) && exitTriggered)
     {
-        var positionQty = IsSimulation
+        var positionQty = hasLedger
             ? (Context.TryGetValue("PositionQuantity", out var qtyObj) && qtyObj is long simQty && simQty > 0 ? simQty : 1L)
             : (Context.TryGetValue("Main02LivePositionQuantity", out var lqObj) && lqObj is long liveQty && liveQty > 0 ? liveQty : 1L);
         var sellQuantity = (int)Math.Clamp(positionQty, 1L, int.MaxValue);

@@ -50,6 +50,35 @@ internal static class MonitoringViewChecks
         };
         var theme = new ApplicationTheme(app, Path.Combine(folder, "theme"));
         theme.Select(Appearance.Light);
+        foreach (var detail in new UserControl[] { new StockDetailView(), new OFutureDetailView() })
+        {
+            var tabs = LogicalTreeHelper.GetChildren(detail).OfType<DependencyObject>()
+                .SelectMany(Descendants).OfType<TabItem>().ToArray();
+            Require(tabs.All(t => !Equals(t.Header, "AI 판단")), "manual tabs");
+            var panel = (ManualRiskPanel)tabs.Single(t => Equals(t.Header, "설정")).Content;
+            Require(panel.Market == (detail is StockDetailView ? "Stock" : "OFuture"), "manual market");
+            panel.Store = new ManualRiskStore(Path.Combine(folder, panel.Market + ".json"));
+            var instrument = new DumbTrader.Models.StrategyInstrument("TEST", "KRW", 1, 1, 100, panel.Market);
+            var account = panel.Store.Journal.Open(instrument, "test.cs");
+            var ledger = new StrategyLedger(instrument, new(), 10000, 5);
+            ledger.Fill(new(DumbTrader.Models.StrategyAction.Buy, 3, "", 0), 100);
+            var at = new DateTime(2026, 12, 17, 10, 0, 0);
+            panel.Store.Journal.Commit(account, new(ledger.Save(), at, 0, null),
+                [new(Guid.NewGuid(), at, 100, 3, "BUY", DumbTrader.Models.OFutureChartEventKind.Entry, "TEST", "test.cs", "페이퍼")]);
+            panel.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+            Require(panel.History.Items.Count == 1 && panel.ResetBook.IsEnabled && panel.Balance.Text.Contains("매수 3"),
+                "paper ledger loads history, position and scoped reset");
+            Require(panel.Contracts.Visibility == (detail is StockDetailView ? Visibility.Collapsed : Visibility.Visible),
+                "contract settings");
+            Require(panel.Capital.Visibility == Visibility.Visible && panel.Capital.Text.Length > 0,
+                "paper capital setting is populated for both markets");
+        }
+        static IEnumerable<DependencyObject> Descendants(DependencyObject parent)
+        {
+            yield return parent;
+            foreach (var child in LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>())
+                foreach (var element in Descendants(child)) yield return element;
+        }
         VerifyAccountPasswords(folder);
         VerifyStockSubscriptions(folder);
         var futureList = new FutureList();

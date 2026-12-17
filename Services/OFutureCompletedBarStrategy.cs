@@ -8,17 +8,25 @@ internal sealed class OFutureCompletedBarStrategy(
     OFutureStrategyService strategies, OFutureStrategyAssignment assignment, int interval, TimeProvider? clock = null)
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
-    private const double PaperCapital = 100_000;
     private readonly Guid _sessionId = Guid.NewGuid();
     private readonly Dictionary<string, object> _context = new();
-    private readonly StrategyLedger _ledger = new(MarketSnapshotBuilder.Instrument(assignment.Contract),
-        new StrategyCosts(), PaperCapital, 1);
+    private readonly StrategyInstrument _instrument = MarketSnapshotBuilder.Instrument(assignment.Contract);
+    private StrategyLedger? _ledger;
+    private readonly PaperJournal _journal = strategies.RiskStore.Journal;
+    private readonly string _key = PaperJournal.Key(assignment.Contract.Symbol, assignment.MainStrategyPath, interval);
+    private readonly int _reset = strategies.RiskStore.Journal.Generation(
+        PaperJournal.Key(assignment.Contract.Symbol, assignment.MainStrategyPath, interval));
+    private PaperAccount? _account;
+    private bool _failed;
+    internal bool Current => !_failed && _reset == _journal.Generation(_key);
+    private (double Capital, int Contracts) _limits;
     private readonly OFutureStrategyAssignment _assignment = new()
     {
         Contract = assignment.Contract, MainStrategyPath = assignment.MainStrategyPath
     };
     private DateTime? _firstEligible;
     private DateTime _processedThrough;
+    private DateTime? _exitBucket;
     private DateTime _bucket;
     private DateTime _rolloverUtc;
     private DateTime _retryAfterUtc;
@@ -26,6 +34,7 @@ internal sealed class OFutureCompletedBarStrategy(
     private string? _sourceHash;
 
     public bool Matches(OFutureStrategyAssignment current) =>
+        Current &&
         _assignment.Contract.Symbol == current.Contract.Symbol &&
         _assignment.MainStrategyPath == current.MainStrategyPath;
 
@@ -85,30 +94,62 @@ internal sealed class OFutureCompletedBarStrategy(
             // The first observed intraday bucket can contain a partial OVC history.
             && (interval == 0 || bar.Time != _firstEligible!.Value.AddMinutes(-interval))).ToArray();
         var events = new List<OFutureChartEvent>();
+        if (completed.Length == 0 || !Current) return events;
+        var policy = strategies.RiskStore.Current;
+        var (costs, terms) = strategies.PaperCosts(_instrument);
+        var fillCosts = FeeTerm.At(terms, _instrument, MarketReadState.AsUtc(quote.ReceivedAtUtc))?.Fees ?? costs;
+        if (_ledger is null || _limits != (policy.PaperCapital, policy.Contracts))
+        {
+            _account ??= _journal.Open(_instrument, _assignment.MainStrategyPath, interval);
+            if (_ledger is null) _exitBucket = _account.Snapshot?.ExitBucket;
+            // Reconfigure without clearing an open trade, its original fees or realized P&L.
+            var next = new StrategyLedger(_instrument, costs, policy.PaperCapital, policy.Contracts);
+            if ((_ledger?.Save() ?? _account.Snapshot?.Ledger) is { } state) next.Restore(state);
+            _ledger = next;
+            _limits = (policy.PaperCapital, policy.Contracts);
+        }
         foreach (var bar in completed)
         {
             cancellationToken.ThrowIfCancellationRequested();
             // Advance before execution so redispatch cannot duplicate a script step.
             _processedThrough = bar.Time;
+            // Replay old candles only to rebuild indicators. Never execute them against the restored position.
+            var historical = _account!.Snapshot is { } saved && bar.Time <= saved.Time;
+            var capital = policy.PaperCapital + (historical ? 0 : _ledger.Realized);
             var result = await strategies.RunCompletedBarAsync(_code, _assignment.Contract, bar, interval,
-                db, _context, PaperCapital + _ledger.Realized, _ledger.Position, cancellationToken).ConfigureAwait(false);
+                db, _context, capital, historical ? 0 : _ledger.Position, cancellationToken).ConfigureAwait(false);
+            if (!Current) return [];
             if (!result.Success) throw new InvalidOperationException($"완성 봉 전략 실행 실패 ({symbol}, {bar.Time:g})");
             if (result.MainResult?.FuturePriceLevels is { } levels)
                 PriceGuide = new(levels, _ledger.Position) { Strategy = _assignment.MainStrategyPath };
-            if (bar.Time < _firstEligible) continue;
+            if (historical || bar.Time < _firstEligible) continue;
             if (result.MainResult?.Traces is { Count: > 0 } values)
                 traces?.Add(new(symbol, _assignment.MainStrategyPath, bar.Time, values.ToArray())
                     { IntervalMinutes = interval });
-            strategies.LogCompletedBarResult(_assignment, interval, bar.Time, result, _sourceHash, _clock.GetUtcNow());
-            if (result.Action is not ("BUY" or "SELL")) continue;
+            var decision = policy.Decide(result.MainResult!, _ledger, _instrument, costs,
+                capital, bar.Close, _exitBucket == bar.Time);
+            if (_ledger.Position == 0 && decision.Message is "BUY" or "SELL")
+            {
+                var quantity = policy.Limit(_instrument, fillCosts, capital, quote.Price,
+                    decision.Message == "BUY" ? 1 : -1, decision.Count);
+                decision = decision with { Count = quantity, Message = quantity > 0 ? decision.Message : "HOLD" };
+            }
+            result = result with { Action = decision.Message, MainResult = decision };
+            if (result.Action is not ("BUY" or "SELL"))
+            {
+                strategies.LogCompletedBarResult(_assignment, interval, bar.Time, result, _sourceHash, _clock.GetUtcNow());
+                continue;
+            }
 
+            var firstEvent = events.Count;
             var before = _ledger.Position;
             var canFill = bar == completed[^1] && (interval == 0 || bar.Time.AddMinutes(interval) == bucket)
                 && quote.ReceivedAtUtc >= _clock.GetUtcNow().UtcDateTime.AddMinutes(-1);
             if (canFill)
                 _ledger.Fill(new StrategySignal(result.Action == "BUY" ? StrategyAction.Buy : StrategyAction.Sell,
-                    result.MainResult?.Count ?? 0, "완성 봉", 0), quote.Price);
+                    result.MainResult?.Count ?? 0, "완성 봉", 0), quote.Price, fillCosts);
             var filled = before != _ledger.Position;
+            if (filled && _ledger.Position == 0) _exitBucket = bucket;
             if (filled && PriceGuide is not null)
                 PriceGuide = PriceGuide with { Position = _ledger.Position };
             var signal = new OFutureChartEvent(Guid.NewGuid(), bar.Time, bar.Close, result.MainResult?.Count ?? 0,
@@ -123,8 +164,20 @@ internal sealed class OFutureCompletedBarStrategy(
                     symbol, _assignment.MainStrategyPath, "페이퍼", signal.Id)
                 {
                     RunId = _sessionId, PublishedAtUtc = quote.ReceivedAtUtc,
-                    PositionBefore = before, PositionAfter = _ledger.Position
+                    PositionBefore = before, PositionAfter = _ledger.Position,
+                    Detail = $"실현손익 {_ledger.Realized:N2} {_instrument.Currency}"
                 });
+            try
+            {
+                _account = _journal.Commit(_account, new(_ledger.Save(), bar.Time, 0, _exitBucket),
+                    events.Skip(firstEvent));
+            }
+            catch
+            {
+                _failed = true;
+                throw;
+            }
+            strategies.LogCompletedBarResult(_assignment, interval, bar.Time, result, _sourceHash, _clock.GetUtcNow());
         }
         return events;
     }

@@ -1,8 +1,46 @@
-# DumbTrader 전략 스크립트(.cs) AI 개발 가이드북
+# DumbTrader 사용자 전략 스크립트 작성 가이드
 
-이 문서는 AI(및 개발자)가 DumbTrader의 `strategy/` 폴더에 들어가는 **C# Roslyn 전략 스크립트(`.cs`)**를 정확하게 작성할 수 있도록, 실제 소스코드를 기준으로 **실행 환경 · 전역 객체(Globals) · 차트 시각화(추세선/보조선/기호/음영) · SQLite DB 스키마 및 조회 · 메모리 데이터 접근 · 실전 템플릿**을 정리한 공식 매뉴얼입니다.
+2026-12-17 · 국내주식과 해외선물 관심종목용 C# Roslyn 스크립트
 
-> **AI 작성자 필수 원칙**: 사용자가 대략적인 매매 아이디어만 전달하더라도, 이 문서의 [2.4 전략 파일 첫머리 상세 주석 규칙](#24-전략-파일-첫머리-상세-주석-규칙-필수)과 [7. AI 자동 전략 작성 체크리스트](#7-ai-자동-전략-작성-체크리스트)에 따라 **파일 최상단 상세 설명 주석 · 필요한 과거 DB 조회 · 상태 캐싱 · 미래 참조 차단 · 핵심 추세선/보조선/기호/배경음영(`Traces` 및 `PriceLevels`) · 리스크/예외 방어 코드**를 자동으로 포함해 완성도 높은 `.cs` 스크립트를 생성해야 합니다.
+## AI가 먼저 적용할 기본값
+
+사용자의 설명을 **신호 조건 → 보유 상태 → 수량 → 청산 → 재진입** 순서로 명세한다. 사용자가 정한 규칙과 아래에서 보충한 가정을 파일 첫 주석과 답변에 구분해 쓴다. 아래 숫자는 신규 작성 기본값이다. 사용자가 바꾼 **주식 상세 / 해외선물 상세 → 설정** 값이 실행 시 상한이다.
+
+### 프로그램이 강제하는 범위
+
+- [사용자 전략 위험 정책](../Services/ManualRiskPolicy.cs)은 시장별로 저장되며 해당 시장의 모든 관심종목에 적용된다. 새 시뮬레이션은 시작 시 설정을 고정한다. 해외선물 상세 → 설정에서 페이퍼 초기 자본금(기본 100,000)과 공통 최대 계약 수(기본 1)를 저장한다. 시뮬레이션은 실행 화면의 초기 자본금을 쓰고 계약 상한은 두 설정 중 작은 값을 쓴다.
+- 페이퍼는 관심계약마다 계약 통화로 독립 원장을 사용한다. 저장한 값은 다음 완성봉 평가부터 적용하며 같은 세션의 보유량과 실현손익을 유지한다. 한도를 낮춰도 기존 포지션의 전량 청산을 막지 않는다. 같은 조건으로 비교하려면 시뮬레이션 초기 자본금과 최대 계약 수도 맞춘다.
+- 스크립트가 진입 방향과 양의 요청 수량을 반환하면 호스트가 신호 가격과 다음 체결 가격에서 각각 한도를 검사한다. 초기 자본에 실현손익을 더하고 진입 비용, 왕복 비용, 손절 폭, 선물 증거금과 틱 가치를 반영한다. **스크립트가 더 적게 요청한 수량은 늘리지 않는다.** 설정을 높여도 예제에 고정된 자체 한도는 유지된다.
+- 추가 진입과 청산 체결 봉의 재진입은 차단한다. 양의 반대 신호 또는 원장 진입가 대비 설정 손절 폭에 도달하면 전량 청산을 요청한다. 시뮬레이션과 해외선물 페이퍼는 완성봉 종가로 판단한다. 스크립트는 더 일찍 청산할 수 있다. 손절 체결이나 실제 손실 상한은 보장되지 않는다.
+- **주식 상세 → 설정**에서 페이퍼 초기 자본금(종목당 기본 50,000,000원)을 저장한다. 주식 대시보드에서 수신을 시작하면 선택한 사용자 전략을 체결 틱마다 실행한다. 신호 다음 유효 틱의 가격에 가상 체결하고 손절은 매 틱 확인한다. 청산한 1분봉 안에는 재진입할 수 없다. 저장한 한도와 자본금은 다음 틱부터 기존 포지션과 실현손익을 유지해 반영한다.
+- 해외선물 일반 OVC 틱은 원장이 없어 매매 결과를 `HOLD, 0`으로 바꾼다. 실제 계좌 주문과 AI 자율 운용은 이 설정의 적용 범위 밖이다.
+
+| 생략된 항목 | 적용할 규칙 |
+|---|---|
+| 실행 경로 | 관심종목 개인 전략은 국내주식 `stock`, 해외선물 `ofuture`를 사용한다. 신호와 요청 수량까지만 반환한다. 계좌 자동주문이 목적이면 [자율 운용 가이드](supervisor/STRATEGY_GUIDE_FOR_AI.md)를 적용한다. 새 전략을 실계좌에 연결하거나 자동매매를 켜지 않는다. |
+| 기본 방향·주기 | 시장과 종목은 요청 또는 선택된 대상에서 확인한다. 주식은 현금 롱만, 선물도 숏을 명시한 경우에만 숏을 허용한다. 주기가 없으면 일봉 종가 기준으로 제안한다. 실시간 현재가를 일봉 종가로 대체하지 않는다. |
+| 주식 진입 | 미보유 시 한 번만 진입한다. 판단 시점 기준 자본의 **5%** 이내, 손절까지 예상 손실은 **0.25%** 이내로 계산한다. 두 한도 중 작은 수량을 내림하고, 별도 수량 상한이 있으면 더 낮은 쪽을 적용한다. |
+| 선물 진입 | 기본 최대 **1계약**. 개시증거금은 같은 통화 자본의 **5%** 이내, 1계약 손절 예상 손실은 **0.25%** 이내여야 한다. 계약월·통화·증거금·틱 크기·틱 가치가 불명확하면 신규 진입을 보류한다. |
+| 청산·중복 | 보유 중에는 청산부터 판단한다. 별도 손절 규칙이 없으면 진입 기준가 대비 불리한 방향 **2%**를 예시로 두고 신호 시 고정한다. 사용자 청산 조건이나 손절 중 먼저 확인된 조건에서 전량 청산을 요청한다. 물타기·추가 진입·같은 봉 재진입·즉시 반전은 기본 금지다. |
+| 데이터 부족 | 잔액·포지션·손절 거리·가격·필수 이력이 잘못됐거나 한도상 1단위 미만이면 신규 신호는 `HOLD, 0`이다. 1주로 올리거나 초기 자본으로 복원하지 않는다. 진입용 필터나 예산 부족으로 이미 가능한 청산을 막지 않는다. |
+
+### 페이퍼 거래 저장과 초기화
+
+- [페이퍼 원장](../Services/PaperJournal.cs)은 시장·종목 코드·전략 파일별로 구분한다. 해외선물은 완성봉 주기도 구분한다. 같은 파일의 내용을 바꾸면 기존 원장을 이어 쓰므로 완전히 다른 전략은 별도 파일로 저장하거나 원장을 먼저 초기화한다.
+- 신호와 체결 시점에 보유 수량, 진입가, 비용, 실현손익과 거래 내역을 로컬 SQLite에 함께 저장한다. 재시작하면 해당 원장을 복원한다. 과거 신호를 재주문하지 않는다. 임의의 스크립트 메모리와 주식 미체결 대기 신호는 복원하지 않는다. 스크립트는 최초 실행부터 보유 중일 수 있으므로 새 진입보다 기존 포지션 관리를 우선한다.
+- 상세 화면의 **설정 → 페이퍼 원장 및 거래 내역**에서 원장을 선택하고 새로고침해 확인한다. 차트는 최근 2,000개 신호·체결 중 차트 기간에 해당하는 내역을 보여준다. **페이퍼 원장 초기화**를 확인하면 선택한 원장의 포지션·손익·거래 내역만 삭제한다. 위험 설정, 시뮬레이션, 실제 계좌는 유지한다. 초기화 후 새 거래를 원하지 않으면 먼저 수신을 중지한다.
+
+### 수량을 계산하는 방법
+
+- `C`는 미보유 시점의 시뮬레이션 또는 페이퍼 원장 자본이다. 종목별 원장은 독립적이며 여러 종목의 현금을 합산해 관리하지 않는다. 실제 계좌의 주문 가능 현금은 제공되지 않는다.
+- 주식은 `floor(min(C × 0.05 / (P + 진입비용), C × 0.0025 / (P − S + 왕복비용)))`으로 계산한다. `P`는 양수 기준가, `S`는 그 아래의 손절가다. 비용은 1주당 추정액이다. 예를 들어 자본 1,000만 원, 기준가 5만 원, 손절가 4만 9천 원에서 비용 전 한도는 각각 10주와 25주다. 예시 코드처럼 진입 비용 여유를 0.5% 더 두면 9주다.
+- 선물은 `ceil(abs(P − S) / TickSize) × TickValue + 1계약 왕복비용`을 위험 예산과 비교한다. 증거금은 손실 한도가 아니다. 가격·비용·환산 단위를 섞지 않는다.
+- `BUY`·`SELL`에는 **양의 int 수량**, `HOLD`에는 **0**을 넣는다. 매도 수량의 기준은 확인된 보유량이다. 신호 수량과 체결 수량은 다를 수 있다. 시뮬레이터는 다음 거래 가능 봉 시가와 비용·자본 한도를 반영하므로 갭에 따라 비중과 손실이 달라진다. 시가에서 한도가 줄면 체결 수량도 줄거나 0이 된다.
+- 예를 들어 “20일 고점을 돌파하면 사고 5일 저점을 깨면 팔아줘”라면 당일을 제외한 20개 완성 일봉의 최고가와 5개 최저가를 계산한다. 미보유일 때만 상단 돌파를 검사하고 보유 중에는 하단 이탈과 손절을 검사한다. 기간·돌파 기준·엄격한 부등호·수량 산식·비용·초기화 규칙을 코드와 함께 제시한다.
+
+**납품 전 최소 검증**은 정상 진입, 한 주도 못 사는 경우, 자본 0, 동일 봉 반복, 신호 후 미체결, 축소 체결, 보유 중 청산, 이력 부족과 시각 역행이다. 실행하지 않은 검증은 미검증으로 밝힌다.
+
+코드 기준은 [주식 실행기](../Services/StrategyService.cs), [주식 시뮬레이터](../Services/SimulationService.cs), [선물 실행기](../Services/OFutureStrategyService.cs), [선물 시뮬레이터](../Services/OFutureSimulationService.cs), [체결 원장](../Services/StrategyEvaluationService.cs)이다.
 
 ---
 
@@ -15,7 +53,7 @@
    - [3.2 해외선물 개별 전략 (`strategy/ofuture/*.cs`)](#32-해외선물-개별-전략-strategyofuturecs)
    - [3.3 AI 자율 운용 카탈로그 전략 (`strategy/supervisor/*.cs`)](#33-ai-자율-운용-카탈로그-전략-strategysupervisorcs)
 4. [차트 시각화 가이드 (신호 · 추세선 · 보조선 · 기호 · 배경 음영)](#4-차트-시각화-가이드-신호--추세선--보조선--기호--배경-음영)
-5. [DB(`DumbTraderDbContext`) 전체 스키마 및 조회 가이드](#5-dbdumbtraderdbcontext-전체-스키마-및-조회-가이드)
+5. [스크립트의 DB 조회 범위](#5-스크립트의-db-조회-범위)
 6. [DumbTrader 메모리 데이터 접근 가이드](#6-dumbtrader-메모리-데이터-접근-가이드)
 7. [AI 자동 전략 작성 체크리스트](#7-ai-자동-전략-작성-체크리스트)
 8. [복사해 바로 쓰는 실전 템플릿](#8-복사해-바로-쓰는-실전-템플릿)
@@ -28,9 +66,11 @@ DumbTrader는 목적에 따라 `strategy/` 아래 3개의 하위 폴더를 사�
 
 | 폴더 | 대상 | 실행 시점 | Globals 타입 | 반환 타입 | 주문 여부 |
 |---|---|---|---|---|---|
-| `strategy/stock/*.cs` | 국내주식 개별 관심종목 | 실시간 체결 틱(`S3_`/`K3_`)마다 1회 + 일봉 시뮬레이션 | `StrategyGlobals` | `ScriptResult` | **신호 전용** (차트 마커/트레이스 + 로그 + 시뮬레이션) |
-| `strategy/ofuture/*.cs` | 해외선물 개별 관심계약 | 실시간 체결 틱(`OVC`)마다 1회(또는 완성봉 페이퍼) + 일봉/분봉 시뮬레이션 | `OFutureStrategyGlobals` | `ScriptResult` | **신호/페이퍼 전용** (주문 미전송) |
-| `strategy/supervisor/*.cs` | AI 자율 운용 카탈로그 | `MarketSupervisor`가 분봉 완료 시 실행 + 시뮬레이션 호환 | `SupervisorScriptInput` | `SupervisorScriptOrder?` | **실제 자동 주문 실행** (`catalog.json` 등록 필요) |
+| `strategy/stock/*.cs` | 국내주식 관심종목 | S3_/K3_ 틱 또는 일봉 시뮬레이션 | `StrategyGlobals` | `ScriptResult` | 신호·차트·모의 원장 |
+| `strategy/ofuture/*.cs` | 해외선물 관심계약 | OVC 틱 또는 완성봉 페이퍼·시뮬레이션 | `OFutureStrategyGlobals` | `ScriptResult` | 신호·페이퍼 |
+| `strategy/supervisor/*.cs` | 자율 운용 완성봉 | 배정 후 완성봉 평가 | `SupervisorScriptInput` | `SupervisorScriptOrder?` | 호스트 승인 후 주문 가능 |
+
+별도 경로인 `supervisor/realtime/*.cs`는 단타용 단일 방향 식이다. `ScriptResult`를 반환하지 않는다. [단타 규칙](supervisor/STRATEGY_GUIDE_FOR_AI.md)을 확인한다. 대기열 포화·동시 실행 방지로 틱이 생략될 수 있어 호출 횟수를 체결 건수로 간주하지 않는다.
 
 ### 파일 배치 및 이름 규칙
 - **UI 자동 인식**: `strategy/stock/` 또는 `strategy/ofuture/` 폴더에 `*.cs` 파일을 넣으면 각 상세 화면의 전략 선택 드롭다운에 자동 표시됩니다.
@@ -39,13 +79,13 @@ DumbTrader는 목적에 따라 `strategy/` 아래 3개의 하위 폴더를 사�
 - **해외선물 완성봉 전용 파일명 규칙 (선택)**:
   - `daily_<SYMBOL>.cs`: 일봉 완성 시점에 실행되는 페이퍼 전략 (`CompletedBarIntervalMinutes == 0`)
   - `minute10_<SYMBOL>.cs`: 10분봉 완성 시점에 실행되는 페이퍼 전략 (`CompletedBarIntervalMinutes == 10`)
-  - 일반 이름(예: `my_strategy.cs`)은 실시간 OVC 틱마다 실행되며, 시뮬레이션에서는 사용자가 선택한 주기(일봉/1분/5분/10분)로 실행됩니다.
+  - 일반 파일명은 OVC 틱 신호용이다. 시뮬레이션은 선택한 봉을 사용한다. [StrategySourceFiles](../Services/StrategySourceFiles.cs)의 유효한 `<파일>.cs.strategy.json`이 있으면 해외선물에서 파일명보다 우선하며 종목과 완성봉 주기(0·1·10)를 고정한다. 국내주식에서도 대상 종목 일치를 검사한다. 메타데이터를 임의로 만들지 않는다.
 
 ---
 
 ## 2. Roslyn 스크립트 실행 환경 및 필수 제약사항
 
-모든 전략 스크립트는 `Services/RoslynScriptRunner.cs`의 `CSharpScript.Create<object>(code, _options, globalsType)`로 컴파일·캐시되어 실행됩니다.
+개별 전략은 [RoslynScriptRunner](../Services/RoslynScriptRunner.cs)의 `CSharpScript.Create<object>`로 실행한다. 아래 ‘금지’는 생성 코드의 작성 규칙이다. 일반 스크립트 실행기는 격리된 보안 환경을 제공하지 않는다. 사용자 입력의 매매 규칙만 구현하고 파일·네트워크·프로세스·리플렉션·직접 주문 호출을 넣지 않는다.
 
 ### 2.1 기본 문법 구조
 - **C# 최상위 스크립트(Top-level Script)** 형식입니다. `namespace`, `class Program`, `Main()`을 쓰지 말고 바로 실행 문장을 작성합니다.
@@ -74,14 +114,14 @@ DumbTrader는 목적에 따라 `strategy/` 아래 3개의 하위 폴더를 사�
 1. **EF Core 확장 메서드 호출 금지**: `Microsoft.EntityFrameworkCore` 어셈블리가 스크립트 참조에 명시적으로 추가되어 있지 않습니다.
    - ❌ 금지: `DbContext.StockChartDatas.AsNoTracking()`, `.ToListAsync()`, `.FirstOrDefaultAsync()`
    - ✅ 허용: `System.Linq`의 동기 LINQ 메서드만 사용 (`.Where()`, `.OrderBy()`, `.OrderByDescending()`, `.Take()`, `.Select()`, `.ToList()`, `.FirstOrDefault()`, `.Any()`, `.Count()`)
-2. **전처리 지시문 금지**: `#r`, `#load`, `#line` 지시문은 보안/진단 규칙에 의해 거부됩니다.
+2. `#r`, `#load`, `#line`을 사용하지 않는다. 외부 패키지나 참조를 임의로 추가하지 않는다.
 3. **실행 시간 제한(Timeout)**:
    - 실시간 틱 실행 (`stock`, `ofuture` live, `supervisor`): **5초**
-   - 해외선물 시뮬레이션/완성봉 실행: **20초**
+   - 해외선물 시뮬레이션/완성봉 실행은 **20초**다. 시간 제한은 컴파일 후 시작하는 협조적 취소이므로 무한 루프를 안전하게 중단한다고 가정하지 않는다.
    - 종목당 실시간 대기열은 최대 256틱이며 동시 워커는 2슬롯(`StockStrategyWorkQueue`)이므로, **매 틱마다 DB를 반복 조회하면 지연됩니다. 최초 1회만 DB에서 과거 봉을 읽어 `Context`에 저장하고 이후 틱은 메모리에서만 증분 갱신하세요.**
 4. **DB 쓰기 금지**: `DbContext`는 읽기 전용으로만 사용하세요(`Add`, `Remove`, `SaveChanges` 호출 금지).
 5. **로깅 과다 출력 금지**: `Logging.Log(...)`는 UI 로그창(최근 500건)에 표시되므로 **매 틱마다 호출하지 말고 `BUY`/`SELL` 신호 발생 또는 중요 상태 전환 시에만 호출**하세요.
-6. **해시 기반 컴파일 캐시**: 스크립트 본문의 `SHA256` 해시로 컴파일 델리게이트가 캐시됩니다. 파일을 수정하면 다음 실행 시 자동 재컴파일됩니다.
+6. 컴파일 캐시 키는 Globals 타입과 소스 해시다. 시뮬레이션과 이미 배정된 전략은 소스 스냅샷을 사용할 수 있으므로 변경 후 다시 로드해 확인한다.
 7. **Null-Safe 호출 권장**: 단위 테스트나 경량 검증 환경에서는 `DbContext`나 `Logging`이 `null`일 수 있으므로 `Logging?.Log(...)`, `DbContext is not null` 형태로 안전하게 방어하세요.
 
 ### 2.4 전략 파일 첫머리 상세 주석 규칙 (필수)
@@ -95,7 +135,7 @@ DumbTrader는 목적에 따라 `strategy/` 아래 3개의 하위 폴더를 사�
 4. **청산 / 손절 / 익절 조건** (손절선, 트레일링 스탑, 목표가, 이탈 조건, 중복 신호 방지 규칙)
 5. **사용 데이터** (조회하는 DB 테이블·봉 수, 활용하는 실시간 필드 또는 메모리 서비스)
 6. **차트 시각화 항목** (차트에 그려지는 `Line`, `Step`, `Band`, `Condition`, `PriceLevels` 목록)
-7. **주요 파라미터** (조정 가능한 핵심 상수와 의미)
+7. **수량과 가정**. 기준 자본·투입률·위험률·비용·상한·매도량·미체결 처리와 사용자가 지정하지 않은 기본값을 명시한다.
 
 표준 헤더 주석 형식 예시:
 ```csharp
@@ -112,9 +152,12 @@ DumbTrader는 목적에 따라 `strategy/` 아래 3개의 하위 폴더를 사�
  *  - (실시간 전용) 체결강도(cpower) 데이터 존재 시 90 이상
  *
  * [청산 조건 (SELL)]
- *  - 보유 상태 & 당일 중복 신호 없음
+ *  - 보유 중이면 당일 진입 후에도 청산 허용. 청산 후 당일 재진입 금지.
  *  - 현재가가 20일선 하향 이탈 또는 14일 ATR 기반 2.2배 추적 손절가 이탈
  *
+ * [수량과 기본 가정]
+ *  - 진입은 자본 5%와 손절 위험 0.25% 중 작은 수량으로 내림. 비용 포함 1주 미만이면 대기.
+ *  - 청산은 확인된 보유량. 실시간은 페이퍼 원장의 자본·보유량을 사용.
  * [사용 데이터]
  *  - DB: StockChartDatas (최초 1회 과거 최대 80거래일 일봉 로드, 미래 참조 차단)
  *  - 실시간: RealData (price, open, high, low, volume, cpower)
@@ -144,8 +187,8 @@ DumbTrader는 목적에 따라 `strategy/` 아래 3개의 하위 폴더를 사�
 | `Logging` | `LoggingService` | `Logging.Log(string message)` 로깅 서비스 | 동일 |
 | `StockDataService` | `IStockDataService` | 런타임 실제 객체는 `DumbTrader.Services.StockDataService` | 동일 (읽기 전용 사용 권장) |
 | `IsSimulation` | `bool` | 시뮬레이션 여부 | `true`: 일봉 백테스트 / `false`: 실시간 틱 |
-| `SeedMoney` | `int` | 초기 자본금(원) | 시뮬레이션 시 사용자 입력값 / 실시간 기본 `0` |
-| `Context` | `Dictionary<string, object>` | 종목별 영속 상태 저장소 (틱/봉 간 데이터 유지) | 아래 `HasPosition` 주의사항 필독 |
+| `SeedMoney` | `int` | 초기 자본금(원) | 시뮬레이션 초기 자본 / 실시간은 설정한 페이퍼 초기 자본 |
+| `Context` | `Dictionary<string, object>` | 종목별 메모리 상태 | 재시작 후 보존되지 않음 |
 
 #### `Stock` (`StockInfo`) 필드
 - `Stock.shcode` (`string`): 6자리 종목코드 (예: `"005930"`)
@@ -182,12 +225,12 @@ DumbTrader는 목적에 따라 `strategy/` 아래 3개의 하위 폴더를 사�
 | `exchname` | `string` | 거래소명 | `""` |
 
 > **중요 — `Context`의 포지션·자본금 키와 수량 결정 방식**:
-> - **시뮬레이션(`SimulationService`)**에서는 매 봉 실행 직전에 호스트가 아래 3개 키를 자동 주입합니다:
+> - **일봉 시뮬레이션과 실시간 페이퍼** 모두 스크립트 실행 직전에 호스트가 아래 키를 갱신한다.
 >   - `Context["HasPosition"]` (`bool`): 현재 보유 여부
 >   - `Context["PositionQuantity"]` (`long`): 현재 보유 주수
->   - `Context["AvailableCapital"]` (`double`): 초기 자본금 + 누적 실현손익(현재 가용 현금)
-> - **국내주식 수량 결정**: 전략이 반환한 `ScriptResult.Count`가 실제 매수/매도 주문 수량으로 그대로 반영됩니다(시뮬레이션 엔진이 가용 자본금으로 매수 가능한 최대 주수 한도 내에서 체결). 종가에서 반환된 `"BUY"`/`"SELL"` 신호는 **다음 봉 시가**에 체결됩니다.
-> - **실시간(`StockDashboardViewModel.EvaluateTick`)**에서는 `strategy/stock/*.cs`가 **신호 전용**이므로 호스트가 `HasPosition`/`PositionQuantity`/`AvailableCapital`을 자동 갱신하지 않습니다. 실시간에서도 매수→매도 사이클과 수량을 추적하려면, `IsSimulation`일 때는 호스트 키를 읽고 실시간일 때는 자체 상태 키(예: `Context["My_LivePos"]`, `Context["My_LiveQty"]`)를 관리하는 패턴을 사용하세요.
+>   - `Context["AvailableCapital"]` (`double`)은 `max(0, 초기자본 + 누적 실현손익)`이다. 보유 평가액·미체결 예약액을 반영한 주문 가능 현금으로 간주하지 않는다.
+> - `Count`는 요청량이다. [BarExecution](../Services/Performance/BarExecution.cs)과 `StrategyLedger.Fill`은 다음 거래 가능 봉 시가에서 비용·자금·수량 한도를 적용한다. 주식 공매도와 같은 방향 증액은 처리하지 않는다. **양의 반대 신호는 기존 보유 전량을 청산**한다. 부분 매도나 당일 반전을 지원한다고 설명하지 않는다. 마지막 봉 신호는 미체결로 남을 수 있다.
+> - [주식 페이퍼 원장](../Services/StockPaperSession.cs)은 `Context["PaperEntryPrice"]`에 실제 가상 체결가(`double`, 미보유 시 0)를 추가한다. 신호만으로 보유량을 직접 변경하지 않는다. 날짜 변경 또는 수신 중지 후 재개 시 이전 대기 신호를 이월하지 않는다. 재시작하거나 같은 전략을 다시 선택하면 저장된 원장에서 위 키를 다시 채운다. 실계좌 주문은 전송하지 않는다.
 
 #### 반환값 (`ScriptResult`)
 ```csharp
@@ -215,12 +258,14 @@ return new ScriptResult(
 | `DbContext` | `DumbTraderDbContext` | SQLite DB 컨텍스트 |
 | `Logging` | `LoggingService` | `Logging.Log(string message)` |
 | `IsSimulation` | `bool` | 시뮬레이션 여부 |
-| `SeedMoney` | `double` | 자본금 (시뮬레이션 시 `초기자본 + 실현손익`, 실시간 `0`) |
+| `SeedMoney` | `double` | 시뮬레이션과 완성봉 페이퍼는 각각 설정한 초기 자본금 + 해당 원장의 실현손익, 일반 OVC 틱은 0 |
 | `SimulationDate` | `DateTime` | 현재 판단 기준 날짜 (`KoreaDate` → `OverseasDate` → `ReceivedAtUtc.Date`) |
 | `CompletedBarIntervalMinutes` | `int?` | `0`: 일봉 / `1`,`5`,`10`: 분봉 / `null`: 실시간 틱 |
 | `PositionSide` | `string` | 현재 포지션 방향: `"FLAT"`, `"LONG"`, `"SHORT"` (시뮬레이션/완성봉 페이퍼에서 자동 갱신) |
 | `PositionQuantity` | `long` | 현재 보유 계약 수 (절댓값, `0` 이상) |
-| `Context` | `Dictionary<string, object>` | 계약별 영속 상태 저장소 |
+| `Context` | `Dictionary<string, object>` | 계약별 메모리 상태. 재시작 시 소실 |
+
+`IsSimulation == false`에는 일반 틱과 완성봉 페이퍼가 모두 포함된다. 일반 틱은 기본 `FLAT/0`이라 실제 보유 판정에 쓸 수 없다. [완성봉 페이퍼](../Services/OFutureCompletedBarStrategy.cs)는 시뮬레이션과 같은 위험 한도와 비용 정책을 사용한다. 체결가는 페이퍼에서 수신한 실시간 체결가, 시뮬레이션에서 다음 거래 가능 봉의 시가이므로 체결 수량과 손익은 달라질 수 있다.
 
 #### `Contract` (`OFutureContract`) 주요 필드
 - `Symbol` (`string`): 종목코드 (예: `"NQH26"`, `"CLJ26"`)
@@ -260,7 +305,7 @@ return new ScriptResult(
 
 ### 3.3 AI 자율 운용 카탈로그 전략 (`strategy/supervisor/*.cs`)
 
-`MarketSupervisor`가 실제 자동 주문에 사용하는 전략은 `strategy/supervisor/`에 위치하며 **`catalog.json`에 등록**되어야 합니다. Globals와 반환 타입이 위 두 방식과 완전히 다릅니다.
+완성봉용 자율 운용 스크립트는 `strategy/supervisor/catalog.json`에 등록한다. 두 상세 화면의 전략 목록은 사용자 스크립트 전용이며 `supervisor_<id>.cs`는 제외한다. 해당 파일을 복사하여 실시간 개별 전략으로 실행하지 않는다.
 
 - **Globals**: `SupervisorScriptInput` (`Models/SupervisorScriptModels.cs`)
   - `Bars` (`SupervisorBar[]`): 완성된 분봉 배열 (`ClosedAt`, `Open`, `High`, `Low`, `Close`, `Volume`)
@@ -283,7 +328,7 @@ return new ScriptResult(
 DumbTrader의 차트 엔진(`DumbTrader.Charts`)은 전략 스크립트가 반환한 `ScriptResult`의 **`Message` · `Traces` · `StockPriceLevels` / `FuturePriceLevels`**를 자동으로 캔들 차트 위에 렌더링합니다.
 
 ### 4.1 매수/매도 신호 기호 (자동 표시)
-- `ScriptResult`에서 `Message == "BUY"` 또는 `"SELL"`을 반환하면 별도 코드 없이 차트 캔들 위에 **매수/매도 신호 마커(`BuySignal`/`SellSignal`)**가 자동 표시됩니다.
+- 호스트의 위험 검사를 통과한 `BUY` 또는 `SELL` 신호에 **매수/매도 신호 마커(`BuySignal`/`SellSignal`)**가 표시됩니다. 주식 페이퍼는 다음 유효 틱에서 실제로 가상 체결된 경우에만 진입·청산 마커가 추가됩니다. 스크립트가 직접 그리는 `Traces`는 체결 증거로 사용할 수 없습니다.
 - 시뮬레이션에서는 다음 봉 시가 체결 시 **진입(`Entry`)/청산(`Exit`) 체결 마커**도 자동 추가되며, 마우스를 올리면 시각·종목·전략명·수량·가격·체결비용 툴팁이 표시됩니다.
 
 ### 4.2 `Traces` (`StrategyTraceValue`) — 4가지 차트 오버레이 API
@@ -349,9 +394,9 @@ public sealed record StrategyTraceValue(
 
 ---
 
-## 5. DB(`DumbTraderDbContext`) 전체 스키마 및 조회 가이드
+## 5. 스크립트의 DB 조회 범위
 
-스크립트에서는 전역 변수 `DbContext`를 통해 DumbTrader의 SQLite 데이터베이스(`dumbtrader.db`)의 모든 테이블을 조회할 수 있습니다.
+개별 전략에는 [DumbTraderDbContext](../Services/DumbTraderDbContext.cs)가 주입된다. 아래 목록은 해당 컨텍스트의 공개 `DbSet`이다. 호스트의 통합 시세 저장소, AI 운용 기록, 계좌 서비스까지 같은 방식으로 사용할 수 있다고 가정하지 않는다. 매매 판단에는 필요한 시세 데이터만 읽는다.
 
 ### 5.1 전체 테이블(`DbSet`) 목록 및 상세 컬럼
 
@@ -445,13 +490,14 @@ public sealed record StrategyTraceValue(
 
 ### 5.2 DB 조회 모범 패턴 (필수 규칙)
 
+이 절은 필요할 때만 사용하는 부분 코드다. `DbContext`에서 보이는 현재 DB 전체는 과거 판단 시점에 알려진 자료와 다를 수 있다. 종목·계약월·거래 세션·봉 마감·수신 시각을 확인한다. 당시 버전이 입증되지 않는 데이터는 엄밀한 시점 재현 근거로 쓰지 않는다. 주문 원장·계좌 정보는 전략 입력에서 제외한다.
+
 #### 패턴 1: 과거 일봉 최초 1회 로드 + 미래 참조 차단 + `Context` 캐싱
 ```csharp
-// 시뮬레이션이면 봉 날짜("yyyyMMdd"), 실시간이면 오늘 날짜("yyyyMMdd")
-var periodKey = IsSimulation && RealData.chetime?.Length == 8 && RealData.chetime.All(char.IsDigit)
-    ? RealData.chetime
-    : DateTime.Today.ToString("yyyyMMdd");
-
+var periodKey = IsSimulation ? RealData.chetime : DateTime.UtcNow.AddHours(9).ToString("yyyyMMdd");
+if (!DateTime.TryParseExact(periodKey, "yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture,
+    System.Globalization.DateTimeStyles.None, out _)) return new ScriptResult(true, "HOLD", 0);
+// 첫 로드 이후에는 다음 판단 전까지 완성된 봉만 추가하고 오래된 항목을 제거한다.
 if (!Context.TryGetValue("DailyBars", out var cached) || cached is not List<StockChartData> dailyBars)
 {
     // 반드시 periodKey보다 과거 데이터만 조회 (미래 참조/Look-ahead Bias 원천 차단!)
@@ -478,33 +524,33 @@ if (!Context.TryGetValue("DailyBars", out var cached) || cached is not List<Stoc
 ```csharp
 // 실시간 장중 1분봉을 5분봉으로 집계하는 예시
 if (!IsSimulation)
+if (!IsSimulation && DateTime.TryParseExact(RealData.chetime, "HHmmss",
+    System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var tickAt))
 {
     var today = DateTime.UtcNow.AddHours(9).ToString("yyyyMMdd");
+    var cutoff = tickAt.Hour * 60 + tickAt.Minute;
     var rawMinutes = DbContext.StockMinuteBars
         .Where(b => b.Symbol == Stock.shcode && b.TradeDate == today)
         .OrderBy(b => b.TradeTime)
         .Select(b => new { b.TradeTime, b.Open, b.High, b.Low, b.Close, b.Volume })
         .ToList();
-
     var bars5m = rawMinutes
-        .Where(b => b.TradeTime.Length >= 4 && b.Close > 0)
-        .GroupBy(b =>
-        {
-            var hh = b.TradeTime.Substring(0, 2);
-            var mm = int.TryParse(b.TradeTime.Substring(2, 2), out var m) ? (m / 5) * 5 : 0;
-            return $"{hh}{mm:D2}";
-        })
-        .OrderBy(g => g.Key, StringComparer.Ordinal)
-        .Select(g =>
-        {
-            var list = g.ToList();
-            return (Bucket: g.Key, Open: list[0].Open, High: list.Max(x => x.High),
-                    Low: list.Min(x => x.Low), Close: list[^1].Close, Volume: list.Sum(x => x.Volume));
-        })
+        .Where(b => b.Low > 0 && b.High >= Math.Max(b.Open, b.Close) &&
+            b.Low <= Math.Min(b.Open, b.Close) && b.Volume >= 0)
+        .Select(b => (Bar: b, Minute: DateTime.TryParseExact(b.TradeTime, "HHmm",
+            System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None,
+            out var tm) ? tm.Hour * 60 + tm.Minute : -1))
+        .Where(x => x.Minute >= 0 && x.Minute < cutoff)
+        .GroupBy(x => x.Minute / 5)
+        .Where(g => g.Count() == 5 && g.Select(x => x.Minute).Distinct().Count() == 5)
+        .OrderBy(g => g.Key)
+        .Select(g => (StartMinute: g.Key * 5, Open: g.First().Bar.Open,
+            High: g.Max(x => x.Bar.High), Low: g.Min(x => x.Bar.Low),
+            Close: g.Last().Bar.Close, Volume: g.Sum(x => (decimal)x.Bar.Volume)))
         .ToList();
 }
 ```
-> **성능 팁**: 실시간 틱마다 1분봉 테이블을 쿼리하지 말고, `Context["LastMinBucket"]`에 현재 `"HHmm"`을 기록해 **분이 바뀔 때만(1분에 1회)** DB를 다시 읽고, 같은 분 안에서는 마지막 봉만 `RealData.price`로 갱신하세요!
+정규장 단일 세션의 `HHmm` 시작 시각 예시다. 예외 개장·휴장·휴식 구간은 별도로 확인한다. 완성봉은 틱으로 덮어쓰지 않는다. 마지막으로 처리한 5분 구간 키를 저장하고 구간 전환 시만 읽는다. 호스트의 [LocalMarketReader](../Services/MarketData/LocalMarketReader.cs)는 세션 단위로 집계하지만 개별 스크립트의 Globals에는 그 서비스가 없다.
 
 #### 패턴 3: 타 종목(벤치마크 ETF · 대장주 · 상관 계약) 교차 조회
 ```csharp
@@ -520,7 +566,7 @@ var marketCloses = DbContext.StockChartDatas
 
 #### 패턴 4: 해외선물 과거 분봉/일봉 조회
 ```csharp
-var interval = CompletedBarIntervalMinutes ?? 0;
+if (CompletedBarIntervalMinutes is not int interval) return new ScriptResult(true, "HOLD", 0);
 var barDate = RealData.OverseasDate;
 var barTime = RealData.TradeTime;
 
@@ -553,7 +599,7 @@ else
 
 ## 6. DumbTrader 메모리 데이터 접근 가이드
 
-전략 스크립트가 DumbTrader 메모리에 있는 데이터를 사용하는 방법은 **3단계 계층**으로 나뉩니다.
+입력은 주입된 객체와 전략 전용 메모리를 우선한다.
 
 ### 6.1 1순위 (가장 안전·권장): `Context` 딕셔너리
 - `Context` (`Dictionary<string, object>`)는 종목/계약별로 메모리에 유지되는 전용 상태 저장소입니다.
@@ -563,49 +609,12 @@ else
 
 ### 6.2 2순위: Globals에 직접 주입된 메모리 객체
 - **국내주식**: `Stock`, `RealData` (실시간 체결강도 `cpower`, 가중평균가 `w_avrg`, 매도/매수 1호가 `offerho`/`bidho`, 매수/매도 누적체결량 `msvolume`/`mdvolume`이 이미 들어있음!), `StockDataService`
-  - `StockDataService`의 실제 타입은 `DumbTrader.Services.StockDataService`입니다. (`using DumbTrader.Services;` 후 `if (StockDataService is StockDataService sds)`)
+  - `StockDataService`를 이용해 구독·조회·주문을 유발하지 않는다.
 - **해외선물**: `Contract` (틱 크기/가치/증거금), `RealData` (체결량/매수·매도체결량), `PositionSide`, `PositionQuantity`
 
-### 6.3 3순위 (고급, 실시간 전용): `App.ServiceProvider`를 통한 싱글톤 메모리 서비스 조회
+### 6.3 추가 데이터가 필요할 때
 
-`DumbTrader.App.ServiceProvider`는 `public static IServiceProvider?`로 공개되어 있으므로 **실시간 실행 중(`!IsSimulation`)** 앱의 DI 컨테이너에 등록된 싱글톤 서비스의 메모리 캐시를 **읽기 전용**으로 조회할 수 있습니다.
-
-> **⚠️ 컴파일 및 실행 필수 가드 규칙**:
-> 1. **리플렉션으로 `ServiceProvider` 조회**: `DumbTrader.App`은 WPF `System.Windows.Application`을 상속하지만 Roslyn 스크립트 기본 참조에 `PresentationFramework`가 없습니다. 따라서 `DumbTrader.App.ServiceProvider`를 직접 쓰면 `CS0012` 컴파일 오류가 날 수 있으므로, 아래와 같이 **`typeof(ScriptResult).Assembly` 리플렉션으로 `IServiceProvider`를 꺼내야 안전하게 컴파일됩니다.**
-> 2. **실시간 가드**: 시뮬레이션이나 단위 테스트에서는 `ServiceProvider`가 `null`이거나 현재 시점 데이터이므로 **반드시 `!IsSimulation`과 null 체크**를 거쳐야 합니다.
-> 3. **읽기 전용 엄수**: 절대로 메모리 서비스의 상태 변경 메서드(구독/해제, TR 요청, 주문, 설정 저장 등)를 스크립트에서 호출하지 마세요. 순수 조회 메서드/프로퍼티만 사용하세요.
-
-#### 조회 가능한 주요 메모리 서비스 (WPF 비의존, 안전하게 캐스팅 가능)
-
-| 서비스 타입 (`DumbTrader.Services.*`) | 주요 메모리 읽기 API | 활용 예시 |
-|---|---|---|
-| `OFutureRealDataService` | `GetLatestOrderBook(symbol)` → `OFutureOrderBook?` (`AskPrices[5]`, `BidPrices[5]`, `AskSizes[5]`, `BidSizes[5]`, `TotalAskSize`, `TotalBidSize`)<br>`GetLatestTrade(symbol)` → `OFutureRealData?`<br>`Subscriptions` | 실시간 5단계 호가 잔량 불균형(매수잔량/매도잔량 비율), 스프레드 계산, 타 계약 실시간 가격 참조 |
-| `OFutureDataService` | `GetChartData(symbol)` (메모리 캐시 일봉)<br>`GetMinuteChartData(symbol, interval)` (메모리 캐시 분봉)<br>`GetWatchlistQuotes()` (관심계약 일괄 시세·호가)<br>`GetDailyTradeData(symbol, "0")`<br>`Watchlist`, `Contracts` | DB 재조회 없이 메모리에 로드된 해외선물 분봉/일봉·관심계약 시세 즉시 참조 |
-| `AccountService` | `CurrentAccount` (`AccountInfo?`), `GetAccounts()` | 현재 선택된 계좌 번호 확인 (DB `StockLiveOrders` 필터링 시 활용) |
-
-> **참고**: `StrategyService.StrategyStocks`나 `StockDashboardViewModel.StockCards`는 WPF/ObservableCollection 타입을 노출하므로 기본 Roslyn 참조에서 컴파일 오류가 날 수 있습니다. 주식 관심종목·주문·분봉 정보는 전역 `Stock`, `RealData`, `DbContext`(`StockMinuteBars`, `StockChartDatas`, `StockLiveOrders`, `Stocks`)를 사용하는 것이 가장 안전합니다.
-
-#### 실시간 해외선물 5호가 잔량 비율 읽기 예시 (컴파일 안전 패턴)
-```csharp
-double orderBookImbalance = 1.0;
-if (!IsSimulation)
-{
-    var sp = typeof(ScriptResult).Assembly
-        .GetType("DumbTrader.App")?
-        .GetProperty("ServiceProvider")?
-        .GetValue(null) as IServiceProvider;
-
-    if (sp?.GetService(typeof(DumbTrader.Services.OFutureRealDataService))
-        is DumbTrader.Services.OFutureRealDataService futureReal)
-    {
-        var book = futureReal.GetLatestOrderBook(Contract.Symbol);
-        if (book is not null && book.TotalAskSize > 0)
-        {
-            orderBookImbalance = (double)book.TotalBidSize / book.TotalAskSize;
-        }
-    }
-}
-```
+스크립트가 앱 DI 컨테이너를 탐색하거나 계좌·주문 원장, UI 객체를 직접 읽지 않게 한다. 과거 재현에 필요한 추가 시세가 제공되지 않으면 누락된 입력과 이에 따른 진입 보류 조건을 설명한다. 시세를 임의로 만들지 않는다.
 
 #### 실시간 국내주식 호가 스프레드 및 체결강도 활용 예시 (`RealData`에서 바로 가능!)
 국내주식은 별도 서비스 조회 없이 `RealData` 자체에 이미 호가/수급 필드가 들어 있습니다.
@@ -636,7 +645,7 @@ if (!IsSimulation && RealData.bidho > 0 && RealData.offerho >= RealData.bidho)
 5. **중복 신호 방지 · 포지션 관리 · 수량 결정(포지션 사이징)**
    - 같은 봉/같은 날에 동일 신호가 연속 폭주하지 않도록 `LastSignalPeriod` 또는 크로스오버(직전 조건 미충족 → 현재 충족) 판정 적용.
    - 보유 중에는 진입가(`EntryPrice`)와 최고가/최저가(`PeakPrice`/`TroughPrice`)를 `Context`에 추적해 손절/익절/트레일링 스탑 계산.
-   - **전략 내부 수량 결정**: 특별한 고정 주수 요구가 없다면 매수 시 `Context["AvailableCapital"]`(없으면 `SeedMoney`) × 투입 비율(예: `0.95`) ÷ 현재가로 주수를 계산해 `ScriptResult.Count`로 반환하고, 매도 시 `Context["PositionQuantity"]` 전량을 반환(실시간 `SeedMoney == 0` 환경은 기본 `1`주).
+   - 첫머리 산식으로 매수량을 계산하고 청산 시 실제 모의 보유량을 사용한다. 기존 배포 파일에 더 큰 투입률이나 최소 1주 예시가 있더라도 신규 작성 기본값으로 복사하지 않는다.
 6. **차트 시각화 자동 포함 (필수!)**
    - **가격 지표선** (이평선, 볼린저 상·중·하단, VWAP, 켈트너 채널 등) → `StrategyTraceKind.Line`
    - **기준가·손절가·목표가** (돌파선, 박스 상/하단, 손절가, 트레일링 스탑, 목표가) → `StrategyTraceKind.Step` **+** `StockPriceLevels` (또는 `FuturePriceLevels`)
@@ -646,7 +655,7 @@ if (!IsSimulation && RealData.bidho > 0 && RealData.offerho >= RealData.bidho)
 7. **실시간/시뮬레이션 양쪽 호환**
    - `RealData.chetime` 포맷 차이(시뮬 `"yyyyMMdd"` vs 실시간 `"HHmmss"`) 처리.
    - `cpower`/`w_avrg`/`offerho`/`bidho` 등 실시간 전용 필드는 `!IsSimulation && 값 > 0` 조건에서만 필터링(시뮬레이션에서 0 때문에 진입이 영원히 막히지 않도록!).
-   - 국내주식 실시간에서는 `Context["HasPosition"]`이 자동 주입되지 않으므로, `IsSimulation` 분기 또는 자체 포지션 상태 동기화 처리.
+   - 국내주식은 시뮬레이션과 페이퍼 모두 매번 호스트의 보유량과 자본을 확인한다.
 8. **절제된 로깅 & 컴파일 규칙 준수**
    - `Logging?.Log(...)`는 `BUY`/`SELL` 신호 시점에만 핵심 수치와 함께 1줄 출력.
    - `AsNoTracking()`/`ToListAsync()` 등 EF Core 확장 메서드와 `#r`/`#load` 지시문 절대 미사용.
@@ -655,353 +664,162 @@ if (!IsSimulation && RealData.bidho > 0 && RealData.offerho >= RealData.bidho)
 
 ## 8. 복사해 바로 쓰는 실전 템플릿
 
-### 8.1 템플릿 A — 국내주식 일봉+실시간 겸용 전략 (`strategy/stock/*.cs`)
+### 8.1 국내주식 일봉 돌파와 수량 계산
 
-> 아래 템플릿은 **20일 볼린저 밴드 + RSI(14) + 50일 추세 필터 + 2 ATR 추적 손절** 예시로, DB 과거 일봉 1회 로드, 실시간 당일봉 갱신, 미래 참조 차단, 4종 `Traces`(`Line`/`Step`/`Condition`/`Band`), `StockPriceLevels`, 실시간 체결강도 보조 필터를 모두 포함합니다.
-
-```csharp
-/* ============================================================================
- * 전략명   : 국내주식 추세 필터 + 볼린저 하단 RSI 평균회귀 전략 (템플릿)
- * 대상     : 국내주식 (strategy/stock) · 실시간 틱 & 일봉 시뮬레이션 겸용
- * 개요     : 50일 상승 추세 내에서 20일 볼린저 하단 + RSI 과매도 구간 진입 후
- *            상단 도달/과매수 시 익절하고, 2 ATR 추적 손절로 리스크를 통제한다.
- * ----------------------------------------------------------------------------
- * [진입 조건 (BUY)]  현재가 > MA50 & 현재가 <= 볼린저하단*1.01 & RSI(14) <= 35 (+ 실시간 체결강도 >= 95)
- * [청산 조건 (SELL)] 현재가 >= 볼린저상단 또는 RSI >= 72 또는 (보유 중 최고가 - 2*ATR) 이탈
- * [사용 데이터]      DB StockChartDatas (최초 1회 120일 로드) + RealData
- * [차트 시각화]      Line(MA50, BB중심, BB하단), Step(ATR 손절가), Band(상승추세), Condition(매수/청산), Guide
- * ============================================================================ */
-const int historyCapacity = 120;
-const int trendPeriod = 50;
-const int bbPeriod = 20;
-const int rsiPeriod = 14;
-const int atrPeriod = 14;
-const double atrStopMult = 2.0;
-
-// 1. 현재 판단 기준일 (시뮬레이션: RealData.chetime="yyyyMMdd", 실시간: 오늘 날짜)
-var periodKey = IsSimulation &&
-                RealData.chetime?.Length == 8 &&
-                RealData.chetime.All(char.IsDigit)
-    ? RealData.chetime
-    : DateTime.UtcNow.AddHours(9).ToString("yyyyMMdd");
-
-// 2. 최초 1회 DB에서 과거 일봉만 로드 (미래 데이터 참조 원천 차단)
-const string keyPrefix = "TplStock_";
-if (!Context.TryGetValue(keyPrefix + "Bars", out var barsObj) || barsObj is not List<StockChartData> bars)
-{
-    bars = DbContext.StockChartDatas
-        .Where(x => x.shcode == Stock.shcode && string.Compare(x.date, periodKey) < 0)
-        .OrderByDescending(x => x.date)
-        .Take(historyCapacity)
-        .Select(x => new StockChartData
-        {
-            shcode = x.shcode,
-            date = x.date,
-            open = x.open,
-            high = x.high,
-            low = x.low,
-            close = x.close,
-            jdiff_vol = x.jdiff_vol,
-            value = x.value,
-            sign = x.sign
-        })
-        .ToList();
-    bars.Reverse();
-    Context[keyPrefix + "Bars"] = bars;
-    Context.Remove(keyPrefix + "LastPeriod");
-}
-
-// 3. 현재 틱/봉으로 최신 일봉 갱신
-var price = RealData.price;
-if (price <= 0)
-    return new ScriptResult(true, "HOLD", 0);
-
-var curOpen = RealData.open > 0 ? RealData.open : price;
-var curHigh = RealData.high > 0 ? Math.Max(RealData.high, price) : price;
-var curLow = RealData.low > 0 ? Math.Min(RealData.low, price) : price;
-var curBar = new StockChartData
-{
-    shcode = Stock.shcode, date = periodKey,
-    open = curOpen, high = curHigh, low = curLow, close = price,
-    jdiff_vol = RealData.volume, value = RealData.value, sign = RealData.sign
-};
-
-var samePeriod = Context.TryGetValue(keyPrefix + "LastPeriod", out var lp) && lp is string s && s == periodKey;
-if (samePeriod && bars.Count > 0)
-    bars[bars.Count - 1] = curBar;
-else
-{
-    bars.Add(curBar);
-    Context[keyPrefix + "LastPeriod"] = periodKey;
-}
-while (bars.Count > historyCapacity) bars.RemoveAt(0);
-
-if (bars.Count < trendPeriod)
-    return new ScriptResult(true, "HOLD", 0);
-
-// 4. 지표 계산 (이동평균, 볼린저 밴드, RSI, ATR)
-var ma50 = bars.Skip(bars.Count - trendPeriod).Average(b => (double)b.close);
-var bbWindow = bars.Skip(bars.Count - bbPeriod).Select(b => (double)b.close).ToList();
-var bbMid = bbWindow.Average();
-var bbStd = Math.Sqrt(bbWindow.Average(v => (v - bbMid) * (v - bbMid)));
-var bbUpper = bbMid + 2.0 * bbStd;
-var bbLower = bbMid - 2.0 * bbStd;
-
-double gain = 0, loss = 0;
-for (var i = bars.Count - rsiPeriod; i < bars.Count; i++)
-{
-    var diff = (double)(bars[i].close - bars[i - 1].close);
-    if (diff > 0) gain += diff; else loss -= diff;
-}
-var rsi = loss == 0 ? (gain == 0 ? 50.0 : 100.0) : 100.0 - 100.0 / (1.0 + gain / loss);
-
-var trs = new List<double>(atrPeriod);
-for (var i = Math.Max(1, bars.Count - atrPeriod); i < bars.Count; i++)
-{
-    var hl = (double)(bars[i].high - bars[i].low);
-    var hc = Math.Abs((double)bars[i].high - bars[i - 1].close);
-    var lc = Math.Abs((double)bars[i].low - bars[i - 1].close);
-    trs.Add(Math.Max(hl, Math.Max(hc, lc)));
-}
-var atr = trs.Count > 0 ? trs.Average() : 0.0;
-
-// 5. 포지션 상태 파악 (시뮬레이션은 호스트 자동 주입, 실시간은 자체 추적)
-var hasPosition = IsSimulation
-    ? (Context.TryGetValue("HasPosition", out var hp) && hp is bool b && b)
-    : (Context.TryGetValue(keyPrefix + "LivePos", out var lpPos) && lpPos is bool lb && lb);
-
-var alreadySignaled = Context.TryGetValue(keyPrefix + "LastSig", out var ls) && ls is string lss && lss == periodKey;
-var uptrend = price > ma50;
-
-// 6. 차트 시각화 구성 (추세선, 보조선, 음영, 조건 기호)
-var levels = new List<StockStrategyPriceLevel>
-{
-    new("볼린저 하단", bbLower),
-    new("볼린저 중심", bbMid)
-};
-var traces = new List<StrategyTraceValue>
-{
-    new("이동평균(50)", StrategyTraceKind.Line, ma50),
-    new("볼린저 중심(20)", StrategyTraceKind.Line, bbMid),
-    new("볼린저 하단(2σ)", StrategyTraceKind.Line, bbLower),
-    new("상승 추세 필터", StrategyTraceKind.Band, uptrend ? 1 : 0, $"RSI={rsi:F1}, ATR={atr:N0}")
-};
-
-// 7. 매도(보유 관리) 판단
-if (hasPosition)
-{
-    var peak = Context.TryGetValue(keyPrefix + "Peak", out var pk) && pk is double d ? Math.Max(d, (double)price) : (double)price;
-    Context[keyPrefix + "Peak"] = peak;
-    var stopPrice = atr > 0 ? peak - atr * atrStopMult : ma50;
-    levels.Add(new("ATR 손절 <", stopPrice));
-    traces.Add(new("ATR 추적 손절가", StrategyTraceKind.Step, stopPrice));
-
-    var hitTarget = price >= bbUpper || rsi >= 72.0;
-    var hitStop = price < stopPrice;
-    traces.Add(new("청산 조건", StrategyTraceKind.Condition, (hitTarget || hitStop) ? price : null,
-        hitStop ? $"손절가({stopPrice:N0}) 이탈" : hitTarget ? $"목표 도달(RSI={rsi:F1})" : null));
-
-    if (!alreadySignaled && (hitTarget || hitStop))
-    {
-        var sellQty = IsSimulation && Context.TryGetValue("PositionQuantity", out var qObj) && qObj is long sq && sq > 0
-            ? (int)Math.Clamp(sq, 1L, int.MaxValue)
-            : 1;
-        Context[keyPrefix + "LastSig"] = periodKey;
-        if (!IsSimulation) Context[keyPrefix + "LivePos"] = false;
-        Logging?.Log($"[전략 매도] {Stock.shcode} {Stock.hname} · {sellQty}주 · 현재가={price:N0}, RSI={rsi:F1}, 손절가={stopPrice:N0}");
-        return new ScriptResult(true, "SELL", sellQty) { StockPriceLevels = levels, Traces = traces };
-    }
-    return new ScriptResult(true, "HOLD", 0) { StockPriceLevels = levels, Traces = traces };
-}
-
-Context.Remove(keyPrefix + "Peak");
-
-// 8. 매수 진입 판단 및 수량 계산 (실시간 체결강도 필터는 실시간에서만 적용)
-var liveFlowOk = IsSimulation || RealData.cpower <= 0 || RealData.cpower >= 95f;
-var buySignal = uptrend && price <= bbLower * 1.01 && rsi <= 35.0 && liveFlowOk;
-traces.Add(new("과매도 매수 포착", StrategyTraceKind.Condition, buySignal ? price : null,
-    buySignal ? $"RSI={rsi:F1}, 하단={bbLower:N0}" : null));
-
-if (!alreadySignaled && buySignal)
-{
-    var availCap = Context.TryGetValue("AvailableCapital", out var cObj) && cObj is double c && double.IsFinite(c)
-        ? c : (double)SeedMoney;
-    var buyQty = availCap > 0
-        ? (int)Math.Clamp((long)Math.Floor(availCap * 0.95 / price), availCap >= price ? 1L : 0L, int.MaxValue)
-        : 1;
-    if (buyQty > 0)
-    {
-        Context[keyPrefix + "LastSig"] = periodKey;
-        if (!IsSimulation) Context[keyPrefix + "LivePos"] = true;
-        Logging?.Log($"[전략 매수] {Stock.shcode} {Stock.hname} · {buyQty}주 · 현재가={price:N0}, RSI={rsi:F1}, BB하단={bbLower:N0}");
-        return new ScriptResult(true, "BUY", buyQty) { StockPriceLevels = levels, Traces = traces };
-    }
-}
-
-return new ScriptResult(true, "HOLD", 0) { StockPriceLevels = levels, Traces = traces };
-```
-
----
-
-### 8.2 템플릿 B — 해외선물 양방향(롱/숏) 전략 (`strategy/ofuture/*.cs`)
-
-> 아래 템플릿은 **20봉 돈치안 돌파(롱/숏) + 10봉 반대 경계 청산 + `FuturePriceLevels` + `Traces` + 실시간 호가창 불균형 보조 정보** 예시입니다.
+[주식 기본 구현](../Services/SimulationService.cs)의 일봉 입력을 사용한다. 과거 봉은 첫 호출부터 순서대로 쌓으므로 최초 20봉은 준비 기간이다. 장중 돌파를 명시한 경우에만 아래 `intraday`를 켜고 주식 상세에서 페이퍼 자본금을 설정한다. 이때는 하루의 첫 틱부터 관찰해야 한다. 일봉 종가 신호와 장중 돌파의 결과를 동일하게 해석하지 않는다.
 
 ```csharp
-/* ============================================================================
- * 전략명   : 해외선물 20봉 돈치안 채널 양방향 돌파 전략 (템플릿)
- * 대상     : 해외선물 (strategy/ofuture) · 일봉/분봉 시뮬레이션 & 실시간 겸용
- * 개요     : 직전 20봉 고점 돌파 시 롱, 저점 이탈 시 숏 진입 후 10봉 반대 경계로 청산한다.
- * ----------------------------------------------------------------------------
- * [진입 조건]    FLAT 상태에서 20봉 고점 상향 돌파(BUY) / 20봉 저점 하향 이탈(SELL)
- * [청산 조건]    LONG은 10봉 저점 이탈 시 SELL / SHORT은 10봉 고점 돌파 시 BUY
- * [사용 데이터]  DB OFutureDailyBars / OFutureMinuteBars (최초 1회 60봉 로드) + RealData
- * [차트 시각화]  Step(상단/하단 돌파선, 청산선), Line(중심선), Condition(돌파/이탈), FuturePriceLevels
- * ============================================================================ */
-const int entryPeriod = 20;
-const int exitPeriod = 10;
-const int maxHistory = 60;
-const string keyPrefix = "TplFut_";
+/*
+ * 국내주식 · 직전 20일 고점 돌파 롱 / 직전 5일 저점 이탈 또는 2% 손절
+ * 일봉 시뮬레이션과 실시간 페이퍼 모두 원장 보유 수량을 사용.
+ * 5% 비중, 0.25% 손실 예산. 비용 여유는 편도 0.5% 가정. 손절 기준은 신호가.
+ * 같은 날 재진입 금지. Step은 돌파선과 청산선, Condition은 신호 위치.
+ */
+const bool intraday = false;
+const string key = "Break20.v1.";
+var hold = new ScriptResult(true, "HOLD", 0);
+if (RealData.price <= 0 || (!IsSimulation && !intraday)) return hold;
+var price = (double)RealData.price;
+var stamp = IsSimulation ? RealData.chetime :
+    DateTime.UtcNow.AddHours(9).ToString("yyyyMMdd") + RealData.chetime;
+if (!DateTime.TryParseExact(stamp, IsSimulation ? "yyyyMMdd" : "yyyyMMddHHmmss",
+    System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var at))
+    return hold;
+if (Context.TryGetValue(key+"time", out var prev) && prev is DateTime last &&
+    (at < last || (IsSimulation && at == last))) return hold;
+Context[key+"time"] = at;
 
-var price = RealData.Price;
-if (!double.IsFinite(price) || price <= 0)
-    return new ScriptResult(true, "HOLD", 0);
+if (!Context.TryGetValue("PositionQuantity", out var raw) || raw is not long qty ||
+    qty < 0 || qty > int.MaxValue) return hold;
+double capital = Context.TryGetValue("AvailableCapital", out var money) && money is double available
+    ? available : 0;
 
-// 1. 현재 봉 버킷 키 (일봉/분봉/실시간 틱 모두 호환)
-var interval = CompletedBarIntervalMinutes ?? 0;
-var barKey = interval == 0
-    ? RealData.OverseasDate
-    : $"{RealData.OverseasDate}_{RealData.TradeTime}";
-
-// 2. 최초 1회 DB에서 과거 봉 로드 (미래 참조 차단)
-if (!Context.TryGetValue(keyPrefix + "Bars", out var barsObj) || barsObj is not List<(double High, double Low, double Close)> bars)
+if (!Context.TryGetValue(key+"days", out var data) ||
+    data is not List<(DateTime Day, double High, double Low)> days)
 {
-    bars = new List<(double High, double Low, double Close)>();
-    if (interval == 0)
-    {
-        var rows = DbContext.OFutureDailyBars
-            .Where(x => x.Symbol == Contract.Symbol && x.SourceTrCode == "o3108" && x.QueryType == "0"
-                     && string.Compare(x.TradeDate, RealData.OverseasDate) < 0)
-            .OrderByDescending(x => x.TradeDate)
-            .Take(maxHistory)
-            .Select(x => new { x.High, x.Low, x.Close })
-            .ToList();
-        rows.Reverse();
-        foreach (var r in rows) bars.Add((r.High, r.Low, r.Close));
-    }
-    else
-    {
-        var rows = DbContext.OFutureMinuteBars
-            .Where(x => x.Symbol == Contract.Symbol && x.IntervalMinutes == interval
-                     && (string.Compare(x.TradeDate, RealData.OverseasDate) < 0
-                         || (x.TradeDate == RealData.OverseasDate && string.Compare(x.TradeTime, RealData.TradeTime) < 0)))
-            .OrderByDescending(x => x.TradeDate).ThenByDescending(x => x.TradeTime)
-            .Take(maxHistory)
-            .Select(x => new { x.High, x.Low, x.Close })
-            .ToList();
-        rows.Reverse();
-        foreach (var r in rows) bars.Add((r.High, r.Low, r.Close));
-    }
-    Context[keyPrefix + "Bars"] = bars;
-    Context.Remove(keyPrefix + "LastKey");
+    days = new List<(DateTime Day, double High, double Low)>();
+    Context[key+"days"] = days;
 }
-
-// 3. 현재 봉 반영
-var curHigh = RealData.High > 0 ? Math.Max(RealData.High, price) : price;
-var curLow = RealData.Low > 0 ? Math.Min(RealData.Low, price) : price;
-var sameBar = Context.TryGetValue(keyPrefix + "LastKey", out var lk) && lk is string s && s == barKey;
-if (sameBar && bars.Count > 0)
-    bars[bars.Count - 1] = (curHigh, curLow, price);
-else
+var same = days.Count > 0 && days[^1].Day == at.Date;
+var prior = days.Take(days.Count - (same ? 1 : 0)).TakeLast(20).ToArray();
+var high = (double)RealData.high;
+var low = (double)RealData.low;
+var validBar = low > 0 && low <= price && price <= high && RealData.volume > 0;
+if (validBar)
 {
-    bars.Add((curHigh, curLow, price));
-    Context[keyPrefix + "LastKey"] = barKey;
+    if (same) days[^1] = (at.Date, high, low);
+    else days.Add((at.Date, high, low));
+    if (days.Count > 21) days.RemoveAt(0);
 }
-while (bars.Count > maxHistory) bars.RemoveAt(0);
-
-if (bars.Count < entryPeriod + 1)
-    return new ScriptResult(true, "HOLD", 0);
-
-// 4. 직전 봉들 기준 돌파/청산 채널 계산 (현재 봉 제외)
-var prior = bars.Take(bars.Count - 1).ToList();
-var longEntry = prior.Skip(prior.Count - entryPeriod).Max(b => b.High);
-var shortEntry = prior.Skip(prior.Count - entryPeriod).Min(b => b.Low);
-var longExit = prior.Skip(prior.Count - exitPeriod).Min(b => b.Low);
-var shortExit = prior.Skip(prior.Count - exitPeriod).Max(b => b.High);
-var midLine = (longEntry + shortEntry) * 0.5;
-
-var exitBoundary = PositionSide == "LONG" ? longExit : PositionSide == "SHORT" ? shortExit : midLine;
-var priceLevels = new OFuturePriceLevels(longEntry, shortEntry, exitBoundary);
-
-var longBreak = price > longEntry;
-var shortBreak = price < shortEntry;
-var traces = new List<StrategyTraceValue>
-{
-    new("상단 돌파선(20)", StrategyTraceKind.Step, longEntry),
-    new("하단 돌파선(20)", StrategyTraceKind.Step, shortEntry),
-    new("중심선", StrategyTraceKind.Line, midLine),
-    new("상단 돌파", StrategyTraceKind.Condition, longBreak ? price : null, longBreak ? $"종가 {price:G} > {longEntry:G}" : null),
-    new("하단 이탈", StrategyTraceKind.Condition, shortBreak ? price : null, shortBreak ? $"종가 {price:G} < {shortEntry:G}" : null)
-};
-
-// 5. 포지션별 진입 / 청산 결정
+var upper = prior.Length == 20 ? prior.Max(x => x.High) : 0;
+var floor = prior.Length >= 5 ? prior.TakeLast(5).Min(x => x.Low) : 0;
+if (qty > 0 && Context.TryGetValue(key+"stop", out var s) && s is double stop)
+    floor = Math.Max(floor, stop);
+var traces = new List<StrategyTraceValue>();
+if (upper > 0) traces.Add(new("돌파선", StrategyTraceKind.Step, upper));
+if (floor > 0) traces.Add(new("청산선", StrategyTraceKind.Step, floor));
 var action = "HOLD";
-if (PositionSide == "LONG")
+var count = 0;
+if (qty > 0 && price <= floor)
 {
-    traces.Add(new("롱 청산선(10)", StrategyTraceKind.Step, longExit));
-    if (price < longExit) action = "SELL";
+    action = "SELL";
+    count = (int)qty;
 }
-else if (PositionSide == "SHORT")
+else if (qty == 0 && validBar && upper > 0 && price > upper &&
+    double.IsFinite(capital) && capital > 0 &&
+    (!Context.TryGetValue(key+"signalDay", out var d) || !Equals(d, at.Date)))
 {
-    traces.Add(new("숏 청산선(10)", StrategyTraceKind.Step, shortExit));
-    if (price > shortExit) action = "BUY";
+    var boundary = Math.Max(floor, price * 0.98);
+    var units = Math.Floor(Math.Min(capital * 0.05 / (price * 1.005),
+        capital * 0.0025 / (price - boundary + price * 0.01)));
+    if (boundary < price && units >= 1 && units <= int.MaxValue)
+    {
+        action = "BUY";
+        count = (int)units;
+        Context[key+"stop"] = boundary;
+    }
 }
-else // FLAT
+if (count > 0)
 {
-    if (longBreak) action = "BUY";
-    else if (shortBreak) action = "SELL";
+    Context[key+"signalDay"] = at.Date;
+    traces.Add(new(action, StrategyTraceKind.Condition, price, $"{count}주"));
 }
-
-if (action != "HOLD")
-    Logging.Log($"[해외선물 전략] {Contract.Symbol} · {action} · 가격={price:G}, 포지션={PositionSide}");
-
-return new ScriptResult(true, action, action == "HOLD" ? 0 : 1)
-{
-    FuturePriceLevels = priceLevels,
-    Traces = traces
-};
+return new ScriptResult(true, action, count) { Traces = traces };
 ```
 
----
+실시간에서 20거래일을 기다리지 않으려면 5.2절 패턴 1로 전일까지의 일봉을 한 번 읽어 `days`를 초기화한다. 신호 후 미체결이면 `PositionQuantity`는 0이다. 예제 자체 손절선은 신호가 기준이며 호스트의 별도 손절선은 원장 체결가 기준이다.
 
-### 8.3 템플릿 C — AI 자율 운용 카탈로그 전략 (`strategy/supervisor/*.cs`)
+### 8.2 해외선물 완성봉 예시
 
-자동 주문 엔진(`MarketSupervisor`)용 전략을 추가할 때는 아래 형식으로 `.cs` 파일을 만들고 `strategy/supervisor/catalog.json`에 메타데이터(`id`, `file`, `label`, `regime`, `markets`, `intervalMinutes`, `directions`, `holdingSides`, `entryRule`, `exitRule`, `bestFor`, `avoidWhen`)를 함께 등록합니다.
+일반 OVC 틱은 누적하지 않는다. 시뮬레이션 또는 완성봉 페이퍼에서만 사용한다. 기본은 롱이며 숏은 요청이 있을 때만 켠다. 증거금과 틱 가치는 자본과 동일 통화여야 한다. 아래 왕복 2틱 비용은 예시이므로 계약별 수수료·슬리피지 가정으로 교체한다.
 
 ```csharp
-/* ============================================================================
- * 전략명   : 20봉 상단 돌파 자동주문 전략 (AI 카탈로그 템플릿)
- * 대상     : AI 자율 운용 카탈로그 (strategy/supervisor + catalog.json)
- * 개요     : 직전 20봉 최고가 돌파 시 매수 진입하고, 최근 5봉 저가 이탈 또는
- *            2.0% 트레일링 스탑으로 청산한다.
- * ----------------------------------------------------------------------------
- * [진입 조건]    미보유 & 미체결 없음 & 종가 > 직전 20봉 최고가
- * [청산 조건]    롱 보유 중 종가 < 직전 5봉 최저가 또는 트레일링 스탑 2.0%
- * [사용 데이터]  SupervisorScriptInput.Bars (최소 21봉)
- * ============================================================================ */
-if (Bars.Length < 21 || PendingBuy > 0 || PendingSell > 0)
-    return null;
-
-var close = Bars[^1].Close;
-var window = Bars.Skip(Bars.Length - 21).Take(20).ToArray();
-var upper = window.Max(bar => bar.High);
-var support = window.TakeLast(5).Min(bar => bar.Low);
-
-if (LongQuantity > 0 && SellableQuantity > 0 && close < support)
-    return ExitLong(tag: "my-strategy-exit");
-
-if (CanEnterLong && LongQuantity == 0 && ShortQuantity == 0 && close > upper)
-    return EnterLong(stopLossPrice: support, trailingStopPercent: 2.0m, allocationHint: 1.0m, tag: "my-strategy-entry");
-
-return null;
+/*
+ * 해외선물 · 직전 20봉 종가 범위 돌파, 반대 경계 또는 신호가 2% 손절
+ * 완성봉 20개 준비. 최대 1계약, 증거금 5%, 위험 0.25%. 같은 봉 재진입 금지.
+ * Context에 계약·주기별 종가와 손절선을 저장하고 Step으로 경계를 표시한다.
+ */
+const bool allowShort = false;
+var hold = new ScriptResult(true, "HOLD", 0);
+var price = RealData.Price;
+if (CompletedBarIntervalMinutes is not int width || !double.IsFinite(price) || price <= 0 ||
+    Contract.Symbol != RealData.Symbol || PositionQuantity < 0 || PositionQuantity > int.MaxValue)
+    return hold;
+var stamp = RealData.OverseasDate + (width == 0 ? "000000" : RealData.TradeTime);
+if (!DateTime.TryParseExact(stamp, "yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture,
+    System.Globalization.DateTimeStyles.None, out var time)) return hold;
+var k = $"Channel.v1.{Contract.Symbol}.{width}.";
+if (Context.TryGetValue(k+"time", out var last) && last is DateTime t && t >= time) return hold;
+Context[k+"time"] = time;
+if (!Context.TryGetValue(k+"bars", out var raw) || raw is not List<double> closes)
+{
+    closes = new List<double>();
+    Context[k+"bars"] = closes;
+}
+var ready = closes.Count == 20;
+var top = ready ? closes.Max() : 0;
+var bottom = ready ? closes.Min() : 0;
+if (ready) closes.RemoveAt(0);
+closes.Add(price);
+var traces = new List<StrategyTraceValue>();
+if (ready)
+{
+    traces.Add(new("상단", StrategyTraceKind.Step, top));
+    traces.Add(new("하단", StrategyTraceKind.Step, bottom));
+}
+var action = "HOLD";
+var count = 0;
+if (PositionQuantity > 0)
+{
+    var stop = Context.TryGetValue(k+"stop", out var value) && value is double x ? x : 0;
+    if (PositionSide == "LONG" && (price <= stop || (ready && price < bottom))) action = "SELL";
+    if (PositionSide == "SHORT" && ((stop > 0 && price >= stop) || (ready && price > top))) action = "BUY";
+    if (action != "HOLD") count = (int)PositionQuantity;
+}
+else if (PositionSide == "FLAT" && ready && (price > top || (allowShort && price < bottom)))
+{
+    var tick = Contract.TickSize;
+    var tickValue = Contract.TickValue;
+    var margin = Contract.OpeningMargin;
+    var capital = SeedMoney;
+    if (new[] { tick, tickValue, margin, capital }.All(v => double.IsFinite(v) && v > 0) &&
+        !string.IsNullOrWhiteSpace(Contract.CurrencyCode) && margin <= capital * 0.05)
+    {
+        var ticks = Math.Ceiling(price * 0.02 / tick);
+        var boundary = price + (price > top ? -ticks : ticks) * tick;
+        if (ticks >= 1 && boundary > 0 && double.IsFinite(boundary) &&
+            (ticks + 2) * tickValue <= capital * 0.0025)
+        {
+            action = price > top ? "BUY" : "SELL";
+            count = 1;
+            Context[k+"stop"] = boundary;
+        }
+    }
+}
+if (count > 0) traces.Add(new(action, StrategyTraceKind.Condition, price));
+return new ScriptResult(true, action, count) { Traces = traces };
 ```
+
+### 8.3 자율 운용 스크립트
+
+완성봉용 롱·숏·보유 관리 전체 코드는 [카탈로그 가이드 8절](supervisor/STRATEGY_GUIDE_FOR_AI.md#8-복사해-바로-쓰는-실전-템플릿-3종)에 있고 등록 절차는 같은 문서 6절에 있다. 위 예시의 `Context`, `ScriptResult`, 가상 수량을 이 경로에 복사하지 않는다.

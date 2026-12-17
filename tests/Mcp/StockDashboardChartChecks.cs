@@ -119,9 +119,9 @@ internal static class StockDashboardChartChecks
                 ArrangeView(futuresDetail);
                 AssertBinding(futuresDetail, "HistoryChart", futures.DisplayChart);
                 Check(tabs.Items.OfType<TabItem>().Select(tab => tab.Header).SequenceEqual(
-                    new[] { "과거 데이터", "시뮬레이션 차트", "거래별 원장", "AI 판단" }), "Futures detail history, simulation, ledger, and AI tabs.");
-                Check(stockTabs.Items.OfType<TabItem>().Last().Content is SupervisorStatusPanel &&
-                    tabs.Items.OfType<TabItem>().Last().Content is SupervisorStatusPanel, "Both detail views use the new AI status panel.");
+                    new[] { "과거 데이터", "시뮬레이션 차트", "거래별 원장", "설정" }), "Futures detail tabs.");
+                Check(stockTabs.Items.OfType<TabItem>().Last().Content is ManualRiskPanel { Market: "Stock" } &&
+                    tabs.Items.OfType<TabItem>().Last().Content is ManualRiskPanel { Market: "OFuture" }, "Manual settings per market.");
                 completed.SetResult();
             }
             catch (Exception error) { completed.SetException(error); }

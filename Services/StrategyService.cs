@@ -34,6 +34,18 @@ namespace DumbTrader.Services
 
         private readonly ConcurrentDictionary<string, Dictionary<string, object>> _liveContexts = new(StringComparer.Ordinal);
 
+        private readonly ConcurrentDictionary<string, StockPaperSession> _paper = new(StringComparer.Ordinal);
+        internal ManualRiskStore RiskStore { get; init; } = ManualRiskStore.Stock;
+        private readonly StrategyCandidateRepository? _settings;
+        private readonly ExecutionLedgerArchive? _archive;
+
+        private (StrategyCosts, FeeTerm[]) PaperCosts(StrategyInstrument instrument)
+        {
+            var costs = _settings?.LoadOptions().StockCosts ?? new StrategyEvolutionOptions().StockCosts;
+            StrategyEvolutionOptions.ValidateCosts(costs);
+            return (costs, _archive?.Terms(instrument) ?? []);
+        }
+
         // 설정 파일 경로
         private readonly string _configPath;
 
@@ -46,12 +58,15 @@ namespace DumbTrader.Services
 
         public StrategyService(IDbContextFactory<DumbTraderDbContext> dbFactory,
             LoggingService loggingService,
-            StockDataService stockDataService, MarketReadState? marketReadState = null)
+            StockDataService stockDataService, MarketReadState? marketReadState = null,
+            StrategyCandidateRepository? settings = null, ExecutionLedgerArchive? archive = null)
         {
             _dbFactory = dbFactory;
             _loggingService = loggingService;
             _stockDataService = stockDataService;
             _marketReadState = marketReadState;
+            _settings = settings;
+            _archive = archive;
 
             _strategyStocks = new ObservableCollection<StrategyStockInfo>();
             _configPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config.json");
@@ -84,14 +99,59 @@ namespace DumbTrader.Services
 
         internal StrategyExecutionResult RunLiveStep(StrategyStockInfo item, RealS3_K3_Data realData, int seedMoney = 0)
         {
+            if (TimeOnly.TryParseExact(realData.chetime, "HHmmss", out var time))
+                return RunPaperStep(item, realData, StockMinuteBarStore.MarketNow.Date + time.ToTimeSpan()).Result;
+            // Untimed inputs can provide indicators only. Never advance the paper ledger.
             var shcode = realData.shcode;
             if (!_runningStocks.TryAdd(shcode, 0))
             {
                 return BusyExecution();
             }
 
-            try { return Execute(item, realData, false, seedMoney, _liveContexts.GetOrAdd(shcode, _ => new())); }
+            try
+            {
+                var raw = Execute(item, realData, false, seedMoney, _liveContexts.GetOrAdd(shcode, _ => new()));
+                if (raw.MainResult is not { Success: true } signal) return raw;
+                var observed = ManualRiskPolicy.ObserveOnly(signal);
+                return raw with { Action = observed.Message, MainResult = observed };
+            }
             finally { _runningStocks.TryRemove(shcode, out _); }
+        }
+
+        internal (StrategyExecutionResult Result, IReadOnlyList<OFutureChartEvent> Events) RunPaperStep(
+            StrategyStockInfo item, RealS3_K3_Data tick, DateTime timestamp, long generation = 0)
+        {
+            var symbol = tick.shcode;
+            if (string.IsNullOrWhiteSpace(symbol) || symbol != item.Stock.shcode || tick.price <= 0 ||
+                tick.cvolume <= 0 || tick.InvalidCounters || string.IsNullOrWhiteSpace(item.Strategy?.MainStrategyPath))
+                return (FailedExecution(), []);
+            if (!_runningStocks.TryAdd(symbol, 0)) return (BusyExecution(), []);
+            try
+            {
+                if (!_paper.TryGetValue(symbol, out var session) || !session.Current || session.Strategy != item.Strategy.MainStrategyPath)
+                    _paper[symbol] = session = new StockPaperSession(item, RiskStore.Journal);
+                var policy = RiskStore.Current;
+                string? source = null;
+                var step = session.Evaluate(tick, timestamp, generation, policy, PaperCosts,
+                    context => Execute(item, tick, false, policy.StockPaperCapital, context,
+                        capturePaperSource: code => source = code));
+                foreach (var marker in step.Events)
+                {
+                    if (marker.Kind == OFutureChartEventKind.Signal && source is not null)
+                        _marketReadState?.RecordSignal("Stock", symbol, "paper", marker.Action, marker.Quantity,
+                            RoslynScriptRunner.ComputeHash(source), DateTimeOffset.UtcNow, marker.Id);
+                    var kind = marker.Kind == OFutureChartEventKind.Signal ? "신호" : "체결";
+                    _loggingService.Log($"[주식 페이퍼 {kind}] {symbol} · {marker.Action} {marker.Quantity}주 · {marker.Price:N0}원 · {marker.Detail}");
+                }
+                return step;
+            }
+            catch
+            {
+                // Never continue from a fill that failed to commit.
+                _paper.TryRemove(symbol, out _);
+                throw;
+            }
+            finally { _runningStocks.TryRemove(symbol, out _); }
         }
 
         internal Dictionary<string, string> CaptureScripts(StrategyInfo? strategy)
@@ -108,7 +168,8 @@ namespace DumbTrader.Services
             => Execute(item, bar, true, seedMoney, context, scripts);
 
         private StrategyExecutionResult Execute(StrategyStockInfo item, RealS3_K3_Data realData,
-            bool isSimulation, int seedMoney, Dictionary<string, object> context, Dictionary<string, string>? scripts = null)
+            bool isSimulation, int seedMoney, Dictionary<string, object> context, Dictionary<string, string>? scripts = null,
+            Action<string>? capturePaperSource = null)
         {
             var shcode = realData.shcode;
             var scope = isSimulation ? "시뮬레이션" : "실시간";
@@ -143,6 +204,7 @@ namespace DumbTrader.Services
                     IsSimulation = isSimulation, SeedMoney = seedMoney
                 };
                 var mainCode = scripts is null ? File.ReadAllText(mainFullPath) : scripts[mainFullPath];
+                capturePaperSource?.Invoke(mainCode);
                 var result = Task.Run(() => _scriptRunner.RunScriptAsync(mainCode, globals, TimeSpan.FromSeconds(5)))
                     .GetAwaiter().GetResult();
 
@@ -156,16 +218,6 @@ namespace DumbTrader.Services
                 {
                     LogStrategyProblem(shcode, $"[{scope}] {scriptName} · 주전략 실패 · {scriptResult.Message}");
                     return new StrategyExecutionResult(false, scriptResult.Message, scriptResult, null);
-                }
-
-                if (scriptResult.Message is "BUY" or "SELL")
-                {
-                    if (!isSimulation)
-                        _marketReadState?.RecordSignal("Stock", shcode, "live", scriptResult.Message, scriptResult.Count,
-                            RoslynScriptRunner.ComputeHash(mainCode), DateTimeOffset.UtcNow);
-                    var action = LoggingService.TradeActionLabel(scriptResult.Message);
-                    _loggingService.Log($"[주식 전략 신호] {scope} · {shcode} · {scriptName} · {action} {scriptResult.Count}주 · 기준가 {realData.price:N0} · 시각 {realData.chetime}");
-                    return new StrategyExecutionResult(true, scriptResult.Message, scriptResult, null);
                 }
 
                 return new StrategyExecutionResult(scriptResult.Success, scriptResult.Message, scriptResult, null);
@@ -190,7 +242,11 @@ namespace DumbTrader.Services
             _loggingService.Log($"[주식 전략 오류] {symbol} · {message}");
         }
 
-        public void ResetContext(string shcode) => _liveContexts.TryRemove(shcode, out _);
+        public void ResetContext(string shcode)
+        {
+            _liveContexts.TryRemove(shcode, out _);
+            _paper.TryRemove(shcode, out _);
+        }
 
         private object? RunScript(string scriptPath, StrategyGlobals globals)
         {
@@ -245,10 +301,13 @@ namespace DumbTrader.Services
 
                     _strategyStocks.Clear();
                     _liveContexts.Clear();
+                    _paper.Clear();
                     if (list != null)
                     {
                         foreach (var item in list)
                         {
+                            if (SupervisorCatalog.IsSimulationFileName(item.Strategy?.MainStrategyPath, out _))
+                                item.Strategy!.MainStrategyPath = string.Empty;
                             _strategyStocks.Add(item);
                         }
                     }

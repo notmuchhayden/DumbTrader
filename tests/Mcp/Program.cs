@@ -151,6 +151,12 @@ var folder = Path.Combine(Path.GetTempPath(), "DumbTrader.Mcp.Tests." + Guid.New
 Directory.CreateDirectory(folder);
 try
 {
+    if (args is ["--manual-risk"])
+    {
+        ManualRiskChecks.Run(folder);
+        Console.WriteLine("Manual risk checks passed.");
+        return;
+    }
     if (args is ["--scalping"])
     {
         await ScalpingChecks.RunAsync(folder);

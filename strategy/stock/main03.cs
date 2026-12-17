@@ -200,7 +200,9 @@ Context["Main03Atr"] = atr;
 Context["Main03TrendStrengthPercent"] = trendStrengthPercent;
 
 // 6. 포지션 상태 및 당일 중복 신호 여부 확인
-var hasPosition = IsSimulation
+// 페이퍼 신호는 다음 틱에서 거절되거나 감량될 수 있으므로 원장을 우선한다.
+var hasLedger = IsSimulation || Context.ContainsKey("PositionQuantity");
+var hasPosition = hasLedger
     ? (Context.TryGetValue("HasPosition", out var positionValue) && positionValue is bool position && position)
     : (Context.TryGetValue("Main03LiveHasPosition", out var liveObj) && liveObj is bool livePos && livePos);
 
@@ -261,7 +263,7 @@ if (hasPosition)
 
     if ((!IsSimulation || !alreadySignaledToday) && exitTriggered)
     {
-        var positionQty = IsSimulation
+        var positionQty = hasLedger
             ? (Context.TryGetValue("PositionQuantity", out var qtyObj) && qtyObj is long simQty && simQty > 0 ? simQty : 1L)
             : (Context.TryGetValue("Main03LivePositionQuantity", out var lqObj) && lqObj is long liveQty && liveQty > 0 ? liveQty : 1L);
         var sellQuantity = (int)Math.Clamp(positionQty, 1L, int.MaxValue);

@@ -87,7 +87,9 @@ public sealed class SignalWindow
         var side = context.GetValueOrDefault("HasPosition") is true ? 1 : 0;
         long qty = context.GetValueOrDefault("PositionQuantity") is long q ? q : 1;
         var cash = context.GetValueOrDefault("AvailableCapital") is double c ? c : seed;
-        return new(state, strategy, stock.shcode, true, !simulation, side, qty, cash, log);
+        var paperEntry = context.GetValueOrDefault("PaperEntryPrice") as double?;
+        return new(state, strategy, stock.shcode, true, !simulation && paperEntry is null,
+            side, qty, cash, log, paperEntry);
     }
 
     public static SignalWindow? Future(string strategy, int prior, OFutureContract contract, OFutureRealData data,
@@ -148,7 +150,7 @@ public sealed class SignalWindow
     }
 
     private SignalWindow(History state, string strategy, string symbol, bool stock, bool live,
-        int side, long quantity, double capital, LoggingService? log)
+        int side, long quantity, double capital, LoggingService? log, double? paperEntry = null)
     {
         history = state;
         this.strategy = strategy;
@@ -162,7 +164,7 @@ public sealed class SignalWindow
         // Simulation confirms fills at the following open. A rejected entry must leave no phantom position.
         if (!live)
         {
-            if (side != state.Side) SetPosition(side, this[0].Open);
+            if (side != state.Side) SetPosition(side, paperEntry ?? this[0].Open);
             state.Quantity = (int)Math.Clamp(quantity, 1L, int.MaxValue);
         }
         if (Side != 0 && (Price - state.Extreme) * Side > 0)

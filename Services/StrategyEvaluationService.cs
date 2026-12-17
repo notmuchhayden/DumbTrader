@@ -171,6 +171,7 @@ internal sealed class StrategyLedger
     private double _previousEquity;
     public long Position { get; private set; }
     public double Realized => _realized;
+    internal double EntryPrice => _entry;
 
     public StrategyLedger(StrategyInstrument instrument, StrategyCosts costs, double capital, int maxQuantity)
     {
