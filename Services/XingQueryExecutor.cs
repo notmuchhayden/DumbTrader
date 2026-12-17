@@ -21,6 +21,7 @@ public sealed class XingQueryExecutor : IDisposable
     private bool _disposed;
 
     internal long ConnectionGeneration => _scheduler.Guard?.Generation ?? 0;
+    internal XingTrafficLog? TrafficLog => _scheduler.TrafficLog;
     internal bool HasSession { get { lock (_sessionLock) return _connected && !_disposed; } }
     internal long? SessionEpoch { get { lock (_sessionLock) return _connected && !_disposed ? _epoch : null; } }
 
@@ -52,6 +53,7 @@ public sealed class XingQueryExecutor : IDisposable
         internal Task Completion { get; } = completion;
         internal Func<XingTrResponse?> Result { get; } = result;
         internal int Consumers { get; set; }
+        internal Guid GroupId { get; } = Guid.NewGuid();
     }
 
     internal bool TryReadResource(string code, Action<IXAQueryService> prepare, Action<XingTrResponse> consume,
@@ -82,7 +84,11 @@ public sealed class XingQueryExecutor : IDisposable
                 }
                 _shared[key] = read = new(stop, completion, () => answer);
             }
-            else read = previous;
+            else
+            {
+                read = previous;
+                if (code is "t8410" or "o3108") TrafficLog?.Chart(code, "screen_join", read.GroupId);
+            }
             read.Consumers++;
         }
         _ = ObserveAsync(DeliverSharedAsync(key, read, consume, token), token, onError);
@@ -330,6 +336,7 @@ public sealed class XingQueryExecutor : IDisposable
             public long Sent;
             public long Received;
             public volatile string Status = "등록 중";
+            public volatile string? WaitReason;
             public bool Armed { get; set; }
             public _IXAQueryEvents_ReceiveDataEventHandler? Data { get; set; }
             public _IXAQueryEvents_ReceiveMessageEventHandler? Message { get; set; }
@@ -371,7 +378,13 @@ public sealed class XingQueryExecutor : IDisposable
                         : reason.Contains("쿼터 초과", StringComparison.Ordinal) ? "rate_limited" : "broker_error";
                     if (page.Result.TrySetException(new XingQueryException(category, $"{Code} 조회 실패 ({category}) · {Timing(page)}")))
                         Log(page, category);
-                }, cancellationToken: token, onStatusChanged: text => { page.Status = text; status?.Invoke(text); }, priority: priority,
+                }, cancellationToken: token, onStatusChanged: text =>
+                {
+                    if (text.EndsWith("대기", StringComparison.Ordinal) || text.EndsWith("확보", StringComparison.Ordinal))
+                        page.WaitReason = text;
+                    page.Status = text;
+                    status?.Invoke(text);
+                }, priority: priority,
                 rateQuery: GetQuery, sequence: Paged ? this : null, prepareAndSend: markSent => Send(page, markSent));
         }
 
@@ -459,7 +472,8 @@ public sealed class XingQueryExecutor : IDisposable
             var wait = Stopwatch.GetElapsedTime(page.Queued, page.Sent == 0 ? now : page.Sent).TotalMilliseconds;
             var elapsed = page.Sent == 0 ? 0 : Stopwatch.GetElapsedTime(page.Sent, now).TotalMilliseconds;
             var detail = error is null ? "" : $" ({error.GetType().Name}: {error.Message})";
-            owner._log.Log($"Xing TR {Code} {_id:N} {priority} page={page.Index + 1} wait={wait:0}ms response={elapsed:0}ms {result}{detail}");
+            var cause = page.WaitReason is { } reason ? $" · 대기 사유 {reason}" : "";
+            owner._log.Log($"Xing TR {Code} {_id:N} {priority} page={page.Index + 1} wait={wait:0}ms response={elapsed:0}ms {result}{detail}{cause}");
         }
 
         private void DetachActive()

@@ -44,13 +44,14 @@ internal sealed partial class CodexSupervisorAnalyst
         var snapshots = new ConcurrentDictionary<(string Id, int Minutes), BarSnapshot>();
         var sends = 0;
         bool ReserveBar() => Interlocked.Increment(ref sends) <= 2 && reserve();
-        async ValueTask Read((SupervisorInstrument Item, int Minutes) target, bool remote, CancellationToken ct)
+        async ValueTask Read((SupervisorInstrument Item, int Minutes) target, bool remote, CancellationToken ct,
+            Guid? pairId = null)
         {
             var (item, minutes) = target;
             var now = clock.GetUtcNow();
             try
             {
-                var result = await service.GetBarsAsync(new(item, minutes, 21),
+                var result = await service.GetBarsAsync(new(item, minutes, 21) { MinutePairId = pairId },
                     new(remote ? MarketUse.LiveAnalysis : MarketUse.LocalOnly, now, Reserve: ReserveBar,
                         Authorized: current, Lifetime: ct), ct).ConfigureAwait(false);
                 var live = feed?.AnalysisBars(item, minutes, epoch, now) ?? [];
@@ -72,7 +73,8 @@ internal sealed partial class CodexSupervisorAnalyst
                 System.Diagnostics.Trace.TraceWarning("사전 분봉 조회 실패 {0} {1}", item.Id, ex.Message);
             }
         }
-        var targets = items.SelectMany(i => new[] { (Item: i, Minutes: 1), (Item: i, Minutes: 5) }).ToArray();
+        var targets = items.DistinctBy(i => i.Id)
+            .SelectMany(i => new[] { (Item: i, Minutes: 1), (Item: i, Minutes: 5) }).ToArray();
         try
         {
             var parallel = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = budget.Token };
@@ -98,7 +100,15 @@ internal sealed partial class CodexSupervisorAnalyst
                     if (remaining <= TimeSpan.Zero) budget.Cancel();
                     else budget.CancelAfter(remaining);
                 }
-                await Parallel.ForEachAsync(missing, parallel, (p, ct) => Read(p, true, ct)).ConfigureAwait(false);
+                if (missing.Count == 2 && missing[0].Item.Id == missing[1].Item.Id)
+                {
+                    // Save the full 1m page before the 5m read checks local coverage.
+                    var pairId = Guid.NewGuid();
+                    await Read(missing[0], true, budget.Token, pairId).ConfigureAwait(false);
+                    await Read(missing[1], true, budget.Token, pairId).ConfigureAwait(false);
+                }
+                else
+                    await Parallel.ForEachAsync(missing, parallel, (p, ct) => Read(p, true, ct)).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (budget.IsCancellationRequested && !token.IsCancellationRequested) { }

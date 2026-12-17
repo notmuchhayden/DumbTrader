@@ -175,7 +175,8 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
 
     internal Task<BrokerQueryResult> RunAsync(string id, string version, BrokerQueryInput input,
         Func<bool> reservePage, CancellationToken token, Func<bool>? canSend = null,
-        Func<BrokerQueryResult, long, CancellationToken, Task<bool>>? beforeNextPage = null, bool cacheOnly = false)
+        Func<BrokerQueryResult, long, CancellationToken, Task<bool>>? beforeNextPage = null, bool cacheOnly = false,
+        bool preloadFive = false)
     {
         if (version != Version) throw new XingQueryException("catalog_changed", "조회 정의 버전이 변경되었습니다.");
         if (executor.SessionEpoch is not { } epoch) throw new XingQueryException("broker_offline", "Xing에 로그인한 뒤 조회하세요.");
@@ -185,11 +186,22 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
         var contractMonth = definition.Market == "OFuture" ? input.InstrumentId.Split('@').ElementAtOrDefault(1) : null;
         var normalized = input with { InstrumentId = $"{definition.Market}/{exchange}/{symbol}" +
             (contractMonth is null ? "" : "@" + contractMonth) };
+        if (definition.Code is "t8412" or "o3103")
+        {
+            // Equivalent interval aliases must join the same pending request.
+            normalized = normalized with { Category = fields.Single(f => f.Field == "ncnt").Value };
+            if (preloadFive && normalized.Category == "1")
+            {
+                // 21 complete 5m bars, up to four trailing minutes and one forming minute.
+                var countField = definition.Code == "t8412" ? "qrycnt" : "readcnt";
+                fields[Array.FindIndex(fields, f => f.Field == countField)] = (countField, "110");
+            }
+        }
         if (!cacheOnly && definition.ContinuationBlock is not null && beforeNextPage is not null)
             return FetchAsync(definition, version, input, symbol, exchange, fields, reservePage,
                 () => executor.SessionEpoch == epoch && (canSend?.Invoke() ?? true), token,
                 (result, deadline) => beforeNextPage(result, epoch, deadline));
-        return ReadCachedAsync(new(epoch, id, version, normalized), definition.FreshSeconds, reservePage, canSend, token,
+        return ReadCachedAsync(new(epoch, id, version, normalized, preloadFive), definition.FreshSeconds, reservePage, canSend, token,
             (reserve, authorize, lifetime) => FetchAsync(definition, version, normalized, symbol, exchange, fields, reserve, authorize, lifetime), cacheOnly);
     }
 

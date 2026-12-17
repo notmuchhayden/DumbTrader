@@ -15,6 +15,12 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
     private static readonly string[] BreakoutStrategies =
         ["opening-breakout", "breakout", "squeeze-breakout", RealtimeStrategies.Id];
     private readonly MarketResearchTools _tools = tools;
+    // Preserve JSON and HTML-sensitive escaping, but send Hangul syllables as UTF-8.
+    private static readonly JsonSerializerOptions PromptJson = new(JsonSerializerOptions.Web)
+    {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Create(
+            System.Text.Unicode.UnicodeRanges.BasicLatin, System.Text.Unicode.UnicodeRanges.HangulSyllables)
+    };
     internal static readonly string MarketSchema = Schema.Replace("\"search_tr\",\"describe_tr\",\"run_tr\"",MarketResearchTools.Actions)
         .Replace("\"QueryId\":{\"type\":[\"string\",\"null\"]},\"Version\":{\"type\":[\"string\",\"null\"]},","")
         .Replace("\"QueryId\",\"Version\",","");
@@ -103,6 +109,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                 System.Diagnostics.Trace.TraceWarning($"단타 전략 제외 {strategy.Id} · {ex.GetType().Name}");
             }
         }
+        var catalog = eligible.Values.OrderBy(s => s.Id, StringComparer.Ordinal).ToArray();
         CandidateRegimeSummary Filter(CandidateRegimeSummary summary) => summary with
         {
             RecommendedStrategies = (profile.Horizon == "Scalp" ? RealtimeStrategies.Recommend(summary.Regime) :
@@ -277,7 +284,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                 var key = "market/" + row.Instrument.Id;
                 initialRegimes.TryGetValue(row.Instrument.Id, out var regime);
                 initialEvidence[key] = new(key, $"시장 시세·국면 · {row.Instrument.DisplayLabel} ({regime?.Regime ?? "Quote"})", null, null, began,
-                    JsonSerializer.Serialize(new { Quote = row, Regime = regime }, JsonSerializerOptions.Web))
+                    JsonSerializer.Serialize(new { Quote = row, Regime = regime }, PromptJson))
                 {
                     InstrumentId = row.Instrument.Id, SupportsEntry = row.ObservedUtc is not { } at ||
                         at <= began && began-at <= TimeSpan.FromSeconds(3),
@@ -464,6 +471,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                         if (!spike) await LoadBooksAsync(quoteBroker, refresh, account.Epoch, sessionId, books, token).ConfigureAwait(false);
                     }
                     var promptAt = clock.GetUtcNow();
+                    var mirroredSources = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var id in idsForCall)
                     {
                         if (!books.TryGetValue(id, out var book) ||
@@ -473,11 +481,16 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                         movers[id] = quote with { BestBid = current ? book.Bid : null, BestAsk = current ? book.Ask : null };
                         // The batch snapshot supplies prices only. It never grants entry authority.
                         if (evidence.TryGetValue("market/" + id, out var original))
+                        {
                             evidence[original.Id] = original with
                             {
                                 Data = JsonSerializer.Serialize(new { Quote = movers[id], Regime = regimes.GetValueOrDefault(id),
-                                    OrderBook = book.Describe(promptAt) }, JsonSerializerOptions.Web)
+                                    OrderBook = book.Describe(promptAt) }, PromptJson)
                             };
+                            // Only this round's freshly mirrored rows are redundant. Keep the full
+                            // evidence in the journal and in validation, including its original ID.
+                            mirroredSources.Add(original.Id);
+                        }
                     }
                     var candidates = idsForCall.Select(id => universe.Instruments[id]).Select(row => new
                     {
@@ -561,9 +574,11 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                             "분봉·수급 상세 확인이 필요할 때만 search_tr → describe_tr → run_tr을 순서대로 쓴다.") +
                         "\n" + preferences.StyleInstructions(market) + "\n" + profile.Instructions + "\n" + JsonSerializer.Serialize(new
                         {
-                            market, ReviewContext = universe.ReviewContext, ObservedAt = account.ObservedAt, LocalTimeKst = kstTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), AccountFunds = account.Funds,
-                            Candidates = candidates, Universe = universe.Status, RecentExperiments = recentExperiments,
-                            Strategies = eligible.Values.ToArray(),
+                            // Stable catalog first, then shared context, batch data and round-specific results.
+                            market, Strategies = catalog, Universe = universe.Status, RecentExperiments = recentExperiments,
+                            ReviewContext = universe.ReviewContext, ObservedAt = account.ObservedAt,
+                            LocalTimeKst = kstTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), AccountFunds = account.Funds,
+                            Candidates = candidates,
                             Monitoring = context.Where(e => e.InstrumentId is null || idsForCall.Contains(e.InstrumentId)),
                             Sources = evidence.Values.Where(item => !item.Id.StartsWith("monitor/", StringComparison.Ordinal))
                                 .Where(item => item.InstrumentId is null || idsForCall.Contains(item.InstrumentId))
@@ -571,10 +586,12 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                                 .Where(item => item.Url is null || evidence.Count - context.Count <= 70 ||
                                 candidates.Any(row => item.Data.Contains($"[{universe.Instruments[row.Id].Symbol}]", StringComparison.Ordinal)) ||
                                 item.Id.StartsWith("source/", StringComparison.Ordinal) && !item.Data.StartsWith("OpenDART", StringComparison.Ordinal))
-                                .Take(90).ToArray(),
+                                .Take(90).Select(item => mirroredSources.Contains(item.Id)
+                                    ? item with { Data = "동일한 instrumentId의 candidates 항목에서 quote, regime, orderBook 참조" }
+                                    : item).ToArray(),
                             ToolResults = trace, Warnings = warnings,
                             RemainingCalls = finishOnly ? 0 : Math.Max(correcting ? 1 : 0, 7 - Volatile.Read(ref toolCalls))
-                        }, JsonSerializerOptions.Web);
+                        }, PromptJson);
 
                     if (!retrying && trace.Count == 0 && universe.CompareResearch && cohort.Any(i => idsForCall.Contains(i.Id)))
                     {
@@ -839,7 +856,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                                 var result = await _tools.ReadAsync(id, new(instrument, step.StartDate, step.EndDate, step.Category),
                                     Reserve, token, StillSameSession, version).ConfigureAwait(false);
                                 CountResult(result);
-                                var data = JsonSerializer.Serialize(result, JsonSerializerOptions.Web);
+                                var data = JsonSerializer.Serialize(result, PromptJson);
                                 var evidenceId = $"tr/{round.ToString(CultureInfo.InvariantCulture)}";
                                 evidence[evidenceId] = new(evidenceId, $"{result.TrCode} · {instrument} · {result.Status}",
                                     null, result.AsOfUtc, result.ReceivedAtUtc ?? clock.GetUtcNow(), data[..Math.Min(data.Length, 12000)])

@@ -291,13 +291,15 @@ namespace DumbTrader.Services
             if (string.IsNullOrWhiteSpace(symbol) || startDate > endDate || count is < 1 or > 9999
                 || periodCode is not ("0" or "1" or "2"))
                 return false;
-            var origin=periodCode=="0" ? MarketData?.CaptureChart("OFuture",ChartContract(symbol)) : null;
+            var contract = ChartContract(symbol);
+            var origin=periodCode=="0" ? MarketData?.CaptureChart("OFuture",contract) : null;
             return Read("o3108", symbol, query => XingTrInput.Set(query, "o3108InBlock",
                 ("shcode", symbol), ("gubun", periodCode), ("qrycnt", count.ToString(CultureInfo.InvariantCulture)),
                 ("sdate", startDate.ToString("yyyyMMdd", CultureInfo.InvariantCulture)),
                 ("edate", endDate.ToString("yyyyMMdd", CultureInfo.InvariantCulture)), ("cts_date", "")),
                 result => ReceiveChartData(result, symbol, periodCode, requestGeneration,origin), cancellationToken,
-                onStatusChanged, requestGeneration, priority: priority);
+                onStatusChanged, requestGeneration, priority: priority,
+                sharedInput: FormattableString.Invariant($"{symbol}|{contract?.Id}|{periodCode}|{count}|{startDate:yyyyMMdd}|{endDate:yyyyMMdd}"));
         }
 
         public IReadOnlyList<OFutureChartData> GetChartData(string symbol)

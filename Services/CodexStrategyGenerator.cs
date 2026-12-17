@@ -52,6 +52,8 @@ public sealed class CodexStrategyGenerator(StrategyCandidateRepository repositor
         where T : class
     {
         var root = string.IsNullOrWhiteSpace(options.WorkRoot) ? Path.Combine(repository.Root, "jobs") : options.WorkRoot;
+        // Keep the environment prefix stable. Parallel calls still own separate schema/response paths.
+        var cwd = Directory.CreateDirectory(Path.Combine(Path.GetFullPath(root), "cli")).FullName;
         var work = Directory.CreateDirectory(Path.Combine(Path.GetFullPath(root), id.ToString("N"))).FullName;
         var output = Path.Combine(work, "response.json");
         var schema = Path.Combine(work, "schema.json");
@@ -59,7 +61,7 @@ public sealed class CodexStrategyGenerator(StrategyCandidateRepository repositor
         var info = new ProcessStartInfo
         {
             FileName = ResolveExecutable(options.CliPath),
-            WorkingDirectory = work,
+            WorkingDirectory = cwd,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardInput = true,
@@ -69,7 +71,7 @@ public sealed class CodexStrategyGenerator(StrategyCandidateRepository repositor
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8
         };
-        foreach (var argument in new[] { "exec", "--cd", work, "--skip-git-repo-check", "--sandbox", "read-only",
+        foreach (var argument in new[] { "exec", "--cd", cwd, "--skip-git-repo-check", "--sandbox", "read-only",
             "--ephemeral", "--ignore-user-config", "--ignore-rules", "--disable", "shell_tool",
             "--disable", "enable_mcp_apps", "-c", "approval_policy=\"never\"", "-c", "web_search=\"disabled\"",
             "--output-schema", schema, "--output-last-message", output, "--json" })
@@ -91,12 +93,15 @@ public sealed class CodexStrategyGenerator(StrategyCandidateRepository repositor
         using var process = new Process { StartInfo = info };
         var clock = Stopwatch.StartNew();
         var outcome = "실행 시작 실패";
+        var usage = new CodexUsageReader();
+        var started = false;
         int? exitCode = null;
         try
         {
             token.ThrowIfCancellationRequested();
             if (!process.Start()) throw new InvalidOperationException("Codex CLI를 시작하지 못했습니다.");
-            var stdout = DrainAsync(process.StandardOutput, deadline.Token);
+            started = true;
+            var stdout = DrainAsync(process.StandardOutput, deadline.Token, usage);
             var stderr = DrainAsync(process.StandardError, deadline.Token);
             try
             {
@@ -136,12 +141,14 @@ public sealed class CodexStrategyGenerator(StrategyCandidateRepository repositor
         finally
         {
             clock.Stop();
+            if (started)
+                repository.CodexUsage.Record(DateTimeOffset.UtcNow, id, options.Model, clock.ElapsedMilliseconds, usage.Tokens);
             var cleanupError = await DeleteResponseAsync(output).ConfigureAwait(false);
             repository.WriteArtifact(id, "codex-run.json", JsonSerializer.Serialize(new
             {
                 Outcome = outcome, ExitCode = exitCode, DurationMs = clock.ElapsedMilliseconds,
                 Model = options.Model, ReasoningEffort = effort, options.TimeoutSeconds,
-                ResponseCleanupError = cleanupError
+                ResponseCleanupError = cleanupError, Usage = usage.Tokens
             }));
         }
     }
@@ -236,16 +243,18 @@ public sealed class CodexStrategyGenerator(StrategyCandidateRepository repositor
         return configured;
     }
 
-    private static async Task<string> DrainAsync(StreamReader reader, CancellationToken token)
+    private static async Task<string> DrainAsync(StreamReader reader, CancellationToken token, CodexUsageReader? usage = null)
     {
         var buffer = new char[2048];
         var tail = new StringBuilder();
         int read;
         while ((read = await reader.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false)) > 0)
         {
+            usage?.Append(buffer.AsSpan(0, read));
             tail.Append(buffer, 0, read);
             if (tail.Length > 8192) tail.Remove(0, tail.Length - 8192);
         }
+        usage?.CompleteLine();
         return tail.ToString();
     }
 

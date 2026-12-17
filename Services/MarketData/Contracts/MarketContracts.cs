@@ -24,7 +24,10 @@ internal sealed record MarketReadContext(MarketUse Purpose, DateTimeOffset AsOfU
 
 internal readonly record struct MarketRange(DateTimeOffset FromUtc, DateTimeOffset ToUtc);
 internal sealed record BarQuery(SupervisorInstrument Item, int Minutes, int Count = 90,
-    MarketRange? Range = null, int? LastSessions = null);
+    MarketRange? Range = null, int? LastSessions = null)
+{
+    internal Guid? MinutePairId { get; init; }
+}
 internal sealed record SeriesQuery(SupervisorInstrument Item, string Metric, int Minutes, int Count = 90,
     string? Sector = null);
 internal sealed record MarketBar(DateTimeOffset OpenUtc, DateTimeOffset ClosedUtc, decimal Open, decimal High,

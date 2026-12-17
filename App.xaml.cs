@@ -152,7 +152,7 @@ namespace DumbTrader
             // 주식 실시간 데이터 서비스 생성
             services.AddSingleton<Services.StockRealDataService>();
             // 해외선물 조회/실시간/주문 서비스 생성
-            services.AddSingleton(_ => new Services.XingTrafficLog());
+            services.AddSingleton(sp => new Services.XingTrafficLog(display: sp.GetRequiredService<Services.LoggingService>()));
             services.AddSingleton<Services.XingTrQuerySchedulerService>(sp =>
             {
                 var scheduler = new Services.XingTrQuerySchedulerService { Guard = new(TimeProvider.System), TrafficLog = sp.GetRequiredService<Services.XingTrafficLog>() };

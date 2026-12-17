@@ -64,6 +64,7 @@ namespace DumbTrader.Services
             };
             public CancellationTokenRegistration WakeOnCancel { get; set; }
             public string? LastStatus { get; set; }
+            public string[] WaitReasons = [];
         }
 
         // Local pacing for ordinary reads and for incomplete broker metadata.
@@ -93,7 +94,7 @@ namespace DumbTrader.Services
                 _clock.GetElapsedTime(request.EnqueuedAt, request.SentAt ?? now).TotalMilliseconds,
                 request.SentAt is { } sent ? _clock.GetElapsedTime(sent, now).TotalMilliseconds : null,
                 PendingCount, request.LastStatus, request.Counters, request.FastPath,
-                request.Generation, Mode.ToString(), request.RejectionCode);
+                request.Generation, Mode.ToString(), request.RejectionCode, request.WaitReasons, request.Owner?.Id);
         }
 
         private long _transmissions;
@@ -372,9 +373,9 @@ namespace DumbTrader.Services
                     Reject(request, "Xing 연결 복구 중이거나 이전 세션의 요청입니다.");
                     continue;
                 }
-                if (IsInFlight(request))
+                if (ActiveWait(request) is { } activeWait)
                 {
-                    NotifyWaiting(request, "같은 TR 응답 대기");
+                    NotifyWaiting(request, activeWait);
                     continue;
                 }
                 var urgent = request.Priority <= XingRequestPriority.Account && allowFastPath;
@@ -386,7 +387,8 @@ namespace DumbTrader.Services
                     XingRequestPriority.Account => (accountDelay, "주문 전송·긴급 대사용 여력 확보"),
                     _ => (regularDelay, "주문·위험 관리용 전송 여력 확보")
                 };
-                var reason = globalDelay <= TimeSpan.Zero && windowDelay > TimeSpan.Zero ? protection : "호출 한도 대기";
+                var reason = globalDelay > TimeSpan.Zero ? "전역 10분 한도 대기" :
+                    windowDelay > TimeSpan.Zero ? protection : "전역 전송 간격 대기";
                 var conservativeDelay = pacedDelay > windowDelay ? pacedDelay : windowDelay;
                 var sharedDelay = mode == RateMode.Legacy && !urgent ? conservativeDelay : windowDelay;
                 if (mode != RateMode.Independent && sharedDelay > TimeSpan.Zero)
@@ -397,7 +399,7 @@ namespace DumbTrader.Services
                 }
                 if (limitedCodes.Contains(request.TrCode))
                 {
-                    NotifyWaiting(request, "서버 TR 한도 대기");
+                    NotifyWaiting(request, "동일 TR 선행 요청 대기");
                     continue;
                 }
 
@@ -408,11 +410,12 @@ namespace DumbTrader.Services
                     mode == RateMode.Independent ? TimeSpan.Zero : sharedDelay;
                 request.FastPath = eligible && (urgent || mode != RateMode.Legacy) && pacedDelay > TimeSpan.Zero;
                 TimeSpan delay;
+                string trReason;
                 lock (_stateLock)
                 {
                     if (revision != _queueRevision) return (null, null, TimeSpan.Zero);
                     if (counters is { HasPolicy: true }) _knownRates[request.TrCode] = counters;
-                    delay = CalculateDelay(request.TrCode, counters, now);
+                    (delay, trReason) = CalculateDelay(request.TrCode, counters, now);
                 }
                 if (common > delay)
                 {
@@ -433,7 +436,7 @@ namespace DumbTrader.Services
                 }
                 if (wait == Timeout.InfiniteTimeSpan || delay < wait) wait = delay;
                 limitedCodes.Add(request.TrCode);
-                NotifyWaiting(request, "서버 TR 한도 대기");
+                NotifyWaiting(request, trReason);
             }
             return (null, null, wait);
         }
@@ -446,6 +449,7 @@ namespace DumbTrader.Services
         private static void NotifyWaiting(ScheduledRequest request, string status)
         {
             if (request.LastStatus == status) return;
+            if (!request.WaitReasons.Contains(status)) request.WaitReasons = [.. request.WaitReasons, status];
             request.LastStatus = status;
             NotifyStatus(request, status);
         }
@@ -509,11 +513,14 @@ namespace DumbTrader.Services
             else _ownerContext.Send(_ => callback(), null);
         }
 
-        private bool IsInFlight(ScheduledRequest request)
+        private string? ActiveWait(ScheduledRequest request)
         {
             lock (_stateLock)
-                return _inFlight.ContainsKey(request.TrCode)
-                    || _sequences.TryGetValue(request.TrCode, out var owner) && !ReferenceEquals(owner, request.Sequence);
+            {
+                if (_inFlight.ContainsKey(request.TrCode)) return "같은 TR 응답 대기";
+                return _sequences.TryGetValue(request.TrCode, out var owner) && !ReferenceEquals(owner, request.Sequence)
+                    ? "동일 TR 연속 조회 대기" : null;
+            }
         }
 
         private bool IsRetired(object queryIdentity)
@@ -558,32 +565,36 @@ namespace DumbTrader.Services
                     query.GetTRCountRequest(code), query.GetTRCountLimit(code));
         }
 
-        private TimeSpan CalculateDelay(string trCode, ServerRateCounters? counters, long now)
+        private (TimeSpan Delay, string Reason) CalculateDelay(string trCode, ServerRateCounters? counters, long now)
         {
             var known = _knownRates.GetValueOrDefault(trCode);
             var delay = counters is { Limit: > 0 } && counters.Requests >= counters.Limit
                 ? TimeSpan.FromSeconds(1) : TimeSpan.Zero;
-            if (!_sentAtByTr.TryGetValue(trCode, out var requests)) return delay;
+            var serverFull = delay > TimeSpan.Zero;
+            var reason = serverFull ? "서버 TR 10분 한도 대기" : "";
+            if (!_sentAtByTr.TryGetValue(trCode, out var requests)) return (delay, reason);
 
             var keep = Window;
-            void CheckWindow(int count, TimeSpan duration)
+            void CheckWindow(int count, TimeSpan duration, string cause)
             {
                 if (duration > keep) keep = duration;
                 if (count <= 0 || requests.Count < count) return;
                 var elapsed = _clock.GetElapsedTime(requests.ElementAt(requests.Count - count), now);
-                if (duration - elapsed > delay) delay = duration - elapsed;
+                if (duration - elapsed <= delay) return;
+                delay = duration - elapsed;
+                if (!serverFull) reason = cause;
             }
             void Apply(ServerRateCounters? rate)
             {
                 if (rate is { PerSec: > 0, BaseSec: > 0 })
-                    CheckWindow(rate.PerSec, TimeSpan.FromSeconds(rate.BaseSec) + TimeSpan.FromMilliseconds(20));
-                if (rate is { Limit: > 0 }) CheckWindow(rate.Limit, Window);
+                    CheckWindow(rate.PerSec, TimeSpan.FromSeconds(rate.BaseSec) + TimeSpan.FromMilliseconds(20), "TR 단기 전송 간격 대기");
+                if (rate is { Limit: > 0 }) CheckWindow(rate.Limit, Window, "로컬 TR 10분 한도 대기");
             }
             Apply(counters);
             if (known != counters) Apply(known);
             while (requests.Count > 0 && _clock.GetElapsedTime(requests.Peek(), now) >= keep)
                 requests.Dequeue();
-            return delay;
+            return (delay, reason);
         }
 
         private void RecordSent(ScheduledRequest request, long sentTimestamp)

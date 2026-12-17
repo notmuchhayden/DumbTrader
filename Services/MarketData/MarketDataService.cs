@@ -163,6 +163,15 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
         var result = CoveragePlanner.Assess(q,ctx,bars,sessions,source);
         ctx.Check();
         if (!Current()) throw new OperationCanceledException("시장 조회 세션 변경", token);
+        if (q.Minutes == 5 && scheduler?.TrafficLog is { } log &&
+            (ctx.AllowsRemote || ctx.Purpose == MarketUse.LocalOnly))
+        {
+            var aggregated = bars.Count(b => b.Source == "aggregate/1m");
+            if (aggregated > 0 || q.MinutePairId != null)
+                log.Chart(q.Item.Market == "Stock" ? "t8412" : "o3103",
+                    result.Status == MarketStatus.Complete ? "local_5m" : "partial_5m",
+                    q.MinutePairId, 5, aggregated, bars.Length, result.Reason ?? result.Status.ToString());
+        }
         if (result.Status == MarketStatus.Complete)
         {
             if (source == "DB") Interlocked.Increment(ref _local);
@@ -236,6 +245,9 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
             var persisted = true;
             if (fresh.Length > 0)
                 persisted = await SaveAsync(fresh.Select(b => MarketDataStore.Bar(key,b)), Current, token).ConfigureAwait(false);
+            if (q.MinutePairId is { } pairId && q.Minutes == 1)
+                scheduler?.TrafficLog?.Chart(response.TrCode, "preload", pairId, 1, rows: fresh.Length,
+                    coverage: persisted ? "saved" : "save_failed");
             if (!Current()) throw new OperationCanceledException("시장 조회 세션 변경", token);
             var merged = fresh.Concat(bars).OrderByDescending(b => b.ReceivedUtc).DistinctBy(b => b.OpenUtc)
                 .OrderBy(b => b.OpenUtc).TakeLast(count).ToArray();
@@ -278,13 +290,17 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
             var start = end.AddDays(-30);
             var earliest = MarketTime.KoreaDay(clock.GetUtcNow()).AddDays(-31);
             if (start < earliest) start = earliest;
-            if (q.Range is { } requested && MarketTime.KoreaDay(requested.FromUtc) > start)
-                start = MarketTime.KoreaDay(requested.FromUtc);
+            // Share the same bounded t8410 page across lookbacks. ResolveAsync clips
+            // each consumer's rows to its requested range before saving or returning.
+            if (daily && q.Range is { } requested && (MarketTime.KoreaDay(requested.FromUtc) > end ||
+                MarketTime.KoreaDay(requested.ToUtc.AddTicks(-1)) < start)) return null;
             if (end < MarketTime.KoreaDay(clock.GetUtcNow()).AddDays(-30) && daily) return null;
             var input = new BrokerQueryInput(q.Item.Id, daily ? start.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture) : null,
                 daily ? end.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture) : null,
                 daily ? null : q.Minutes.ToString(CultureInfo.InvariantCulture));
-            return await catalog!.RunAsync(id,BrokerQueryCatalog.Version,input,Reserve,token,current).ConfigureAwait(false);
+            return await catalog!.RunAsync(id,BrokerQueryCatalog.Version,input,Reserve,token,current,
+                preloadFive: q.MinutePairId != null && q.Minutes == 1 && q.Count == 21 &&
+                    q.Range == null && ctx.Purpose == MarketUse.LiveAnalysis).ConfigureAwait(false);
         }
         return Run();
     }

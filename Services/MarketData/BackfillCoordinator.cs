@@ -83,6 +83,8 @@ internal sealed class BackfillCoordinator(XingQueryExecutor archive, TimeProvide
             {
                 pending.Consumers.Add(waiter);
                 MarketRequestTrace.Current?.Linked(pending.Owner);
+                archive.TrafficLog?.Chart(item.Market == "Stock" ? "t8412" : "o3103",
+                    "backfill_join", pending.Owner, key.Minutes);
                 Interlocked.Increment(ref _joined);
             }
         }

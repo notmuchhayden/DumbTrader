@@ -4,7 +4,7 @@ internal sealed partial class BrokerQueryCatalog
 {
     private const int MaxCacheEntries = 128;
     private const int MaxPendingReads = 12;
-    private sealed record CacheKey(long Epoch, string Id, string Version, BrokerQueryInput Input);
+    private sealed record CacheKey(long Epoch, string Id, string Version, BrokerQueryInput Input, bool PreloadFive = false);
     private sealed record Consumer(Func<bool> Reserve, Func<bool>? Authorize, CancellationToken Token)
     {
         internal bool IsActive => !Token.IsCancellationRequested && (Authorize?.Invoke() ?? true);
@@ -12,6 +12,7 @@ internal sealed partial class BrokerQueryCatalog
 
     private sealed class PendingRead
     {
+        internal readonly Guid Owner = MarketRequestTrace.Current?.Id ?? Guid.NewGuid();
         internal readonly CancellationTokenSource Stop = new();
         internal readonly List<Consumer> Consumers = [];
         internal Task<BrokerQueryResult> Task = null!;
@@ -28,12 +29,25 @@ internal sealed partial class BrokerQueryCatalog
     {
         var consumer = new Consumer(reserve, authorize, token);
         CheckAccess(key, consumer);
+        void TraceChart(string action, Guid? owner = null)
+        {
+            var code = key.Id switch
+            {
+                "stock.daily_bars" => "t8410", "monitor.o3108" => "o3108",
+                "stock.minute_bars" => "t8412", "future.minute_bars" => "o3103", _ => null
+            };
+            if (code != null) executor.TrafficLog?.Chart(code, action, owner,
+                int.TryParse(key.Input.Category, out var minutes) ? minutes : 1440);
+        }
         lock (_cacheGate)
         {
             foreach (var old in _cache.Keys.Where(old => old.Epoch != key.Epoch).ToArray()) _cache.Remove(old);
             _cache.TryGetValue(key, out var existing);
             if (existing is not null && Age(existing.ReceivedAtUtc) <= freshSeconds)
+            {
+                TraceChart("cache_hit");
                 return Task.FromResult(FromCache(existing));
+            }
 
             if (!_pending.TryGetValue(key, out var pending))
             {
@@ -46,7 +60,11 @@ internal sealed partial class BrokerQueryCatalog
                 _pending.Add(key, pending);
                 pending.Task = Task.Run(() => FetchSharedAsync(key, pending, freshSeconds, existing, fetch), CancellationToken.None);
             }
-            else pending.Consumers.Add(consumer);
+            else
+            {
+                pending.Consumers.Add(consumer);
+                TraceChart("catalog_join", pending.Owner);
+            }
             return WaitForReadAsync(key, pending, consumer);
         }
     }

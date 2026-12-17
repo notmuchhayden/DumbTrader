@@ -21,6 +21,15 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
     private readonly XingTrQuerySchedulerService? _scheduler;
     internal string CapacityText => _scheduler?.CapacityText ?? "";
     private readonly TimeProvider _clock;
+    private readonly CodexUsageStore? _usage;
+    private DateTimeOffset _nextUsage;
+    private Task? _usageRefresh;
+    private CodexUsageDay _today = new(0, 0, default, 0);
+    public CodexUsageDay Today => _today;
+    public string UsageStatus => _usageError ? "통계 읽기 실패" :
+        _today.Calls == 0 ? "아직 호출 없음" :
+        _today.Missing == 0 ? $"호출 {_today.Calls:N0}회" : $"호출 {_today.Calls:N0}회 · 미보고 {_today.Missing:N0}회";
+    private bool _usageError;
     private CancellationTokenSource? _active;
     private long _version = -1;
     private MonitoringMarket? _detail;
@@ -41,12 +50,13 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
     private string _overviewHeading = "두 시장의 최근 판단";
 
     public AiMonitoringViewModel(MarketSupervisor supervisor, MonitoringData data, TimeProvider clock, SupervisorStore store,
-        XingTrQuerySchedulerService? scheduler = null)
+        XingTrQuerySchedulerService? scheduler = null, StrategyCandidateRepository? repository = null)
     {
         _supervisor = supervisor;
         _data = data;
         _store = store;
         _scheduler = scheduler;
+        _usage = repository?.CodexUsage;
         _clock = clock;
         Stock = new("Stock", supervisor.Monitoring, data, Refresh);
         Future = new("OFuture", supervisor.Monitoring, data, Refresh);
@@ -153,6 +163,7 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
     {
         if (_active != null) return;
         _active = new();
+        _nextUsage = default;
         var token = _active.Token;
         _version = -1;
         Notice = "";
@@ -171,6 +182,25 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
             System.Diagnostics.Trace.TraceWarning("Monitoring catalog: {0}", ex.GetType().Name);
             if (!token.IsCancellationRequested) Notice = "종목 마스터 조회 지연 · 발표 이력 기준";
         }
+    }
+
+    private async Task RefreshUsageAsync(CodexUsageStore store, DateTimeOffset now, CancellationToken token)
+    {
+        try
+        {
+            var snapshot = await Task.Run(() => store.Read(now), token);
+            if (token.IsCancellationRequested || (!_usageError && snapshot == _today)) return;
+            _usageError = false;
+            _today = snapshot;
+            OnPropertyChanged(nameof(Today));
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning("Codex 사용량 조회 실패 · {0}", ex.GetType().Name);
+            _usageError = true;
+        }
+        OnPropertyChanged(nameof(UsageStatus));
     }
 
     private async Task RefreshIndicesAsync(SupervisorInstrument[] items,int minutes,CancellationToken token)
@@ -275,6 +305,11 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
         try
         {
             var now = _clock.GetUtcNow();
+            if (_usage != null && now >= _nextUsage && _usageRefresh is not { IsCompleted: false })
+            {
+                _nextUsage = now.AddSeconds(2);
+                _usageRefresh = RefreshUsageAsync(_usage, now, _active.Token);
+            }
             var journal = _supervisor.Monitoring;
             var version = journal.Version;
             var historyChanged = version != _version;

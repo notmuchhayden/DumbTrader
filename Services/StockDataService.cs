@@ -81,7 +81,8 @@ namespace DumbTrader.Services
                         return;
                     }
                     t8410ReceiveData(result, shcode, origin);
-                }, token, onError, priority: priority, decompress: "t8410OutBlock1");
+                }, token, onError, priority: priority, decompress: "t8410OutBlock1",
+                sharedInput: FormattableString.Invariant($"{shcode}|{sdate:yyyyMMdd}|{edate:yyyyMMdd}"));
         }
 
         // 주식 현재가 호가 조회 (t1101)

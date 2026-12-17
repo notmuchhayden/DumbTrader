@@ -162,7 +162,7 @@ internal sealed partial class CodexSupervisorAnalyst
             count?.Invoke(result);
             var book = SupervisorBook.FromQuery(result);
             return new(key, item.DisplayLabel, null, book.AsOfUtc, book.ReceivedUtc ?? clock.GetUtcNow(),
-                JsonSerializer.Serialize(result, JsonSerializerOptions.Web))
+                JsonSerializer.Serialize(result, PromptJson))
             {
                 Book = book, InstrumentId = item.Id,
                 SupportsEntry = result.Status == "ok" && item.Market == "Stock" && book.Recent(clock.GetUtcNow()),

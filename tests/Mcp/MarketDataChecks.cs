@@ -163,6 +163,9 @@ internal static class MarketDataChecks
             await store.SaveAsync(rows.Where((b,i)=>i!=31).Select(b=>MarketDataStore.Bar(key,b)),clock.Now,token);
             var partial = await service.GetBarsAsync(query,ctx with { Purpose=MarketUse.Preview },token);
             Check(partial.Status == MarketStatus.Partial && partial.MissingRanges?.Length == 1,"interior missing minute");
+            var gap = await service.GetBarsAsync(new(stock,5,18),ctx,token);
+            Check(gap.Items.Length == 17 && gap.Items.All(b => b.OpenUtc != rows[30].OpenUtc),
+                "missing minute must not produce a five minute bar");
             await store.SaveAsync(rows.Select(b=>MarketDataStore.Bar(key,b)),clock.Now,token);
             var full = await service.GetBarsAsync(query,ctx,token);
             Check(full.Status==MarketStatus.Complete && full.Items.Length==90 && full.LastEventUtc==friday,"weekend restoration");
@@ -171,6 +174,9 @@ internal static class MarketDataChecks
                 "stock dashboard history");
             var five = await service.GetBarsAsync(new(stock,5,18),ctx,token);
             Check(five.Items.Length==18 && five.Items.All(b=>b.Volume==165),"archived 1m to 5m");
+            var trailing = await service.GetBarsAsync(new(stock,5,17),ctx with { AsOfUtc=friday.AddMinutes(-1) },token);
+            Check(trailing.Status==MarketStatus.Complete && trailing.Items.Length==17 &&
+                trailing.Items[^1].ClosedUtc==friday.AddMinutes(-5),"four trailing minutes preserve full closed history");
             var ten = await service.GetBarsAsync(new(stock,10,9),ctx,token);
             Check(ten.Items.Length==9 && ten.Items.All(b=>b.Volume==330),"archived 1m to 10m");
             Check(!MarketTime.TryUtc(new DateTime(2026,11,1,1,30,0),MarketTime.FutureZone("CME")!,out _) &&
@@ -409,7 +415,9 @@ internal static class MarketDataChecks
         {
             var session = DispatchProxy.Create<IXASessionService,XingQueryChecks.SessionProxy>();
             var fake = new XingQueryChecks.FakeBroker();
-            var scheduler = new XingTrQuerySchedulerService();
+            var logs = Directory.CreateTempSubdirectory("chart-events-");
+            using var journal = new XingTrafficLog(logs.FullName);
+            var scheduler = new XingTrQuerySchedulerService { TrafficLog = journal };
             using var executor = await dispatcher.InvokeAsync(() => new XingQueryExecutor(scheduler,session,
                 new LoggingService(),dispatcher,fake.CreateQuery)).Task;
             var catalog = new BrokerQueryCatalog(executor,clock);
@@ -542,7 +550,61 @@ internal static class MarketDataChecks
             finally { foreach (var pair in original) Environment.SetEnvironmentVariable(pair.Key,pair.Value); }
             await SupervisorChecks.CheckAnalystAsync(executor,token,service,clock);
             if (scheduler.Transmissions!=5 || fake.TryTake()) throw new Exception("unexpected AI history request");
+            var paired = stock with { Id="Stock/KOSPI/999991", Symbol="999991" };
+            int sends=0;
+            var live = new MarketReadContext(MarketUse.LiveAnalysis,clock.Now.AddDays(-2).AddMinutes(-1),
+                Reserve:()=>++sends==1,Authorized:()=>true);
+            var pairId = Guid.NewGuid();
+            var minute = service.GetBarsAsync(new(paired,1,21) { MinutePairId=pairId },live,token);
+            var page1 = await fake.NextAsync(token);
+            if (page1.Code!="t8412" || page1.Input["ncnt"]!="1" || page1.Input["qrycnt"]!="110")
+                throw new Exception("paired history request");
+            await dispatcher.InvokeAsync(() =>
+            {
+                page1.Query.Output["t8412OutBlock"]=[new(){ ["shcode"]=paired.Symbol }];
+                page1.Query.RespondRows("t8412OutBlock1",Enumerable.Range(0,110).Select(i=>new Dictionary<string,string>
+                {
+                    ["date"]="20261211",["time"]=new TimeOnly(15,29).AddMinutes(-i).ToString("HHmmss"),
+                    ["open"]="100",["high"]="103",["low"]="99",["close"]="101",["jdiff_vol"]="4"
+                }).ToArray());
+            }).Task;
+            var oneMinute = await minute;
+            var fiveMinutes = await service.GetBarsAsync(new(paired,5,21) { MinutePairId=pairId },live,token);
+            if (oneMinute.Items.Length!=21 || fiveMinutes.Status!=MarketStatus.Complete ||
+                fiveMinutes.Items.Length!=21 || fiveMinutes.Items.Any(b=>b.Volume!=20 || b.Source!="aggregate/1m") ||
+                sends!=1 || scheduler.Transmissions!=6 || fake.TryTake())
+                throw new Exception($"paired charts {oneMinute.Items.Length} {fiveMinutes.Items.Length} {fiveMinutes.Reason} sends={sends}");
+            var lastDay = new DateOnly(2026,12,11);
+            BarQuery Daily(int lookback) => new(paired,1440,lookback+1,
+                MarketSessionResolver.Dates(paired,lastDay.AddDays(-lookback),lastDay));
+            var shortRead = service.GetBarsAsync(Daily(0),flowContext,token);
+            var daily = await fake.NextAsync(token);
+            if (daily.Code!="t8410" || daily.Input["sdate"]!="20261113") throw new Exception("daily window");
+            await dispatcher.InvokeAsync(() =>
+            {
+                daily.Query.Output["t8410OutBlock"]=[new(){ ["shcode"]=paired.Symbol }];
+                daily.Query.RespondRows("t8410OutBlock1",new[]{"20261210","20261211"}.Select(day=>new Dictionary<string,string>
+                {
+                    ["date"]=day,["open"]="100",["high"]="103",["low"]="99",["close"]="101",["jdiff_vol"]="4"
+                }).ToArray());
+            }).Task;
+            var narrow = await shortRead;
+            var wide = await service.GetBarsAsync(Daily(1),flowContext with { Reserve=()=>false },token);
+            if (narrow.Items.Length!=1 || wide.Items.Length!=2 || narrow.Items[0].OpenUtc!=wide.Items[1].OpenUtc ||
+                scheduler.Transmissions!=7 || fake.TryTake())
+                throw new Exception($"daily history scope {narrow.Items.Length} {wide.Items.Length} {wide.Reason}");
             await CaptureAndReconnectAsync(factory,clock,target,catalog,session,coordinator,dispatcher,fake,epoch,token);
+            journal.Dispose();
+            var lines = logs.GetFiles("chart-*.jsonl").SelectMany(f=>File.ReadLines(f.FullName)).ToArray();
+            var events = lines.Select(line=>System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(line)).ToArray();
+            var pairEvents = events.Where(e=>e.GetProperty("groupId").GetString()==pairId.ToString()).ToArray();
+            if (pairEvents.Length!=2 || pairEvents[0].GetProperty("action").GetString()!="preload" ||
+                pairEvents[0].GetProperty("rows").GetInt32()!=109 || pairEvents[1].GetProperty("action").GetString()!="local_5m" ||
+                pairEvents[1].GetProperty("aggregated").GetInt32()!=21 ||
+                events.Count(e=>e.GetProperty("action").GetString()=="backfill_join")!=coordinator.Joined ||
+                !events.Any(e=>e.GetProperty("code").GetString()=="t8410" && e.GetProperty("action").GetString()=="cache_hit") ||
+                lines.Any(line=>line.Contains(paired.Id))) throw new Exception("chart reuse telemetry");
+            logs.Delete(true);
             Console.WriteLine("Semantic analyst CLI fixture and evidence passed, extra TR 0.");
             Console.WriteLine("Overlapping windows, page budget recovery, DB investor flow, live checks and rollback passed.");
         }

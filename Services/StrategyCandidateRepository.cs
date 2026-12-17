@@ -15,6 +15,7 @@ public sealed class StrategyCandidateRepository
     private readonly Lazy<bool> _initialized;
     private readonly string _futureCodeDirectory;
     public string Root { get; }
+    internal CodexUsageStore CodexUsage { get; }
 
     public StrategyCandidateRepository() : this(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DumbTrader", "strategy-evolution"),
@@ -23,6 +24,7 @@ public sealed class StrategyCandidateRepository
     public StrategyCandidateRepository(string root, string? futureCodeDirectory = null)
     {
         Root = Path.GetFullPath(root);
+        CodexUsage = new(Root);
         _futureCodeDirectory = Path.GetFullPath(futureCodeDirectory ?? Path.Combine(Root, "strategy", "ofuture"));
         _connection = new SqliteConnectionStringBuilder { DataSource = Path.Combine(Root, "candidates.db"), DefaultTimeout = 5 }.ToString();
         _initialized = new Lazy<bool>(Initialize);

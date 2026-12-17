@@ -8,6 +8,7 @@ internal static class SupervisorChecks
 {
     internal static async Task RunAsync(string folder)
     {
+        VerifyTokenUsage(folder);
         var catalog = new SupervisorCatalog(Path.Combine(AppContext.BaseDirectory, "strategy", "supervisor"));
         var storePath = Path.Combine(folder, "supervisor.db");
         var store = new SupervisorStore(storePath);
@@ -425,6 +426,29 @@ internal static class SupervisorChecks
         }
     }
 
+    private static void VerifyTokenUsage(string folder)
+    {
+        var reader = new CodexUsageReader();
+        reader.Append("bad turn.completed\n" + new string('x', 40000) + "\n");
+        reader.Append("{\"type\":\"turn.com");
+        reader.Append("""
+            pleted","usage":{"input_tokens":100,"cached_input_tokens":80,"output_tokens":20,"reasoning_output_tokens":10}}
+            {"type":"turn.completed","usage":{"input_tokens":300,"cached_input_tokens":20,"output_tokens":40}}
+            {"type":"turn.completed","usage":{"input_tokens":50,"output_tokens":5}}
+            """);
+        reader.CompleteLine();
+        Check(reader.Tokens == new CodexTokens(450, 65, 100, 400, 10, 3), "chunked usage, missing cache fields and final line");
+        var at = new DateTimeOffset(2026, 12, 17, 14, 59, 0, TimeSpan.Zero);
+        var usage = new CodexUsageStore(folder);
+        usage.Record(at, Guid.NewGuid(), null, 50, default);
+        Check(usage.Read(at).HitRate == "—", "missing usage is not a zero percent hit rate");
+        Parallel.For(0, 8, i => usage.Record(at, Guid.NewGuid(), "fixture", 100, reader.Tokens));
+        var today = usage.Read(at);
+        Check(today.Calls == 9 && today.Missing == 1 && today.Tokens.Input == 3600 &&
+            today.HitRate == $"{25d:F1}%" && today == new CodexUsageStore(folder).Read(at) &&
+            usage.Read(at.AddMinutes(1)).Calls == 0, "weighted usage, concurrency, restart and KST midnight");
+    }
+
     internal static async Task CheckAnalystAsync(XingQueryExecutor executor, CancellationToken token, MarketDataService? history = null,
         TimeProvider? marketClock = null)
     {
@@ -519,8 +543,13 @@ internal static class SupervisorChecks
                 broker.DeferPreparation = false;
             }
             var result = await planner.PlanAsync(snapshot, universe, token);
+            var usage = options.CodexUsage.Read(DateTimeOffset.UtcNow);
+            Check(usage.Calls > 0 && usage.Missing == 0 && usage.Tokens.Cached == usage.Calls * 800,
+                "mock CLI usage survives diagnostic truncation");
             Check(result.Any(row => row.Selection is { StrategyId: "defensive", Direction: "sell" }), "model sees held quantity");
             var entry = result.Single(row => row.Selection.InstrumentId == Broker.Equity.Id);
+            Check(entry.Evidence.Any(row => row.Id == $"market/{Broker.Equity.Id}" && row.Data.Contains("\"quote\"")),
+                "the stored plan retains full market evidence");
             Check(entry.Selection.StrategyId == "trend-long" && entry.Evidence.Any(row => row.Data == "opened article"),
                 "Codex response uses catalog selection and fetched evidence");
             var (_, loggedSessions) = reasoningLog.Snapshot();
@@ -646,6 +675,8 @@ internal static class SupervisorChecks
 
     internal static async Task RespondAsync(string[] args, string input)
     {
+        Console.WriteLine("""{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":800,"output_tokens":50}}""");
+        Console.WriteLine(new string('x', 9000));
 
         Check(input.Contains("매매 성향은 공격적") && !input.Contains("매매 성향은 보수적") &&
             input.Contains("0.5% 초과") && input.Contains("SupportsEntry == true"), "stock style preserves entry restrictions");
@@ -653,6 +684,13 @@ internal static class SupervisorChecks
         var body = input.Split('\n', StringSplitOptions.RemoveEmptyEntries).Last(line => line.StartsWith('{'));
         using var json = JsonDocument.Parse(body);
         var payload = json.RootElement;
+        var strategyIds = payload.GetProperty("strategies").EnumerateArray().Select(s => s.GetProperty("id").GetString()!).ToArray();
+        Check(body.Contains("양방향") && strategyIds.SequenceEqual(strategyIds.Order(StringComparer.Ordinal)) &&
+            body.IndexOf("\"strategies\":", StringComparison.Ordinal) < body.IndexOf("\"observedAt\":", StringComparison.Ordinal),
+            "native Hangul and stable strategy prefix precede observation time");
+        Check(Path.GetFileName(Environment.CurrentDirectory) == "cli" &&
+            Path.GetDirectoryName(args[Array.IndexOf(args, "--output-last-message") + 1]) != Environment.CurrentDirectory,
+            "stable CLI directory with isolated response files");
         var expectedEffort = payload.GetProperty("reviewContext").ValueKind == JsonValueKind.Null ? "medium" : "high";
         Check(args.Contains($"model_reasoning_effort=\"{expectedEffort}\""), "regular and precise reasoning effort reaches CLI");
         Check(payload.GetProperty("candidates").EnumerateArray().All(c =>
@@ -699,6 +737,9 @@ internal static class SupervisorChecks
         Check(held.GetProperty("position").GetProperty("longQuantity").GetInt64() == 3, "model prompt contains current holding");
         var opened = payload.GetProperty("sources").EnumerateArray().Any(item =>
             item.GetProperty("data").GetString() == "opened article");
+        Check(payload.GetProperty("sources").EnumerateArray().Any(item =>
+            item.GetProperty("id").GetString() == $"market/{Broker.Equity.Id}" &&
+            item.GetProperty("data").GetString()!.Contains("candidates")), "market evidence reuses the candidate quote");
         var tools = payload.GetProperty("toolResults").GetArrayLength();
         var semantic=input.Contains("시장 자료 도구 v1",StringComparison.Ordinal);
         var action = !opened ? "open_source" : tools == 0 ? semantic ? "get_data_availability" : "search_tr"

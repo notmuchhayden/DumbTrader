@@ -81,8 +81,10 @@ internal static class MonitoringViewChecks
         var store = new SupervisorStore(Path.Combine(folder, "monitoring-view.db"));
         var catalog = new SupervisorCatalog(Path.Combine(AppContext.BaseDirectory, "strategy", "supervisor"));
         var logs = new SupervisorReasoningLogBuffer(Path.Combine(folder, "reasoning"));
+        var repository = new StrategyCandidateRepository(folder);
+        repository.CodexUsage.Record(clock.Now, Guid.NewGuid(), "fixture", 1250, new(14520, 450, 10890, 14520, 20, 1));
         using var supervisor = new MarketSupervisor(ScalpingChecks.MonitoringBroker(catalog), null!, store, catalog, clock, new LoggingService(), reasoningLogs: logs);
-        using var provider = new ServiceCollection().AddSingleton(supervisor).AddSingleton(store)
+        using var provider = new ServiceCollection().AddSingleton(supervisor).AddSingleton(store).AddSingleton(repository)
             .AddSingleton<TimeProvider>(clock).AddSingleton<MonitoringTape>().AddSingleton<MonitoringData>()
             .AddSingleton<XingTrQuerySchedulerService>().AddSingleton<AiMonitoringViewModel>().BuildServiceProvider();
         var main = new MainViewModel(provider, 8);
@@ -93,6 +95,8 @@ internal static class MonitoringViewChecks
         model.ActivateAsync().GetAwaiter().GetResult();
         Require(model.IsOverview && model.Stock.Summary == "아직 발표된 판단 없음", "direct empty state");
         Render(view, "empty");
+        Require(view.CacheHitRate.Text.Contains($"{75d:F1}%") && model.Today.Tokens.Input == 14520,
+            "monitoring displays weighted cache hit rate and input tokens");
         Require(!model.AutoRoll && view.AutoRollButton.IsChecked == false, "manual overview by default");
         view.AutoRollButton.SetCurrentValue(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty, true);
         Require(model.AutoRoll && model.OverviewStock == model.Stock && model.OverviewFuture == model.Future &&
@@ -461,7 +465,8 @@ internal static class MonitoringViewChecks
             }
             Render(view,"scalp-signals");
             Require(view.ScalpGrid.Items.Count==2 && view.ScalpDetails.Text.Contains("신호 만료") &&
-                view.ScalpSummary.Text.Contains("신호 만료 1건") && view.ScalpCapacity.Text.Contains("0/200회"), "display order and expiry");
+                view.ScalpSummary.Text.Contains("신호 만료 1건") && view.ScalpCapacity.Text.Contains("최근 10분 TR 0회") &&
+                view.ScalpCapacity.Text.Contains("전체 잔여 200회"), "display order and expiry");
             view.ScalpStrategy.SelectedIndex=1;
             Render(view,"scalp-fill");
             Require(view.ScalpGrid.Items.Count==1 && view.ScalpDetails.Text.Contains("체결 #7") &&

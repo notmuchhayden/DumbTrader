@@ -101,6 +101,20 @@
             </Border>
         </DataTemplate>
     </UserControl.Resources>
+    <DockPanel>
+    <Border DockPanel.Dock="Top" Style="{StaticResource Card}" Margin="0,0,0,5"
+            ToolTip="{Binding Today.Details}" ToolTipService.ShowDuration="30000">
+        <WrapPanel VerticalAlignment="Center" TextElement.Foreground="{DynamicResource Brush.TextPrimary}">
+            <TextBlock Text="오늘의 Codex 토큰 (KST)" FontWeight="SemiBold" Margin="0,0,16,0"/>
+            <TextBlock Text="{Binding UsageStatus}" Foreground="{DynamicResource Brush.TextSecondary}" Margin="0,0,20,0"/>
+            <TextBlock Text="{Binding Today.Tokens.Input, StringFormat='입력 {0:N0}'}" Margin="0,0,16,0"/>
+            <TextBlock Text="{Binding Today.CacheInput, StringFormat='캐시 입력 {0}'}" Margin="0,0,16,0"/>
+            <TextBlock x:Name="CacheHitRate" Text="{Binding Today.HitRate, StringFormat='캐시 적중률 {0}'}"
+                       Foreground="{DynamicResource Brush.Accent}" FontWeight="SemiBold" Margin="0,0,16,0"/>
+            <TextBlock Text="{Binding Today.Tokens.Output, StringFormat='출력 {0:N0}'}" Margin="0,0,16,0"/>
+            <TextBlock Text="{Binding Today.AverageTime, StringFormat='평균 {0}'}" Foreground="{DynamicResource Brush.TextSecondary}"/>
+        </WrapPanel>
+    </Border>
     <TabControl x:Name="MonitoringTabs" Background="{DynamicResource Brush.Background}"
                 BorderThickness="0" Padding="0" AutomationProperties.Name="AI 운용 모니터링">
         <TabItem x:Name="MarketTab" Header="시장별 판단">
@@ -502,4 +516,5 @@
             </Grid>
         </TabItem>
     </TabControl>
+    </DockPanel>
 </UserControl>

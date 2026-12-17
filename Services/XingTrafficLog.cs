@@ -4,26 +4,28 @@ using System.Threading.Channels;
 
 namespace DumbTrader.Services;
 
-// Only scheduler metadata is written. Never include broker parameters or account identifiers.
+// Only scheduling and reuse metadata. Never include broker parameters or account identifiers.
 internal sealed class XingTrafficLog : IDisposable
 {
     private readonly Guid _runId = Guid.NewGuid();
-    private readonly Channel<(DateTimeOffset At, object Data)> _events =
-        Channel.CreateUnbounded<(DateTimeOffset, object)>(new() { SingleReader = true });
+    private readonly Channel<(DateTimeOffset At, object Data, string? ChartMessage)> _events =
+        Channel.CreateUnbounded<(DateTimeOffset, object, string?)>(new() { SingleReader = true });
     private readonly Task _writer;
 
-    internal XingTrafficLog(string? directory = null)
+    internal XingTrafficLog(string? directory = null, LoggingService? display = null)
     {
         directory ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "DumbTrader", "supervisor");
         _writer = Task.Run(async () =>
         {
-            await foreach (var (at, data) in _events.Reader.ReadAllAsync())
+            await foreach (var (at, data, message) in _events.Reader.ReadAllAsync())
             {
                 try
                 {
                     Directory.CreateDirectory(directory);
-                    var file = Path.Combine(directory, $"tr-{at:yyyyMMdd}.jsonl");
+                    if (message != null) display?.Log(message);
+                    var prefix = message == null ? "tr" : "chart";
+                    var file = Path.Combine(directory, $"{prefix}-{at:yyyyMMdd}.jsonl");
                     await File.AppendAllTextAsync(file, JsonSerializer.Serialize(data) + Environment.NewLine);
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -37,12 +39,33 @@ internal sealed class XingTrafficLog : IDisposable
     internal void Write(Guid id, string code, XingRequestPriority priority, string outcome,
         double waitMs, double? responseMs, int queue, string? lastStatus,
         XingTrQuerySchedulerService.ServerRateCounters? counters, bool fastPath,
-        long generation, string mode, int? rejectionCode)
+        long generation, string mode, int? rejectionCode, string[] waitReasons, Guid? requestId)
     {
         var at = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, MarketTime.Seoul);
         _events.Writer.TryWrite((at, new { at, id, code, priority = priority.ToString(), outcome,
             waitMs = Math.Round(waitMs), responseMs = responseMs.HasValue ? Math.Round(responseMs.Value) : (double?)null,
-            queue, lastStatus, counters, fastPath, runId = _runId, generation, mode, rejectionCode }));
+            queue, lastStatus, waitReasons, counters, fastPath, runId = _runId, generation, mode, rejectionCode, requestId }, null));
+    }
+
+    internal void Chart(string code, string action, Guid? groupId = null, int? minutes = null,
+        int? aggregated = null, int? rows = null, string? coverage = null)
+    {
+        var trace = MarketRequestTrace.Current;
+        var at = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, MarketTime.Seoul);
+        var label = action switch
+        {
+            "preload" => $"1분봉 선조회 결과 {rows}개",
+            "local_5m" => $"5분봉 로컬 충족 · 집계 {aggregated}/{rows}개 · 5분봉 전송 없음",
+            "partial_5m" => $"5분봉 로컬 부족 · 집계 {aggregated}/{rows}개 · {coverage}",
+            "backfill_join" => "과거 차트 구간 병합",
+            "catalog_join" => "진행 중인 차트 조회 병합",
+            "screen_join" => "화면 차트 요청 병합",
+            "cache_hit" => "차트 응답 캐시 재사용",
+            _ => action
+        };
+        _events.Writer.TryWrite((at, new { at, runId = _runId, code, action, groupId, minutes, aggregated, rows,
+            coverage, requestId = trace?.Id, purpose = trace?.Purpose.ToString() },
+            $"Xing 차트 {code} · {label} · {groupId ?? trace?.Id:N}"));
     }
 
     public void Dispose()

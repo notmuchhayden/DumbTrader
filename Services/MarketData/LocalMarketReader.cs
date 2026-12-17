@@ -23,7 +23,8 @@ internal sealed partial class LocalMarketReader(IDbContextFactory<DumbTraderDbCo
         if (q.Minutes is 5 or 10)
         {
             var raw = await store.ReadAsync<MarketBar>(key with { Minutes=1 },MarketTable.MarketBars,ctx,
-                Math.Min(250000,count*q.Minutes),token,q.Range).ConfigureAwait(false);
+                // The most recent closed minutes can belong to a still-open bucket.
+                Math.Min(250000,count*q.Minutes + q.Minutes-1),token,q.Range).ConfigureAwait(false);
             CheckSize(raw.Length);
             var width = TimeSpan.FromMinutes(q.Minutes).Ticks;
             // Align to the exchange segment. Never bridge a scheduled break, even
@@ -44,10 +45,12 @@ internal sealed partial class LocalMarketReader(IDbContextFactory<DumbTraderDbCo
                 var start = bucket.First();
                 var end = bucket.Last();
                 if (bucket.Count()!=q.Minutes || start.OpenUtc.UtcTicks!=bucket.Key ||
-                    end.ClosedUtc-start.OpenUtc!=TimeSpan.FromMinutes(q.Minutes) ||
-                    bucket.Any(b=>b.ClosedUtc-b.OpenUtc!=TimeSpan.FromMinutes(1))) continue;
+                    bucket.Where((b,i)=>b.DateOnly || b.OpenUtc!=start.OpenUtc.AddMinutes(i) ||
+                        b.ClosedUtc!=start.OpenUtc.AddMinutes(i+1)).Any()) continue;
+                var volume = bucket.Sum(b=>(decimal)b.Volume);
+                if (volume > long.MaxValue) continue;
                 bars.Add(new(start.OpenUtc,end.ClosedUtc,start.Open,bucket.Max(b=>b.High),bucket.Min(b=>b.Low),
-                    end.Close,bucket.Sum(b=>b.Volume),"aggregate/1m",bucket.All(b=>b.ReceivedUtc.HasValue) ?
+                    end.Close,(long)volume,"aggregate/1m",bucket.All(b=>b.ReceivedUtc.HasValue) ?
                     bucket.Max(b=>b.ReceivedUtc) : null));
             }
         }

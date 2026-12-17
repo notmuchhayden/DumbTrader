@@ -241,7 +241,7 @@ internal static class XingQueryChecks
         for (var i = 0; i < 16; i++)
             Check(scheduler.Enqueue("t1702", new object(), () => { unexpected = true; return -1; },
                 cancellationToken: waiting.Token, priority: XingRequestPriority.Research,
-                onStatusChanged: status => { if (status == "호출 한도 대기") waitingForLimit.TrySetResult(); }), "AI pending quota");
+                onStatusChanged: status => { if (status == "전역 10분 한도 대기") waitingForLimit.TrySetResult(); }), "AI pending quota");
         await waitingForLimit.Task.WaitAsync(token);
         Check(!unexpected, "201st request remains queued across both markets");
         Check(!scheduler.Enqueue("t1901", new object(), () => 0, cancellationToken: waiting.Token,
@@ -265,6 +265,7 @@ internal static class XingQueryChecks
         Check(events.Count(e => e.GetProperty("outcome").GetString() == "sent") == scheduler.Transmissions &&
             events.Any(e => e.GetProperty("outcome").GetString() == "refused") &&
             events.Any(e => e.GetProperty("priority").GetString() == "AnalysisQuote" &&
+                e.GetProperty("waitReasons").EnumerateArray().Any(r=>r.GetString()=="주문·위험 관리용 전송 여력 확보") &&
                 e.GetProperty("outcome").GetString() == "cancelled_before_send") &&
             events.All(e => e.GetProperty("waitMs").GetDouble() >= 0), "durable TR counters include queue and refusal");
         logs.Delete(true);
@@ -375,7 +376,7 @@ internal static class XingQueryChecks
             Check(actual == (waitFor ?? "sent"), $"{code} expected {waitFor ?? "sent"}, got {actual}");
         }
 
-        const string trWait = "서버 TR 한도 대기", pace = "호출 한도 대기";
+        const string trWait = "TR 단기 전송 간격 대기", pace = "전역 전송 간격 대기";
         // No clock advancement between account checks and the order.
         await Send("t0425", 1, 1, 1, 0);
         await Send("CSPAT00600", 1, 1, 0, 0);
@@ -384,7 +385,7 @@ internal static class XingQueryChecks
         await Send("t1102", 5, 1, 0, 0, pace, priority: XingRequestPriority.Background);
         await Send("CSPAT00800", -1, -1, -1, -1, pace);
         await Send("CSPAT00800", 1, 1, -1, 200, pace);
-        await Send("CIDBQ01500", 1, 1, 200, 200, trWait);
+        await Send("CIDBQ01500", 1, 1, 200, 200, "서버 TR 10분 한도 대기");
         await Send("CIDBT00100", 2, 3, 0, 3);
         await Send("CIDBT00100", 2, 3, 1, 3);
         clock.Advance(TimeSpan.FromSeconds(2));
@@ -393,7 +394,7 @@ internal static class XingQueryChecks
         clock.Advance(TimeSpan.FromSeconds(2));
         await Send("CIDBT00100", 2, 3, 2, 3);
         clock.Advance(TimeSpan.FromSeconds(5));
-        await Send("CIDBT00100", 2, 3, 0, 3, trWait); // server count lagging local history
+        await Send("CIDBT00100", 2, 3, 0, 3, "로컬 TR 10분 한도 대기"); // server count lagging local history
         clock.Advance(TimeSpan.FromMinutes(10));
         await Send("CIDBT00100", 2, 3, 0, 3);
         await Send("CSPAT00600", 1, 1, 0, 0, result: -21);
@@ -455,12 +456,12 @@ internal static class XingQueryChecks
         scheduler.BeginSession(interval);
         await Probe("t0425");
         await Probe("t1463");
-        await Probe("t0425", expected: "서버 TR 한도 대기");
-        await Probe("o3103", limit: 200, expected: "호출 한도 대기");
-        await Probe("t2101", seconds: -1, limit: -1, expected: "호출 한도 대기");
+        await Probe("t0425", expected: "TR 단기 전송 간격 대기");
+        await Probe("o3103", limit: 200, expected: "전역 전송 간격 대기");
+        await Probe("t2101", seconds: -1, limit: -1, expected: "전역 전송 간격 대기");
         await Probe("CSPAQ12200", seconds: 5);
         clock.Advance(TimeSpan.FromSeconds(4));
-        await Probe("CSPAQ12200", seconds: 5, expected: "서버 TR 한도 대기");
+        await Probe("CSPAQ12200", seconds: 5, expected: "TR 단기 전송 간격 대기");
         clock.Advance(TimeSpan.FromSeconds(2));
         await Probe("CSPAQ12200", seconds: 5);
         for (int i = 4; i < 184; i++)
@@ -481,30 +482,44 @@ internal static class XingQueryChecks
             scheduler.BarPreparationBudget("t8412", 1, TimeSpan.FromSeconds(3)) == zero,
             "bar budget accounts for local delay, planned reads, elapsed time and response margin");
         await Probe("t8410", limit: 200);
-        await Probe("t8410", limit: 200, expected: "서버 TR 한도 대기");
+        await Probe("t8410", limit: 200, expected: "TR 단기 전송 간격 대기");
+        using (var head = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token))
+        {
+            var query = DispatchProxy.Create<IXAQueryService, CounterProxy>();
+            ((CounterProxy)query).Values = (1, 1, 1, 200);
+            var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Check(scheduler.Enqueue("t8410", query, () => -1, priority: XingRequestPriority.Background,
+                cancellationToken: head.Token, onStatusChanged: s =>
+                {
+                    if (s=="TR 단기 전송 간격 대기") blocked.TrySetResult();
+                }), "same-code head admitted");
+            await blocked.Task.WaitAsync(deadline.Token);
+            await Probe("t8410", limit: 200, expected: "동일 TR 선행 요청 대기");
+            head.Cancel();
+        }
         await Probe("o3103", used: -2, limit: 200, expected: "주문·위험 관리용 전송 여력 확보");
         await Probe("t2101", seconds: -1, limit: -1, expected: "주문·위험 관리용 전송 여력 확보");
         Check(scheduler.CanQueueResearch(TimeSpan.FromSeconds(2), out _, code: "t1441"),
             "unrelated TRs do not exhaust independent AI budget");
         await Probe("t1441");
-        await Probe("o3103", used: 200, limit: 200, expected: "서버 TR 한도 대기");
+        await Probe("o3103", used: 200, limit: 200, expected: "서버 TR 10분 한도 대기");
         for (int i = 0; i < 20; i++)
         {
             clock.Advance(TimeSpan.FromMilliseconds(1050));
             await Probe("t8412", used: 0, limit: 200);
         }
         clock.Advance(TimeSpan.FromSeconds(2));
-        await Probe("t8412", used: 0, limit: 200, expected: "서버 TR 한도 대기");
-        await Probe("t8412", limit: 200, expected: "서버 TR 한도 대기");
+        await Probe("t8412", used: 0, limit: 200, expected: "로컬 TR 10분 한도 대기");
+        await Probe("t8412", limit: 200, expected: "로컬 TR 10분 한도 대기");
         Check(scheduler.BarPreparationBudget("t8412", 0, zero) == zero,
             "missing usage cannot bypass the local ten-minute ceiling");
         Check(!scheduler.CanQueueResearch(TimeSpan.FromSeconds(2), out _, code: "t8412"),
             "AI observes local ten minute ceiling despite stale server usage");
         await Probe("t1452", result: -21);
-        await Probe("t1466", expected: "호출 한도 대기");
+        await Probe("t1466", expected: "전역 10분 한도 대기");
         Check(scheduler.Mode == XingTrQuerySchedulerService.RateMode.Legacy &&
             scheduler.Transmissions == 207, "quota rejection restores common budget without replay");
-        await Probe("o3108", limit: 200, expected: "호출 한도 대기");
+        await Probe("o3108", limit: 200, expected: "전역 10분 한도 대기");
         clock.Advance(TimeSpan.FromMinutes(10));
         await Probe("t8412", used: 0, limit: 200);
         Console.WriteLine($"{host} simulated interval, independent quotas, AI admission and fallback passed.");
@@ -1305,6 +1320,9 @@ internal static class XingQueryChecks
             Check(stock.ExecuteStockChartRequest("005930", new(2026, 10, 12), new(2026, 10, 15),
                 XingRequestPriority.Interactive, token, error => failed.TrySetResult(error)), "empty chart queued");
             var empty = await sender.NextAsync(token);
+            var joinedChart = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Check(stock.ExecuteStockChartRequest("005930", new(2026, 10, 12), new(2026, 10, 15),
+                XingRequestPriority.Interactive, token, error => joinedChart.TrySetResult(error)), "join active chart");
             await dispatcher.InvokeAsync(() =>
             {
                 var header = ZeroRow("t8410", "t8410OutBlock");
@@ -1313,6 +1331,8 @@ internal static class XingQueryChecks
                 empty.Query.RespondRows("t8410OutBlock1");
             }).Task;
             Check((await failed.Task.WaitAsync(token)).Contains("일봉"), "empty history triggers explicit retry callback");
+            Check(await joinedChart.Task.WaitAsync(token) == await failed.Task && !sender.TryTake(),
+                "one chart transmission delivers errors to both consumers");
             const string date = "20261012";
             var chart = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             stock.StockChartDataInfoUpdated += (_, _) => chart.TrySetResult();

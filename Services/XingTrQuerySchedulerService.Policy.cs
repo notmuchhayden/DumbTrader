@@ -102,7 +102,7 @@ public sealed partial class XingTrQuerySchedulerService
             if (code != null && rate != null)
             {
                 // Cached server usage can be stale. Only a fresh sample may veto a dispatch.
-                var trDelay = CalculateDelay(code, null, now);
+                var trDelay = CalculateDelay(code, null, now).Delay;
                 if (trDelay > delay) delay = trDelay;
                 if (rate.Limit > 0 && _sentAtByTr.TryGetValue(code, out var history))
                     remaining = Math.Min(remaining, Math.Max(0, rate.Limit -
