@@ -87,6 +87,22 @@
         </Setter>
     </Style>
     <Style TargetType="Button" BasedOn="{StaticResource ActionButton}" />
+    <Style x:Key="WatchlistButton" TargetType="Button" BasedOn="{StaticResource ActionButton}">
+        <Setter Property="Width" Value="40"/>
+        <Setter Property="Height" Value="40"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="ContentTemplate">
+            <Setter.Value>
+                <DataTemplate>
+                    <Path Width="20" Height="20" Data="{Binding}" StrokeThickness="1.6"
+                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                          StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                </DataTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Geometry x:Key="WatchlistAddIcon">M 17,10 H 3 M 9,4 L 3,10 9,16</Geometry>
+    <Geometry x:Key="WatchlistRemoveIcon">M 2,5 H 18 M 7,5 V 2 H 13 V 5 M 4,5 L 5,18 H 15 L 16,5 M 8,8 V 15 M 12,8 V 15</Geometry>
     <Style x:Key="ChartHeaderButton" TargetType="Button" BasedOn="{StaticResource ActionButton}">
         <Setter Property="MinHeight" Value="22" />
     </Style>

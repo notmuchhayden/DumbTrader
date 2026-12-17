@@ -44,8 +44,8 @@
                               ItemsSource="{Binding OFutureWatchlist}" CanUserResizeColumns="True"
                               SelectedItem="{Binding SelectedWatchlistContract, Mode=TwoWay}">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="계약명" Binding="{Binding Name}" Width="*" />
-                            <DataGridTextColumn Header="계약코드" Binding="{Binding Symbol}" Width="*" />
+                            <DataGridTextColumn Header="계약명" Binding="{Binding Name}" Width="1.6*" MinWidth="108" />
+                            <DataGridTextColumn Header="계약코드" Binding="{Binding Symbol}" Width="*" MinWidth="90" />
                         </DataGrid.Columns>
                     </DataGrid>
                 </Grid>
@@ -53,11 +53,11 @@
 
             <!-- 버튼 영역 -->
             <StackPanel Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="10">
-                <Button Width="40" Height="40" Content="&#x2190;" FontSize="20" Background="{DynamicResource Brush.Card}"
-                        BorderBrush="{DynamicResource Brush.Border}" Foreground="{DynamicResource Brush.TextPrimary}"
+                <Button Style="{StaticResource WatchlistButton}" Content="{StaticResource WatchlistAddIcon}"
+                        ToolTip="관심계약 추가" AutomationProperties.Name="관심계약 추가"
                         Margin="0,0,0,10" Command="{Binding AddOFutureToWatchlistCommand}"/>
-                <Button Width="40" Height="40" Content="🗑️" FontSize="20" Background="{DynamicResource Brush.Card}"
-                        BorderBrush="{DynamicResource Brush.Border}" Foreground="{DynamicResource Brush.TextPrimary}"
+                <Button Style="{StaticResource WatchlistButton}" Content="{StaticResource WatchlistRemoveIcon}"
+                        ToolTip="관심계약 삭제" AutomationProperties.Name="관심계약 삭제"
                         Command="{Binding RemoveOFutureFromWatchlistCommand}" />
             </StackPanel>
 
@@ -88,11 +88,11 @@
                               ItemsSource="{Binding OFutureContracts}" CanUserResizeColumns="True" IsReadOnly="True"
                               SelectedItem="{Binding SelectedOFutureContract, Mode=TwoWay}">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="계약명" Binding="{Binding Name}" Width="*" />
-                            <DataGridTextColumn Header="계약코드" Binding="{Binding Symbol}" Width="*" />
-                            <DataGridTextColumn Header="거래소" Binding="{Binding ExchangeName}" Width="*" />
-                            <DataGridTextColumn Header="기초상품" Binding="{Binding BaseProductName}" Width="*" />
-                            <DataGridTextColumn Header="통화" Binding="{Binding CurrencyCode}" Width="*" />
+                            <DataGridTextColumn Header="계약명" Binding="{Binding Name}" Width="1.6*" MinWidth="108" />
+                            <DataGridTextColumn Header="계약코드" Binding="{Binding Symbol}" Width="*" MinWidth="90" />
+                            <DataGridTextColumn Header="거래소" Binding="{Binding ExchangeName}" Width="*" MinWidth="86" />
+                            <DataGridTextColumn Header="기초상품" Binding="{Binding BaseProductName}" Width="1.4*" MinWidth="112" />
+                            <DataGridTextColumn Header="통화" Binding="{Binding CurrencyCode}" Width="0.7*" MinWidth="66" />
                         </DataGrid.Columns>
                     </DataGrid>
                 </Grid>

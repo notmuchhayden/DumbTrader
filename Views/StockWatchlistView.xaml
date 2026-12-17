@@ -44,8 +44,8 @@
                               ItemsSource="{Binding Watchlist}" CanUserResizeColumns="True"
                               SelectedItem="{Binding SelectedWatchlist, Mode=TwoWay}">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="종목명" Binding="{Binding hname}" Width="*" />
-                            <DataGridTextColumn Header="단축코드" Binding="{Binding shcode}" Width="*" />
+                            <DataGridTextColumn Header="종목명" Binding="{Binding hname}" Width="1.5*" MinWidth="105" />
+                            <DataGridTextColumn Header="단축코드" Binding="{Binding shcode}" Width="*" MinWidth="84" />
                         </DataGrid.Columns>
                     </DataGrid>
                 </Grid>
@@ -53,11 +53,11 @@
 
             <!-- 버튼 영역 -->
             <StackPanel Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="10">
-                <Button Width="40" Height="40" Content="&#x2190;" FontSize="20" Background="{DynamicResource Brush.Card}"
-                        BorderBrush="{DynamicResource Brush.Border}" Foreground="{DynamicResource Brush.TextPrimary}"
+                <Button Style="{StaticResource WatchlistButton}" Content="{StaticResource WatchlistAddIcon}"
+                        ToolTip="관심종목 추가" AutomationProperties.Name="관심종목 추가"
                         Margin="0,0,0,10" Command="{Binding SelectStockCommand}"/>
-                <Button Width="40" Height="40" Content="🗑️" FontSize="20" Background="{DynamicResource Brush.Card}"
-                        BorderBrush="{DynamicResource Brush.Border}" Foreground="{DynamicResource Brush.TextPrimary}"
+                <Button Style="{StaticResource WatchlistButton}" Content="{StaticResource WatchlistRemoveIcon}"
+                        ToolTip="관심종목 삭제" AutomationProperties.Name="관심종목 삭제"
                         Command="{Binding RemoveWatchlistCommand}" />
             </StackPanel>
 
@@ -88,11 +88,11 @@
                               ItemsSource="{Binding Stocks}" CanUserResizeColumns="True" IsReadOnly="True"
                               SelectedItem="{Binding SelectedStock, Mode=TwoWay}">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="종목명" Binding="{Binding hname}" Width="*" />
-                            <DataGridTextColumn Header="단축코드" Binding="{Binding shcode}" Width="*" />
-                            <DataGridTextColumn Header="확장코드" Binding="{Binding expcode}" Width="*" />
-                            <DataGridTextColumn Header="ETF 구분(1:ETF,2:ETN)" Binding="{Binding etfgubun}" Width="*" />
-                            <DataGridTextColumn Header="구분(1:코스피,2:코스닥)" Binding="{Binding gubun}" Width="*" />
+                            <DataGridTextColumn Header="종목명" Binding="{Binding hname}" Width="1.5*" MinWidth="105" />
+                            <DataGridTextColumn Header="단축코드" Binding="{Binding shcode}" Width="*" MinWidth="84" />
+                            <DataGridTextColumn Header="확장코드" Binding="{Binding expcode}" Width="1.2*" MinWidth="108" />
+                            <DataGridTextColumn Header="ETF 구분&#xA;1: ETF, 2: ETN" Binding="{Binding etfgubun}" Width="SizeToHeader" MinWidth="116" />
+                            <DataGridTextColumn Header="시장 구분&#xA;1: 코스피, 2: 코스닥" Binding="{Binding gubun}" Width="SizeToHeader" MinWidth="150" />
                         </DataGrid.Columns>
                     </DataGrid>
                 </Grid>

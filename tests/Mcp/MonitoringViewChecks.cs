@@ -50,6 +50,8 @@ internal static class MonitoringViewChecks
         };
         var theme = new ApplicationTheme(app, Path.Combine(folder, "theme"));
         theme.Select(Appearance.Light);
+        Render(new StockWatchlistView(), "stock-watchlist");
+        Render(new OFutureWatchlistView(), "future-watchlist");
         foreach (var detail in new UserControl[] { new StockDetailView(), new OFutureDetailView() })
         {
             var tabs = LogicalTreeHelper.GetChildren(detail).OfType<DependencyObject>()
