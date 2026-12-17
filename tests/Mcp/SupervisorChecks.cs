@@ -647,6 +647,40 @@ internal static class SupervisorChecks
                         log.FinalSummary!.Contains("5/6"), "deadline keeps five published decisions and identifies the missing candidate");
                 }
             }
+            reopened.SaveCodexSettings(saved with { StockHorizon = "Scalp", StockRevision = Guid.NewGuid() });
+            var scalp = reopened.LoadCodexSettings()!.Profile("Stock");
+            var id = Broker.Equity.Id;
+            var reference = entry.Evidence.Single(e=>e.Id=="market/"+id);
+            var monitor = new SupervisorSelection(id,"monitor_long",RealtimeStrategies.Id,"감시",[reference.Id]);
+            bool Denied(SupervisorSelection[] picks, SupervisorEvidence proof, SupervisorUniverse market)
+            {
+                var error = CodexSupervisorAnalyst.ValidateSelections(picks,snapshot,market,[id],
+                    new() { [proof.Id]=proof },RealtimeStrategies.All.ToDictionary(s=>s.Id),scalp,
+                    [],[],out var good);
+                return error != null && good.Length==0;
+            }
+            Check(Denied([monitor with { Direction="buy" }],reference,universe) &&
+                Denied([monitor with { Direction="monitor_short" }],reference,universe) &&
+                Denied([monitor],reference with { SupportsEntry=false },universe) &&
+                Denied([monitor,monitor],reference,universe) &&
+                Denied([monitor with { Rationale=new("buy",[reference.Id],[reference.Id],null) }],reference,universe) &&
+                Denied([monitor],reference,universe with { Candidates=[universe.Candidates[0] with { BestBid=100, BestAsk=101 }] }) &&
+                Denied([monitor],reference,universe with { Candidates=[universe.Candidates[0] with { ChangePercent=15 }] }),
+                "scalp directions, evidence, duplicates, spread and overheating fail closed");
+            string[] excluded = [];
+            var monitoring = await planner.PlanAsync(snapshot, universe with
+                { ReviewContext = "scalp-mixed", OnSelectionsExcluded = ids => excluded = ids }, token);
+            Check(excluded.SequenceEqual([held.Id]), "only the invalid instrument is excluded from replacement");
+            Check(monitoring.Single() is { Selection: { Direction: "buy", StrategyId: RealtimeStrategies.Id,
+                Rationale.Support.Length: 1 }, RealtimeSource: not null, Profile.Horizon: "Scalp" } &&
+                reasoningLog.Snapshot().Sessions.Any(s=>s.Status=="부분 완료" &&
+                    s.Steps.Any(t=>t.Action=="validation" && t.Detail.Contains("종목 제외"))),
+                "valid monitored direction survives a malformed peer and retains a realtime rule");
+            var recovered = await planner.PlanAsync(snapshot, universe with { ReviewContext = "scalp-watch" }, token);
+            Check(recovered.Length==2 && recovered.Single(p=>p.Selection.InstrumentId==Broker.Equity.Id).Selection is
+                { Direction:"watch", StrategyId:null, Rationale:null, EvidenceIds.Length:1 },
+                "an ambiguous watch remains a watch without contradictory attribution");
+            reopened.SaveCodexSettings(saved);
             foreach (var (scenario, expected) in new[]
             {
                 ("bad-evidence", $"Selections[0] InstrumentId={Broker.Equity.Id} Direction=buy · 미등록 EvidenceIds[0]=market/missing"),
@@ -757,6 +791,22 @@ internal static class SupervisorChecks
             } : null
         };
         var response=JsonSerializer.SerializeToNode(result)!.AsObject();
+        if (payload.GetProperty("reviewContext").GetString() is "scalp-mixed" or "scalp-watch")
+        {
+            var schemaText = await File.ReadAllTextAsync(args[Array.IndexOf(args, "--output-schema") + 1]);
+            Check(schemaText.Contains("monitor_long") && schemaText.Contains("monitor_short") &&
+                input.Contains("실시간 감시 대상을 선정"), "explicit monitoring directions in the scalp request");
+            var key = $"market/{entry}";
+            var mixed = payload.GetProperty("reviewContext").GetString() == "scalp-mixed";
+            response["Action"] = "finish";
+            response["Selections"] = JsonSerializer.SerializeToNode(new SupervisorSelection[]
+            {
+                mixed ? new(entry,"monitor_long",RealtimeStrategies.Id,"돌파 감시",[key])
+                    { Rationale=new("buy",[key,key],[],null) } :
+                    new(entry,"watch",null,"관망",[key]) { Rationale=new("buy",[key],[key],null) },
+                new("Stock/KOSPI/111111","hold",null,"보유 관리",mixed ? ["unknown"] : [])
+            });
+        }
         if (payload.GetProperty("reviewContext").GetString() == "empty-recheck")
         {
             response["Action"] = "finish";

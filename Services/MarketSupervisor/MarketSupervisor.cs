@@ -692,6 +692,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         _analyzed[account.Key] = started;
         _analyzingAccounts[account.Key] = 1;
         var applied = new HashSet<string>(StringComparer.Ordinal);
+        var excluded = new HashSet<string>(StringComparer.Ordinal);
         try
         {
             var state = await _accounts.ReadAsync(account, token).ConfigureAwait(false);
@@ -727,7 +728,8 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                         // Keep the latest stored version of streamed decisions, including subsequent reviews.
                         foreach (var (id, prior) in existing)
                             if (universe.Instruments.ContainsKey(id) && CurrentProfile(prior,account.Market) &&
-                                (applied.Contains(id) || prior.IssuedAt >= started || HasRecheck(config, account, prior)))
+                                (applied.Contains(id) || prior.IssuedAt >= started || HasRecheck(config, account, prior) ||
+                                    excluded.Contains(id) && prior.ExpiresAt > now))
                                 planned.TryAdd(id, prior);
                     }
                     if (token.IsCancellationRequested || !IsAnalysisCurrent(config)) return;
@@ -746,7 +748,8 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                         Monitoring.ReplaceActive(account, planned.Values);
                     }
                     if (fresh.Length > 0) Monitoring.Publish(account.Market, publications);
-                    Monitoring.UpdateStage(account.Market, final ? "분석 완료" : $"분석 중 · {applied.Count}건 반영");
+                    Monitoring.UpdateStage(account.Market, !final ? $"분석 중 · {applied.Count}건 반영" :
+                        excluded.Count == 0 ? "분석 완료" : $"부분 완료 · {applied.Count}건 반영 · {excluded.Count}건 제외");
                     SetMessage(final
                         ? $"{universe.Status} · {account.Market} 선정 {values.Count(v => v.Selection.Direction != "watch")}건 (전체 검토 {values.Length}건)"
                         : $"{universe.Status} · {account.Market} 분석 중 · {applied.Count}건 반영");
@@ -759,6 +762,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             {
                 CompareResearch = !config.Auto, ReadMonitoring = Monitoring.Context,
                 FeedContextFor = _controls.Context,
+                OnSelectionsExcluded = excluded.UnionWith,
                 OnPlansReady = batch => Apply(batch, final: false)
             };
             var values = await _analyst.PlanAsync(ForAnalysis(state), input, token).ConfigureAwait(false);
@@ -1767,6 +1771,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 : $"매수 {position.LongQuantity} · 매도 {position.ShortQuantity} (평단 {position.AveragePrice:G8})",
             plan?.Evidence ?? [])
         {
+            ScalpMonitoring = plan?.Profile?.Horizon == "Scalp",
             StopLossPrice = protection?.StopLossPrice,
             TrailingStopPercent = protection?.TrailingStopPercent,
             LastPrice = lastPrice

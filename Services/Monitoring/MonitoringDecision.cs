@@ -28,6 +28,8 @@ internal sealed record MonitoringDecision(
     public string? ContractMonth => Instrument.ContractMonth;
     public string DirectionLabel => Direction switch
     {
+        "buy" when Profile?.Horizon == "Scalp" => "롱 감시",
+        "short" when Profile?.Horizon == "Scalp" => "숏 감시",
         "buy" when Market == "OFuture" => "롱 진입 검토",
         "buy" => "매수 검토",
         "short" when Market == "OFuture" => "숏 진입 검토",

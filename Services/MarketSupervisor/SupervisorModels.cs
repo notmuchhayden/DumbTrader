@@ -76,6 +76,7 @@ internal sealed record SupervisorUniverse(IReadOnlyDictionary<string, Supervisor
     internal string AnalysisKind { get; init; } = "정기 분석";
     internal DateTimeOffset? RequestedAt { get; init; }
     internal Action<SupervisorPlan[]>? OnPlansReady { get; init; }
+    internal Action<string[]>? OnSelectionsExcluded { get; init; }
     internal int RawScannedCount { get; init; }
 
     internal SupervisorUniverse ExcludingManual(MarketReadState? watchlists)
@@ -191,8 +192,11 @@ internal sealed record SupervisorStatus(string InstrumentId, string InstrumentNa
     DateTimeOffset? ExpiresAt, string? Strategy, string State, string? LastOrder, string Holding,
     SupervisorEvidence[] Evidence)
 {
+    public bool ScalpMonitoring { get; init; }
     public string DirectionLabel => Direction switch
     {
+        "buy" when ScalpMonitoring => "롱 감시",
+        "short" when ScalpMonitoring => "숏 감시",
         "buy" => "매수 우선", "sell" => "축소·청산 우선", "short" => "신규 매도 우선",
         "hold" => "보유 유지", _ => "관망"
     };

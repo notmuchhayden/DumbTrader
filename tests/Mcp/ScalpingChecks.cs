@@ -893,6 +893,8 @@ internal static class ScalpingChecks
                 continue;
             }
             await Until(()=>supervisor.GetStatus().Any(s=>s.State.StartsWith("단타 관찰")),Debug);
+            Check(fake.Sent==0 && supervisor.GetStatus().Any(s=>s.DirectionLabel=="롱 감시"),
+                "monitoring alone cannot submit an order before a local signal");
             if (mode=="changed") supervisor.UpdatePreferences(old);
             foreach (var tick in Stream(clock)) supervisor.OnSample(tick);
             if (mode!="changed") await Until(()=>db.ReadSamples(Stock.Id).Any(r=>r.Decision?.Triggered==true),Debug);
