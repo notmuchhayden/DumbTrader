@@ -68,6 +68,8 @@ internal static class XingQueryChecks
 
             await FutureOrderChecksAsync(dispatcher, token);
             await OrderPacingAsync(token);
+            foreach (var host in new[] { "demo.ebestsec.co.kr", "hts.ebestsec.co.kr" })
+                await IndependentRatesAsync(host, token);
             await SchedulerBudgetAsync(token);
             await SameTrAsync(dispatcher, executor, sender, token);
             await SharedReadAsync(dispatcher, executor, sender, token);
@@ -398,6 +400,114 @@ internal static class XingQueryChecks
         await Send("CSPAT00800", 1, 1, 0, 0, pace);
         Check(scheduler.Transmissions == 8, "no duplicate dispatch or retry after -21");
         Console.WriteLine("Order pacing, same-code windows, missing counters and quota rejection passed.");
+    }
+
+    private static async Task IndependentRatesAsync(string host, CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        var clock = new SchedulerClock();
+        var scheduler = await Task.Run(() => new XingTrQuerySchedulerService(clock), token);
+        var interval = XingTrQuerySchedulerService.SelectMode(host, "interval");
+        var independent = XingTrQuerySchedulerService.SelectMode(host, null);
+        var legacy = XingTrQuerySchedulerService.SelectMode(host, "legacy");
+        Check(independent == XingTrQuerySchedulerService.RateMode.Independent &&
+            XingTrQuerySchedulerService.SelectMode(host, " ") == independent &&
+            XingTrQuerySchedulerService.SelectMode(host, "independent") == independent,
+            $"{host} defaults to independent without an environment override");
+        Check(interval == XingTrQuerySchedulerService.RateMode.PerTrInterval &&
+            legacy == XingTrQuerySchedulerService.RateMode.Legacy &&
+            XingTrQuerySchedulerService.SelectMode(host, "invalid") == legacy,
+            $"{host} overrides and invalid setting fallback");
+        foreach (var setting in new string?[] { null, "independent", "interval", "legacy" })
+            Check(XingTrQuerySchedulerService.SelectMode("unknown", setting) == legacy &&
+                XingTrQuerySchedulerService.SelectMode(null, setting) == legacy, "unknown hosts retain legacy limits");
+
+        async Task Probe(string code, int seconds = 1, int used = -1, int limit = 0,
+            string expected = "sent", int result = 0)
+        {
+            var query = DispatchProxy.Create<IXAQueryService, CounterProxy>();
+            ((CounterProxy)query).Values = (1, seconds, used, limit);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            var outcome = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Check(scheduler.Enqueue(code, query, () =>
+            {
+                if (result >= 0) scheduler.Complete(code, query);
+                outcome.TrySetResult("sent");
+                return result;
+            }, priority: XingRequestPriority.Background, cancellationToken: stop.Token,
+                responseTimeout: Timeout.InfiniteTimeSpan, onStatusChanged: status =>
+                {
+                    if (status.EndsWith("대기") || status.EndsWith("확보")) outcome.TrySetResult(status);
+                }), "rate test admission");
+            var actual = await outcome.Task.WaitAsync(deadline.Token);
+            stop.Cancel();
+            Check(actual == expected, $"{code}: expected {expected}, received {actual}");
+        }
+
+        var zero = TimeSpan.Zero;
+        var firstRead = new XingTrQuerySchedulerService.ServerRateCounters(1, 1, -1, 200);
+        scheduler.BeginSession(legacy);
+        scheduler.PrimeRate("t8412", firstRead, 0);
+        Check(!firstRead.CanSchedule(scheduler.Mode) &&
+            scheduler.BarPreparationBudget("t8412", 1, TimeSpan.FromSeconds(1)) == TimeSpan.FromSeconds(3),
+            "legacy retains conservative first read and fixed three-second bar deadline");
+        scheduler.BeginSession(interval);
+        await Probe("t0425");
+        await Probe("t1463");
+        await Probe("t0425", expected: "서버 TR 한도 대기");
+        await Probe("o3103", limit: 200, expected: "호출 한도 대기");
+        await Probe("t2101", seconds: -1, limit: -1, expected: "호출 한도 대기");
+        await Probe("CSPAQ12200", seconds: 5);
+        clock.Advance(TimeSpan.FromSeconds(4));
+        await Probe("CSPAQ12200", seconds: 5, expected: "서버 TR 한도 대기");
+        clock.Advance(TimeSpan.FromSeconds(2));
+        await Probe("CSPAQ12200", seconds: 5);
+        for (int i = 4; i < 184; i++)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(1050));
+            await Probe("t8412", used: i, limit: 200);
+        }
+        await Probe("t1441", expected: "주문·위험 관리용 전송 여력 확보");
+        scheduler.BeginSession(independent);
+        scheduler.PrimeRate("t1441", new(1, 1, -1, 0), 0);
+        scheduler.PrimeRate("t8410", firstRead, 0);
+        scheduler.PrimeRate("t8412", firstRead, 0);
+        Check(scheduler.CanQueueResearch(TimeSpan.FromSeconds(2), out _, code: "t8410") &&
+            scheduler.ResearchCapacity("t8412").Remaining == 20,
+            "unknown usage keeps local history across sessions without the common reserve");
+        Check(scheduler.BarPreparationBudget("t8412", 1, zero) > TimeSpan.FromSeconds(5) &&
+            scheduler.BarPreparationBudget("t8412", 1, TimeSpan.FromSeconds(2)) == TimeSpan.FromSeconds(6) &&
+            scheduler.BarPreparationBudget("t8412", 1, TimeSpan.FromSeconds(3)) == zero,
+            "bar budget accounts for local delay, planned reads, elapsed time and response margin");
+        await Probe("t8410", limit: 200);
+        await Probe("t8410", limit: 200, expected: "서버 TR 한도 대기");
+        await Probe("o3103", used: -2, limit: 200, expected: "주문·위험 관리용 전송 여력 확보");
+        await Probe("t2101", seconds: -1, limit: -1, expected: "주문·위험 관리용 전송 여력 확보");
+        Check(scheduler.CanQueueResearch(TimeSpan.FromSeconds(2), out _, code: "t1441"),
+            "unrelated TRs do not exhaust independent AI budget");
+        await Probe("t1441");
+        await Probe("o3103", used: 200, limit: 200, expected: "서버 TR 한도 대기");
+        for (int i = 0; i < 20; i++)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(1050));
+            await Probe("t8412", used: 0, limit: 200);
+        }
+        clock.Advance(TimeSpan.FromSeconds(2));
+        await Probe("t8412", used: 0, limit: 200, expected: "서버 TR 한도 대기");
+        await Probe("t8412", limit: 200, expected: "서버 TR 한도 대기");
+        Check(scheduler.BarPreparationBudget("t8412", 0, zero) == zero,
+            "missing usage cannot bypass the local ten-minute ceiling");
+        Check(!scheduler.CanQueueResearch(TimeSpan.FromSeconds(2), out _, code: "t8412"),
+            "AI observes local ten minute ceiling despite stale server usage");
+        await Probe("t1452", result: -21);
+        await Probe("t1466", expected: "호출 한도 대기");
+        Check(scheduler.Mode == XingTrQuerySchedulerService.RateMode.Legacy &&
+            scheduler.Transmissions == 207, "quota rejection restores common budget without replay");
+        await Probe("o3108", limit: 200, expected: "호출 한도 대기");
+        clock.Advance(TimeSpan.FromMinutes(10));
+        await Probe("t8412", used: 0, limit: 200);
+        Console.WriteLine($"{host} simulated interval, independent quotas, AI admission and fallback passed.");
     }
 
     public class CounterProxy : DispatchProxy

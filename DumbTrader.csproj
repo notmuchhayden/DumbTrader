@@ -9,6 +9,7 @@
     <PlatformTarget>x86</PlatformTarget>
     <ApplicationIcon>Assets\dumbtrader.ico</ApplicationIcon>
     <DefaultItemExcludes>$(DefaultItemExcludes);**\obj\**;**\bin\**;artifacts\**;installer\**;DumbTrader.McpHost\**;DumbTrader.Charts\**;DumbTrader.Charts.Demo\**;DumbTrader.TrInventory\**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);DumbTrader.TrLimits\**</DefaultItemExcludes>
     <TrInventoryOutput>$(BaseIntermediateOutputPath)$(Configuration)\$(TargetFramework)\broker-tr-inventory.json</TrInventoryOutput>
     <!-- Broker resource updates may carry older timestamps than the last local build. -->
     <TrResourceCopyMode>Always</TrResourceCopyMode>

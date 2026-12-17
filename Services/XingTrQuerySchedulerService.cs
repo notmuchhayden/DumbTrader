@@ -5,8 +5,7 @@ namespace DumbTrader.Services
 {
     public enum XingRequestPriority { Order, Account, AnalysisQuote, Interactive, Background, Research }
 
-    /// <summary>주식·해외선물의 일반 TR 전송을 앱 전체 예산으로 제한한다.</summary>
-    public sealed class XingTrQuerySchedulerService
+    public sealed partial class XingTrQuerySchedulerService
     {
         internal XingConnectionGuard? Guard { get; init; }
 
@@ -24,7 +23,12 @@ namespace DumbTrader.Services
         {
             // Zero is a normal ten-minute limit response for some TRs (e.g. t0425).
             // A negative count cannot establish availability under a positive ceiling.
-            internal bool Usable => PerSec > 0 && BaseSec > 0 && Limit >= 0 && (Limit == 0 || Requests >= 0);
+            internal bool HasPolicy => PerSec > 0 && BaseSec > 0 && Limit >= 0;
+            internal bool Usable => HasPolicy && (Limit == 0 || Requests >= 0);
+            // Xing may report -1 before the first request. Keep it unknown
+            // in diagnostics and enforce both local windows even without a usage sample.
+            internal bool CanSchedule(RateMode mode) => Usable ||
+                (mode == RateMode.Independent && HasPolicy && Limit > 0 && Requests == -1);
         }
 
         private sealed record ScheduledRequest(
@@ -48,6 +52,7 @@ namespace DumbTrader.Services
             public long? SentAt { get; set; }
             public ServerRateCounters? Counters { get; set; }
             public bool FastPath { get; set; }
+            public int? RejectionCode { get; set; }
             public MarketRequestTrace? Owner { get; } = MarketRequestTrace.Current;
             public long EnqueuedAt { get; init; }
             public int Rank => Priority switch
@@ -87,7 +92,8 @@ namespace DumbTrader.Services
             log.Write(request.Id, request.TrCode, request.Priority, outcome,
                 _clock.GetElapsedTime(request.EnqueuedAt, request.SentAt ?? now).TotalMilliseconds,
                 request.SentAt is { } sent ? _clock.GetElapsedTime(sent, now).TotalMilliseconds : null,
-                PendingCount, request.LastStatus, request.Counters, request.FastPath);
+                PendingCount, request.LastStatus, request.Counters, request.FastPath,
+                request.Generation, Mode.ToString(), request.RejectionCode);
         }
 
         private long _transmissions;
@@ -102,6 +108,7 @@ namespace DumbTrader.Services
                 {
                     var lines = new List<string> { $"\n전송 대기열 거절 {Interlocked.Read(ref _refused)} · 최근 256건 대기 시간" };
                     if (Guard != null) lines.Add(Guard.Status);
+                    lines.Add(PolicySummary());
                     if (_marketReads.Count > 0)
                         lines.Add("시세·순위 실제 전송  " + string.Join(" · ",_marketReads.OrderBy(p=>p.Key).Select(p=>$"{p.Key} {p.Value}회")));
                     foreach (var (name,traffic) in _traffic)
@@ -119,58 +126,7 @@ namespace DumbTrader.Services
         internal readonly record struct Capacity(int Waiting, int Remaining, TimeSpan Earliest)
         {
             public override string ToString() =>
-                $"대기열 {Waiting}건 · 조사 가능 잔여 {Remaining}회 · 전역 제한 대기 {Earliest.TotalSeconds:F1}초";
-        }
-
-        internal string CapacityText
-        {
-            get
-            {
-                var waiting = PendingCount;
-                lock (_sentAt)
-                {
-                    var delay = GetGlobalDelay(_clock.GetTimestamp());
-                    var remaining = WindowLimit - _sentAt.Count;
-                    var regular = Math.Max(0,remaining - ProtectedTransmissions);
-                    return $"최근 10분 TR {_sentAt.Count}/{WindowLimit}회 · 전체 잔여 {remaining}회 · 일반 조회 가능 {regular}회 · 대기 {waiting}건" +
-                        (delay > TimeSpan.Zero ? $" · 일반 조회 간격 {delay.TotalSeconds:F1}초" : "");
-                }
-            }
-        }
-
-        internal Capacity ResearchCapacity()
-        {
-            var waiting = PendingCount;
-            lock (_sentAt)
-            {
-                var now = _clock.GetTimestamp();
-                var limit = WindowLimit - ProtectedTransmissions;
-                var delay = GetGlobalDelay(now, limit);
-                return new(waiting, Math.Max(0, limit - _sentAt.Count), delay > TimeSpan.Zero ? delay : TimeSpan.Zero);
-            }
-        }
-
-        internal TimeSpan QuoteBudget()
-        {
-            var capacity = ResearchCapacity();
-            int ahead;
-            lock (_stateLock) ahead = _queue.Count(r => r.Priority <= XingRequestPriority.AnalysisQuote);
-            return EstimateQuoteBudget(capacity.Earliest, ahead);
-        }
-
-        internal static TimeSpan EstimateQuoteBudget(TimeSpan delay, int ahead) =>
-            TimeSpan.FromSeconds(Math.Clamp(Math.Ceiling((delay + MinimumInterval * ahead).TotalSeconds + 2), 3, 7));
-
-        internal bool CanQueueResearch(TimeSpan budget, out string reason, bool quote = false)
-        {
-            var capacity = ResearchCapacity();
-            // Estimate only. The actual scheduler still enforces every per-TR and order reserve limit.
-            var ahead = capacity.Waiting;
-            if (quote)
-                lock (_stateLock) ahead = _queue.Count(r => r.Priority <= XingRequestPriority.AnalysisQuote);
-            var allowed = capacity.Remaining > ahead && capacity.Earliest + MinimumInterval * ahead < budget;
-            reason = allowed ? "" : $"혼잡으로 추가 TR 보류 · {capacity} · 조회 기한 {budget.TotalSeconds:F0}초";
-            return allowed;
+                $"대기열 {Waiting}건 · 조회 잔여 {(Remaining == int.MaxValue ? "10분 제한 없음" : Remaining + "회")} · 예상 대기 {Earliest.TotalSeconds:F1}초";
         }
         private readonly List<ScheduledRequest> _queue = [];
         private readonly Dictionary<string, ScheduledRequest> _inFlight = new(StringComparer.OrdinalIgnoreCase);
@@ -186,7 +142,7 @@ namespace DumbTrader.Services
         private readonly TimeProvider _clock;
         private long? _lastSentTimestamp;
         private long? _quotaRejectedAt;
-        private bool _lastRateVerified;
+        private volatile bool _lastRateVerified;
         private readonly Dictionary<string, ServerRateCounters> _knownRates = new(StringComparer.OrdinalIgnoreCase);
         private sealed class RetiredMarker { }
 
@@ -361,8 +317,13 @@ namespace DumbTrader.Services
 
                 if (result < 0)
                 {
+                    request.RejectionCode = result;
                     // Never replay a refused order. Pace subsequent traffic conservatively.
-                    if (result == -21) _quotaRejectedAt = _clock.GetTimestamp();
+                    if (result == -21)
+                    {
+                        _quotaRejectedAt = _clock.GetTimestamp();
+                        _quotaFallback = true;
+                    }
                     Complete(request.TrCode, request.QueryIdentity, "rejected");
                     var apiMessage = InvokeOnOwnerContext(() => GetRequestErrorMessage(request.QueryIdentity, result));
                     var description = result == -21 ? "TR 쿼터 초과" : "요청 거부";
@@ -386,12 +347,12 @@ namespace DumbTrader.Services
             var wait = Timeout.InfiniteTimeSpan;
             var now = _clock.GetTimestamp();
             var globalDelay = GetGlobalDelay(now, pace: false);
+            var orderOnlyDelay = GetGlobalDelay(now, WindowLimit - OrderOnlyReserve, pace: false);
+            var accountDelay = GetGlobalDelay(now, WindowLimit - DispatchReserve, pace: false);
+            var regularDelay = GetGlobalDelay(now, WindowLimit - ProtectedTransmissions, pace: false);
             var pacedDelay = GetGlobalDelay(now);
             var allowFastPath = _lastRateVerified &&
                 (_quotaRejectedAt is not long rejected || _clock.GetElapsedTime(rejected, now) >= Window);
-            var researchDelay = GetGlobalDelay(now, WindowLimit - ProtectedTransmissions);
-            var accountDelay = GetGlobalDelay(now, WindowLimit - DispatchReserve, pace: false);
-            var orderOnlyDelay = GetGlobalDelay(now, WindowLimit - OrderOnlyReserve, pace: false);
             var limitedCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var request in pending)
             {
@@ -417,29 +378,21 @@ namespace DumbTrader.Services
                     continue;
                 }
                 var urgent = request.Priority <= XingRequestPriority.Account && allowFastPath;
-                var sharedDelay = urgent ? globalDelay : pacedDelay;
-                if (sharedDelay > TimeSpan.Zero)
+                var mode = Mode;
+                var (windowDelay, protection) = request.Priority switch
+                {
+                    XingRequestPriority.Order when request.IsOrder => (globalDelay, "호출 한도 대기"),
+                    XingRequestPriority.Order => (orderOnlyDelay, "실제 주문 전송 전용 여력 확보"),
+                    XingRequestPriority.Account => (accountDelay, "주문 전송·긴급 대사용 여력 확보"),
+                    _ => (regularDelay, "주문·위험 관리용 전송 여력 확보")
+                };
+                var reason = globalDelay <= TimeSpan.Zero && windowDelay > TimeSpan.Zero ? protection : "호출 한도 대기";
+                var conservativeDelay = pacedDelay > windowDelay ? pacedDelay : windowDelay;
+                var sharedDelay = mode == RateMode.Legacy && !urgent ? conservativeDelay : windowDelay;
+                if (mode != RateMode.Independent && sharedDelay > TimeSpan.Zero)
                 {
                     if (wait == Timeout.InfiniteTimeSpan || sharedDelay < wait) wait = sharedDelay;
-                    NotifyWaiting(request, "호출 한도 대기");
-                    continue;
-                }
-                if (request.Priority == XingRequestPriority.Order && !request.IsOrder && orderOnlyDelay > TimeSpan.Zero)
-                {
-                    if (wait == Timeout.InfiniteTimeSpan || orderOnlyDelay < wait) wait = orderOnlyDelay;
-                    NotifyWaiting(request, "실제 주문 전송 전용 여력 확보");
-                    continue;
-                }
-                if (request.Priority == XingRequestPriority.Account && accountDelay > TimeSpan.Zero)
-                {
-                    if (wait == Timeout.InfiniteTimeSpan || accountDelay < wait) wait = accountDelay;
-                    NotifyWaiting(request, "주문 전송·긴급 대사용 여력 확보");
-                    continue;
-                }
-                if (request.Priority > XingRequestPriority.Account && researchDelay > TimeSpan.Zero)
-                {
-                    if (wait == Timeout.InfiniteTimeSpan || researchDelay < wait) wait = researchDelay;
-                    NotifyWaiting(request, "주문·위험 관리용 전송 여력 확보");
+                    NotifyWaiting(request, reason);
                     continue;
                 }
                 if (limitedCodes.Contains(request.TrCode))
@@ -450,12 +403,22 @@ namespace DumbTrader.Services
 
                 var counters = InvokeOnOwnerContext(() => ReadServerRateCounters(request));
                 request.Counters = counters;
-                request.FastPath = urgent && pacedDelay > TimeSpan.Zero && counters is { Usable: true };
-                var delay = GetTrRateDelay(request.TrCode, counters, now);
-                if (!request.FastPath && pacedDelay > delay)
+                var eligible = counters?.CanSchedule(mode) == true;
+                var common = !eligible ? conservativeDelay :
+                    mode == RateMode.Independent ? TimeSpan.Zero : sharedDelay;
+                request.FastPath = eligible && (urgent || mode != RateMode.Legacy) && pacedDelay > TimeSpan.Zero;
+                TimeSpan delay;
+                lock (_stateLock)
                 {
-                    if (wait == Timeout.InfiniteTimeSpan || pacedDelay < wait) wait = pacedDelay;
-                    NotifyWaiting(request, "호출 한도 대기");
+                    if (revision != _queueRevision) return (null, null, TimeSpan.Zero);
+                    if (counters is { HasPolicy: true }) _knownRates[request.TrCode] = counters;
+                    delay = CalculateDelay(request.TrCode, counters, now);
+                }
+                if (common > delay)
+                {
+                    if (wait == Timeout.InfiniteTimeSpan || common < wait) wait = common;
+                    limitedCodes.Add(request.TrCode);
+                    NotifyWaiting(request, reason);
                     continue;
                 }
                 if (delay <= TimeSpan.Zero)
@@ -577,17 +540,7 @@ namespace DumbTrader.Services
             try
             {
                 var query = request.RateQuery?.Invoke() ?? request.QueryIdentity as IXAQueryService;
-                if (query is null) return null;
-                // One worker STA turn and one IPC round trip for all four COM counters.
-                var counters = query is XingProxy proxy && proxy.RateCounters(request.TrCode) is [var per, var seconds, var used, var limit]
-                    ? new ServerRateCounters(per, seconds, used, limit)
-                    : new ServerRateCounters(
-                        query.GetTRCountPerSec(request.TrCode),
-                        query.GetTRCountBaseSec(request.TrCode),
-                        query.GetTRCountRequest(request.TrCode),
-                        query.GetTRCountLimit(request.TrCode));
-                return counters.PerSec >= 0 || counters.BaseSec >= 0
-                    || counters.Requests >= 0 || counters.Limit >= 0 ? counters : null;
+                return ReadCounters(query, request.TrCode);
             }
             catch (Exception ex)
             {
@@ -596,11 +549,17 @@ namespace DumbTrader.Services
             }
         }
 
-        private TimeSpan GetTrRateDelay(string trCode, ServerRateCounters? counters, long now)
+        internal static ServerRateCounters? ReadCounters(IXAQueryService? query, string code)
         {
-            // Only the single queue consumer reads/writes these histories. Keep the
-            // ten-minute history even when the broker currently reports no ceiling.
-            if (counters is { Usable: true }) _knownRates[trCode] = counters;
+            if (query is null) return null;
+            return query is XingProxy proxy && proxy.RateCounters(code) is [var per, var seconds, var used, var limit]
+                ? new(per, seconds, used, limit)
+                : new(query.GetTRCountPerSec(code), query.GetTRCountBaseSec(code),
+                    query.GetTRCountRequest(code), query.GetTRCountLimit(code));
+        }
+
+        private TimeSpan CalculateDelay(string trCode, ServerRateCounters? counters, long now)
+        {
             var known = _knownRates.GetValueOrDefault(trCode);
             var delay = counters is { Limit: > 0 } && counters.Requests >= counters.Limit
                 ? TimeSpan.FromSeconds(1) : TimeSpan.Zero;

@@ -93,10 +93,11 @@ internal sealed partial class CodexSupervisorAnalyst
             var book = Latest(item, epoch, local);
             var now = clock.GetUtcNow();
             var reason = "";
-            var budget = scheduler?.QuoteBudget() ?? TimeSpan.FromSeconds(4);
+            var code = item.Market == "Stock" ? "t1101" : "o3106";
+            var budget = scheduler?.QuoteBudget(code) ?? TimeSpan.FromSeconds(4);
             if (book?.Recent(now) == true) reason = "최신 호가 재사용";
             else if (slot.RetryAt > now) reason = $"재시도 보류 · {slot.Failure}";
-            else if (scheduler is null || scheduler.CanQueueResearch(budget, out reason, quote: true))
+            else if (scheduler is null || scheduler.CanQueueResearch(budget, out reason, quote: true, code: code))
             {
                 using var waiting = CancellationTokenSource.CreateLinkedTokenSource(token);
                 waiting.CancelAfter(budget);
@@ -183,7 +184,7 @@ internal sealed partial class CodexSupervisorAnalyst
         var reused = 0;
         var live = 0;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var budget = scheduler?.QuoteBudget() ?? TimeSpan.FromSeconds(3);
+        var budget = scheduler?.QuoteBudget(source) ?? TimeSpan.FromSeconds(3);
         limit.CancelAfter(budget);
         foreach (var page in items.DistinctBy(i => i.Id).Chunk(stock ? 50 : 40))
         {
@@ -217,7 +218,7 @@ internal sealed partial class CodexSupervisorAnalyst
                     else pending.Add(item);
                 }
                 if (pending.Count > 0 && (scheduler is null ||
-                    scheduler.CanQueueResearch(budget - timer.Elapsed, out reason, quote: true)))
+                    scheduler.CanQueueResearch(budget - timer.Elapsed, out reason, quote: true, code: source)))
                 {
                     reason = "응답 종목 누락";
                     limit.Token.ThrowIfCancellationRequested();

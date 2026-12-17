@@ -7,6 +7,7 @@ namespace DumbTrader.Services;
 // Only scheduler metadata is written. Never include broker parameters or account identifiers.
 internal sealed class XingTrafficLog : IDisposable
 {
+    private readonly Guid _runId = Guid.NewGuid();
     private readonly Channel<(DateTimeOffset At, object Data)> _events =
         Channel.CreateUnbounded<(DateTimeOffset, object)>(new() { SingleReader = true });
     private readonly Task _writer;
@@ -35,12 +36,13 @@ internal sealed class XingTrafficLog : IDisposable
 
     internal void Write(Guid id, string code, XingRequestPriority priority, string outcome,
         double waitMs, double? responseMs, int queue, string? lastStatus,
-        XingTrQuerySchedulerService.ServerRateCounters? counters, bool fastPath)
+        XingTrQuerySchedulerService.ServerRateCounters? counters, bool fastPath,
+        long generation, string mode, int? rejectionCode)
     {
         var at = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, MarketTime.Seoul);
         _events.Writer.TryWrite((at, new { at, id, code, priority = priority.ToString(), outcome,
             waitMs = Math.Round(waitMs), responseMs = responseMs.HasValue ? Math.Round(responseMs.Value) : (double?)null,
-            queue, lastStatus, counters, fastPath }));
+            queue, lastStatus, counters, fastPath, runId = _runId, generation, mode, rejectionCode }));
     }
 
     public void Dispose()

@@ -38,7 +38,9 @@ internal sealed partial class CodexSupervisorAnalyst
     {
         if (_tools.Service is not { } service || items.Length == 0) return [];
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
-        budget.CancelAfter(TimeSpan.FromSeconds(3));
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var timeout = TimeSpan.FromSeconds(3);
+        budget.CancelAfter(timeout);
         var snapshots = new ConcurrentDictionary<(string Id, int Minutes), BarSnapshot>();
         var sends = 0;
         bool ReserveBar() => Interlocked.Increment(ref sends) <= 2 && reserve();
@@ -75,9 +77,27 @@ internal sealed partial class CodexSupervisorAnalyst
         {
             var parallel = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = budget.Token };
             await Parallel.ForEachAsync(targets, parallel, (p, ct) => Read(p, false, ct)).ConfigureAwait(false);
-            if (service.BackfillEnabled && scheduler?.CanQueueResearch(TimeSpan.FromSeconds(2), out _) == true)
+            if (service.BackfillEnabled && scheduler != null)
             {
-                var missing = targets.Where(p => !snapshots.ContainsKey((p.Item.Id, p.Minutes))).Take(2);
+                static string BarCode(SupervisorInstrument item) => item.Market == "Stock" ? "t8412" : "o3103";
+                var missing = new List<(SupervisorInstrument Item, int Minutes)>(2);
+                foreach (var target in targets)
+                {
+                    if (snapshots.ContainsKey((target.Item.Id, target.Minutes))) continue;
+                    var code = BarCode(target.Item);
+                    var ahead = missing.Count(p => BarCode(p.Item) == code);
+                    var estimate = scheduler.BarPreparationBudget(code, ahead, timer.Elapsed);
+                    if (estimate == TimeSpan.Zero) continue;
+                    if (estimate > timeout) timeout = estimate;
+                    missing.Add(target);
+                    if (missing.Count == 2) break;
+                }
+                if (timeout > TimeSpan.FromSeconds(3))
+                {
+                    var remaining = timeout - timer.Elapsed;
+                    if (remaining <= TimeSpan.Zero) budget.Cancel();
+                    else budget.CancelAfter(remaining);
+                }
                 await Parallel.ForEachAsync(missing, parallel, (p, ct) => Read(p, true, ct)).ConfigureAwait(false);
             }
         }

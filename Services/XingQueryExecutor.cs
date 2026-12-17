@@ -40,6 +40,7 @@ public sealed class XingQueryExecutor : IDisposable
         session.AddLoginEventHandler(OnLogin);
         session.AddLogoutEventHandler(OnDisconnected);
         session.AddDisconnectEventHandler(OnDisconnected);
+        ConfigureRates(_connected);
     }
 
     private void OnLogin(string code, string _) => ChangeSession(code == "0000");
@@ -130,9 +131,58 @@ public sealed class XingQueryExecutor : IDisposable
             _connected = connected;
             _scheduler.Guard?.Session(connected);
             _epoch++;
+            ConfigureRates(connected);
         }
         previous.Cancel();
         previous.Dispose();
+    }
+
+    private void ConfigureRates(bool connected)
+    {
+        if (_scheduler.Guard == null) return;
+        var host = connected ? XingBridge.Host(_session) : null;
+        _scheduler.BeginSession(XingTrQuerySchedulerService.SelectMode(host,
+            Environment.GetEnvironmentVariable("DUMBTRADER_TR_MODE") ??
+            Environment.GetEnvironmentVariable("DUMBTRADER_DEMO_TR_MODE")));
+        if (host != null) _ = PrimeRatesAsync(ConnectionGeneration, _sessionLifetime.Token);
+    }
+
+    private async Task PrimeRatesAsync(long generation, CancellationToken token)
+    {
+        try
+        {
+            var codes = await Task.Run(() =>
+            {
+                using var file = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "Res", XingTrInventory.FileName));
+                using var doc = System.Text.Json.JsonDocument.Parse(file);
+                return doc.RootElement.EnumerateArray().Where(r => r.GetProperty("Kind").GetString() == "Func")
+                    .Select(r => r.GetProperty("Code").GetString()!).ToArray();
+            }, token).ConfigureAwait(false);
+            await _owner.InvokeAsync(async () =>
+            {
+                token.ThrowIfCancellationRequested();
+                var query = _createQuery();
+                using var lease = query as IDisposable;
+                var valid = 0;
+                foreach (var code in codes)
+                {
+                    // Yield to normal order, response and UI work between worker IPC calls.
+                    await Dispatcher.Yield(DispatcherPriority.Background);
+                    token.ThrowIfCancellationRequested();
+                    if (ConnectionGeneration != generation) return;
+                    try
+                    {
+                        var rate = XingTrQuerySchedulerService.ReadCounters(query, code);
+                        _scheduler.PrimeRate(code, rate, generation);
+                        if (rate is { HasPolicy: true }) valid++;
+                    }
+                    catch (System.Runtime.InteropServices.COMException) { }
+                }
+                _log.Log($"Xing TR 한도 확인 {valid}/{codes.Length}종 · {_scheduler.CapacityText}");
+            }, DispatcherPriority.Background, token).Task.Unwrap().ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) { System.Diagnostics.Trace.TraceWarning($"Xing TR 한도 사전 조회 중단 {ex.GetType().Name}"); }
     }
 
     internal bool TryRead<T>(string code, Action<IXAQueryService, int> prepare,
@@ -306,7 +356,7 @@ public sealed class XingQueryExecutor : IDisposable
             var phase = sent == 0 ? "미전송" : received == 0 ? "전송 후 응답 대기" : "응답 수신 후 처리";
             var response = sent == 0 ? "해당 없음" :
                 $"{Stopwatch.GetElapsedTime(sent, received == 0 ? now : received).TotalMilliseconds:F0}ms";
-            return $"{Code} {_id:N} {priority} page={page.Index + 1} · {phase} · 대기 {wait:F0}ms · 응답 {response} · 마지막 상태 {page.Status} · {owner._scheduler.ResearchCapacity()}";
+            return $"{Code} {_id:N} {priority} page={page.Index + 1} · {phase} · 대기 {wait:F0}ms · 응답 {response} · 마지막 상태 {page.Status} · {owner._scheduler.ResearchCapacity(Code)}";
         }
 
         internal bool TryQueue(int index, out Task<T> result)
