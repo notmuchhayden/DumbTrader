@@ -35,6 +35,7 @@ namespace DumbTrader.ViewModels
         private bool _hasActivated;
         private long _selectionVersion;
         private readonly OFutureChartEventHistory _chartEvents = new();
+        private readonly StockStrategyWorkQueue _tickWork;
         private readonly StrategyTraceHistory _chartTraces = new();
         private readonly System.Collections.Concurrent.ConcurrentQueue<OFutureStrategySignalEventArgs> _pendingManualMarkers = new();
         private readonly ConcurrentDictionary<string, OFutureStrategySignalEventArgs> _pendingManualStatus =
@@ -250,6 +251,7 @@ namespace DumbTrader.ViewModels
             _oFutureDataService = oFutureDataService;
             _oFutureRealDataService = oFutureRealDataService;
             _loggingService = loggingService;
+            _tickWork = new(loggingService.Log, "해외선물");
             _chartStore = chartStore;
             _liveBarStore = liveBarStore;
             _liveBarStore.BatchStored += OnLiveBatchStored;
@@ -448,6 +450,7 @@ namespace DumbTrader.ViewModels
             }
             ReleaseTemporary();
             _isReceivingOFutureData = false;
+            _tickWork.ClearPending();
             _completedBarStrategies.Clear();
             _minuteReconciliationTimer.Stop();
             _reconciliationCancellation?.Cancel();
@@ -512,8 +515,22 @@ namespace DumbTrader.ViewModels
         private void OnOFutureRealDataUpdated(object? sender, OFutureRealData e)
         {
             if (_isShuttingDown) return;
-            if (_isActive && _isReceivingOFutureData && _dashboardSubscriptions.ContainsKey(e.Symbol))
-                _ = _strategyService.RunOnLiveDataAsync(e);
+            if (_isActive && _isReceivingOFutureData && _dashboardSubscriptions.ContainsKey(e.Symbol)
+                && e.ReceivedAtUtc >= _receivingStartedUtc
+                && _reconciliationCancellation is { IsCancellationRequested: false } receiving
+                && _strategyService.FindAssignment(e.Symbol) is { } assignment
+                && !string.IsNullOrWhiteSpace(assignment.MainStrategyPath))
+            {
+                var generation = _receivingStartedUtc.Ticks;
+                var token = receiving.Token;
+                var strategy = assignment.MainStrategyPath;
+                _tickWork.EnqueueWork(e.Symbol, async () =>
+                {
+                    if (!token.IsCancellationRequested && generation == _receivingStartedUtc.Ticks
+                        && _dashboardSubscriptions.ContainsKey(e.Symbol) && assignment.MainStrategyPath == strategy)
+                        await _strategyService.RunOnLiveDataAsync(e, generation, token).ConfigureAwait(false);
+                });
+            }
             OnUiThread(() =>
             {
                 if (!_isActive) return;
@@ -684,7 +701,9 @@ namespace DumbTrader.ViewModels
                 && _pendingManualStatus.TryRemove(selected, out var status) && IsCurrent(status))
                 StrategySignalText = status.Action == "ERROR"
                     ? $"전략 실행 오류 · {status.Detail} · 주문 미전송"
-                    : $"{status.Action} · {status.Count} · {status.ReceivedAtUtc.ToLocalTime():HH:mm:ss} · 신호 전용(주문 미전송)";
+                    : status.ChartEvent is { Kind: OFutureChartEventKind.Entry or OFutureChartEventKind.Exit } fill
+                    ? $"{fill.Action} · {fill.Quantity}계약 가상 체결 · {fill.Price:N4} · 주문 미전송"
+                    : $"{status.Action} · {status.Count} · {status.ReceivedAtUtc.ToLocalTime():HH:mm:ss} · OVC 페이퍼(주문 미전송)";
 
             while (_pendingManualMarkers.TryDequeue(out var signal))
             {
@@ -692,7 +711,9 @@ namespace DumbTrader.ViewModels
                 var strategy = _strategyService.FindAssignment(signal.Symbol)?.MainStrategyPath;
                 if (signal.ChartTrace is { } trace && trace.Strategy == strategy)
                     AddChartTrace(trace, signal.ReceivedAtUtc);
-                if (signal.ChartEvent is { } marker && marker.Strategy == strategy)
+                if (signal.ChartEvent is { Source: "페이퍼" } paper && paper.Strategy == strategy)
+                    _chartMarkersDirty = true;
+                else if (signal.ChartEvent is { } marker && marker.Strategy == strategy)
                     AddChartEvent(marker with { RunId = _receivingSessionId, PublishedAtUtc = signal.ReceivedAtUtc },
                         signal.ReceivedAtUtc);
             }
@@ -1158,10 +1179,9 @@ namespace DumbTrader.ViewModels
         {
             if (!_isActive || SelectedOFutureCard?.Symbol is not { } symbol) return [];
             var manual = _chartEvents.ForSymbol(symbol);
-            if (_strategyService.FindAssignment(symbol) is { } assignment &&
-                OFutureStrategyService.CompletedBarInterval(assignment) is { } interval)
+            if (_strategyService.FindAssignment(symbol) is { } assignment && !string.IsNullOrWhiteSpace(assignment.MainStrategyPath))
                 manual = manual.Concat(_strategyService.RiskStore.Journal.ChartEvents(
-                    PaperJournal.Key(symbol, assignment.MainStrategyPath, interval), _loggingService));
+                    PaperJournal.Key(symbol, assignment.MainStrategyPath, OFutureStrategyService.CompletedBarInterval(assignment)), _loggingService));
             var ai = _supervisor?.GetChartEvents("OFuture", symbol) ?? [];
             return manual.Concat(ai).OrderBy(e => e.Timestamp);
         }

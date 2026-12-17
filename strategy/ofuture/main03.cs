@@ -22,10 +22,9 @@
  *                    직전 3봉 최고가 돌파 시 즉시 손절
  *
  * [수량 결정 (포지션 사이징)]
- *  - 진입 수량: 역추세 전략 특성상 보수적으로 가용 자본(SeedMoney)의 20% 증거금
- *               한도 내 계약 수 산출 (최소 1계약)
- *  - 청산 수량: 현재 보유 계약 수(PositionQuantity) 전량
- *  - 일반 OVC 틱은 신호 기준 가상 포지션을 추적한다. 청산은 진입 당일에도 허용하며
+ *  - 진입 수량은 Risk.EntryQuantity로 증거금, 손절 위험, 비용 및 계약 상한을 반영한다.
+ *  - 청산 수량은 원장 보유량 전량이다. 일반 OVC 페이퍼는 다음 유효 틱 체결 기준이다.
+ *  - 청산은 진입 당일에도 허용하며
  *    동일 봉 중복 진입과 청산 직후 같은 봉 재진입은 막는다.
  *  - 시뮬레이션은 포지션이 확인된 첫 봉 시가를 진입 기준으로 삼는다.
  *    진입 신호의 ATR 기준 손절가를 고정하고 직전 3봉 경계와 비교해 먼저 닿는 선을 쓴다.
@@ -57,7 +56,6 @@ const double oversoldRsi = 30.0;
 const double overboughtRsi = 70.0;
 const double minBandWidthPct = 0.25;
 const double stopAtrMultiple = 1.5;
-const double marginAllocation = 0.20;
 const string keyPrefix = "OFutMain03_";
 
 var price = RealData.Price;
@@ -216,8 +214,7 @@ var shortReversal = bbStd > 0 && bandWidthPct >= minBandWidthPct &&
                     price > bbMid;
 
 // OVC 신호에는 호스트가 실시간 포지션을 주입하지 않는다.
-var side = live && Context.TryGetValue(keyPrefix + "LiveSide", out var savedSide) && savedSide is string held
-    ? held : PositionSide;
+var side = PositionSide;
 var alreadySignaled = Context.TryGetValue(keyPrefix + "LastSignal", out var lastSignal) && lastSignal is string last && last == barKey;
 
 // 6. 차트 시각화 구성
@@ -239,21 +236,9 @@ if (bbStd > 0)
     traces.Add(new("볼린저 하단(2σ)", StrategyTraceKind.Line, bbLower));
 }
 
-int CalcEntryContracts()
-{
-    if (live && SeedMoney == 0) return 1;
-    if (SeedMoney > 0 && double.IsFinite(SeedMoney) && Contract is { OpeningMargin: > 0 } &&
-        double.IsFinite(Contract.OpeningMargin) && SeedMoney >= Contract.OpeningMargin)
-    {
-        var qty = (long)Math.Floor((SeedMoney * marginAllocation) / Contract.OpeningMargin);
-        return (int)Math.Clamp(Math.Max(1L, qty), 1L, int.MaxValue);
-    }
-    return 0;
-}
-
-var entryQty = side == "FLAT" && !alreadySignaled ? CalcEntryContracts() : 0;
-var exitQty = live && Context.TryGetValue(keyPrefix + "LiveQty", out var savedQty) && savedQty is int liveQty
-    ? liveQty : (int)Math.Clamp(PositionQuantity, 1L, int.MaxValue);
+var entryQty = side == "FLAT" && !alreadySignaled
+    ? Risk.EntryQuantity(price, longReversal ? "BUY" : "SELL") : 0;
+var exitQty = (int)Math.Clamp(PositionQuantity, 0, int.MaxValue);
 var exitBoundary = bbMid;
 var action = "HOLD";
 var count = 0;
@@ -261,7 +246,7 @@ var count = 0;
 // 7. 포지션 관리 및 진입/청산 결정
 if (side == "LONG")
 {
-    var entry = Context.TryGetValue(keyPrefix + "Entry", out var eObj) && eObj is double se && se > 0 ? se : curOpen;
+    var entry = Risk.EntryPrice > 0 ? Risk.EntryPrice : Context.TryGetValue(keyPrefix + "Entry", out var eObj) && eObj is double se && se > 0 ? se : curOpen;
     Context[keyPrefix + "Entry"] = entry;
     var entryAtr = Context.TryGetValue(keyPrefix + "EntryAtr", out var savedAtr) && savedAtr is double firstAtr && firstAtr > 0 ? firstAtr : atr;
     Context[keyPrefix + "EntryAtr"] = entryAtr;
@@ -283,7 +268,7 @@ if (side == "LONG")
 }
 else if (side == "SHORT")
 {
-    var entry = Context.TryGetValue(keyPrefix + "Entry", out var eObj) && eObj is double se && se > 0 ? se : curOpen;
+    var entry = Risk.EntryPrice > 0 ? Risk.EntryPrice : Context.TryGetValue(keyPrefix + "Entry", out var eObj) && eObj is double se && se > 0 ? se : curOpen;
     Context[keyPrefix + "Entry"] = entry;
     var entryAtr = Context.TryGetValue(keyPrefix + "EntryAtr", out var savedAtr) && savedAtr is double firstAtr && firstAtr > 0 ? firstAtr : atr;
     Context[keyPrefix + "EntryAtr"] = entryAtr;
@@ -331,11 +316,6 @@ else // FLAT
 if (action != "HOLD")
 {
     Context[keyPrefix + "LastSignal"] = barKey;
-    if (live)
-    {
-        Context[keyPrefix + "LiveSide"] = side != "FLAT" ? "FLAT" : action == "BUY" ? "LONG" : "SHORT";
-        Context[keyPrefix + "LiveQty"] = side == "FLAT" ? count : 0;
-    }
 }
 
 return new ScriptResult(true, action, count)

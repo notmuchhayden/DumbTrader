@@ -7,7 +7,7 @@
  * 청산     SAR 방향 역전.
  * 손절     보유 중 유리한 방향의 최고/최저 관측가에서 ATR(14) × 3 이탈 시 청산.
  *          손절선은 완화하지 않으며 최대 35봉 보유. 봉당 신호 1회, 실시간은 가상 보유 상태를 추적.
- * 수량     신규 1계약, 보유 시 반대 신호로 전량 청산
+ * 수량     Risk.EntryQuantity로 설정 한도 적용, 반대 신호로 전량 청산
  * 데이터   OFutureDailyBars(o3108/0) 또는 OFutureMinuteBars(동일 주기) 직전 60봉 최초 1회,
  *          RealData 시고저종·거래량으로 Context 갱신. 시뮬레이션은 다음 봉 시가 체결 기준.
  * 차트     Line(10봉 평균), Step(포물선 SAR, ATR 손절), Band(진입 필터), Condition(진입·청산).
@@ -19,7 +19,7 @@ const int prior = 60;
 const double risk = 3;
 const int maxBars = 35;
 var w = SignalWindow.Future("parabolic_turn", prior, Contract, RealData, DbContext, Context,
-    IsSimulation, CompletedBarIntervalMinutes, PositionSide, PositionQuantity, Logging);
+    IsSimulation, CompletedBarIntervalMinutes, PositionSide, PositionQuantity, Logging, Risk);
 if (w is null) return new ScriptResult(true, "HOLD", 0);
 
 int side = w[59].Close >= w[60].Close ? 1 : -1;

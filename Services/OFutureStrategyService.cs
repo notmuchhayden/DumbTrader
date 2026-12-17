@@ -32,7 +32,7 @@ namespace DumbTrader.Services
         private readonly Dictionary<string, SavedStrategy> _savedStrategies = new(StringComparer.OrdinalIgnoreCase);
         private readonly object _assignmentsLock = new();
         private readonly ConcurrentDictionary<string, byte> _runningSymbols = new(StringComparer.OrdinalIgnoreCase);
-        private readonly ConcurrentDictionary<string, Dictionary<string, object>> _liveContexts = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, TickPaperSession> _tickSessions = new(StringComparer.OrdinalIgnoreCase);
 
         public ObservableCollection<OFutureStrategyAssignment> StrategyContracts { get; } = new();
         public event EventHandler<OFutureStrategySignalEventArgs>? StrategySignalUpdated;
@@ -82,7 +82,7 @@ namespace DumbTrader.Services
             if (GetStrategyContractMismatch(assignment) is { } mismatch) return mismatch;
             if (CompletedBarInterval(assignment) is { } interval)
                 return $"전략 준비됨: {assignment.MainStrategyPath} · {(interval == 0 ? "일봉" : $"{interval}분봉")} 확정 대기 · 페이퍼 전용";
-            return $"전략 준비됨: {assignment.MainStrategyPath} · OVC 지표 전용 · 자본 및 보유량 미확인";
+            return $"전략 준비됨: {assignment.MainStrategyPath} · OVC 틱 페이퍼 · 주문 미전송";
         }
 
         public void SaveConfig()
@@ -112,7 +112,21 @@ namespace DumbTrader.Services
         {
             if (realData is null || string.IsNullOrWhiteSpace(realData.Symbol)) return null;
             var assignment = FindAssignment(realData.Symbol);
-            if (assignment is null || string.IsNullOrWhiteSpace(assignment.MainStrategyPath)) return null;
+            if (assignment is null) return null;
+            return await RunTickPaperAsync(assignment, realData, requestGeneration, cancellationToken).ConfigureAwait(false);
+        }
+
+        internal async Task<StrategyExecutionResult?> RunTickPaperAsync(OFutureStrategyAssignment assignment,
+            OFutureRealData realData, long requestGeneration = 0, CancellationToken cancellationToken = default)
+        {
+            var strategy = assignment.MainStrategyPath;
+            if (string.IsNullOrWhiteSpace(strategy) || assignment.Contract.Symbol != realData.Symbol ||
+                realData.InvalidCounters && !realData.ValidTradeTotals || !double.IsFinite(realData.Price) ||
+                realData.Price <= 0 || realData.TradeQuantity <= 0 || realData.TotalQuantity < realData.TradeQuantity ||
+                realData.ReceivedAtUtc < DateTime.UtcNow.AddMinutes(-1) || realData.SimulationIntervalMinutes.HasValue ||
+                !DateTime.TryParseExact(realData.OverseasDate + realData.TradeTime, "yyyyMMddHHmmss",
+                    System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var timestamp))
+                return null;
             if (NamedCompletedBarStrategy(assignment.MainStrategyPath) is not null) return null;
             if (SupervisorCatalog.IsSimulationFileName(assignment.MainStrategyPath, out _)) return null;
             if (!_runningSymbols.TryAdd(realData.Symbol, 0)) return null;
@@ -125,46 +139,57 @@ namespace DumbTrader.Services
 
                 var code = await File.ReadAllTextAsync(scriptPath, cancellationToken).ConfigureAwait(false);
                 await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-                var context = _liveContexts.GetOrAdd(realData.Symbol, _ => new Dictionary<string, object>());
-                var result = await RunMainScriptAsync(code, assignment.Contract, realData, db, context,
-                    isSimulation: false, seedMoney: 0, cancellationToken: cancellationToken).ConfigureAwait(false);
-                if (result.MainResult is { Success: true } raw)
-                {
-                    var observed = ManualRiskPolicy.ObserveOnly(raw);
-                    result = result with { Action = observed.Message, MainResult = observed };
-                }
-                if (result.MainResult is { Success: true } signal)
-                {
-                    var hasTimestamp = DateTime.TryParseExact(realData.OverseasDate + realData.TradeTime,
-                        "yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture,
-                        System.Globalization.DateTimeStyles.None, out var timestamp);
-                    RaiseSignalUpdated(new OFutureStrategySignalEventArgs(
-                        realData.Symbol, assignment.Contract.Name, signal.Message, signal.Count, realData.ReceivedAtUtc,
-                        requestGeneration: requestGeneration)
+                cancellationToken.ThrowIfCancellationRequested();
+                if (strategy != assignment.MainStrategyPath) return null;
+                if (!_tickSessions.TryGetValue(realData.Symbol, out var session) || !session.Current || session.Strategy != strategy)
+                    _tickSessions[realData.Symbol] = session = new TickPaperSession(
+                        MarketSnapshotBuilder.Instrument(assignment.Contract), strategy, RiskStore.Journal);
+                var step = await session.EvaluateAsync(realData.Price, realData.TradeQuantity, realData.TotalQuantity,
+                    timestamp, MarketReadState.AsUtc(realData.ReceivedAtUtc), requestGeneration, RiskStore.Current, PaperCosts,
+                    async (context, capital, position) =>
                     {
-                        ChartTrace = hasTimestamp && signal.Traces is { Count: > 0 }
-                            ? new(realData.Symbol, assignment.MainStrategyPath, timestamp, signal.Traces.ToArray())
-                            : null
-                    });
-                    _loggingService.LogFutureStrategyResult(realData.Symbol, Path.GetFileName(scriptPath),
-                        "실시간 틱", signal.Message, signal.Count);
-                }
-                else
+                        try
+                        {
+                            return await RunMainScriptAsync(code, assignment.Contract, realData, db, context, false,
+                                capital, cancellationToken, position > 0 ? "LONG" : position < 0 ? "SHORT" : "FLAT",
+                                Math.Abs(position)).ConfigureAwait(false);
+                        }
+                        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                        {
+                            _loggingService.Log($"해외선물 틱 전략 오류 ({realData.Symbol}) · {ex.Message}");
+                            return Failed(ex.Message);
+                        }
+                    }, cancellationToken).ConfigureAwait(false);
+                var result = step.Result;
+                if (result.Action == "STALE" || !session.Current || strategy != assignment.MainStrategyPath) return null;
+                foreach (var marker in step.Events)
                 {
-                    var message = result.MainResult?.Message ?? result.Action;
-                    _loggingService.Log($"해외선물 전략 실행 실패 ({realData.Symbol}): {message}");
-                    RaiseSignalUpdated(new OFutureStrategySignalEventArgs(
-                        realData.Symbol, assignment.Contract.Name, "ERROR", 0, realData.ReceivedAtUtc, message,
-                        requestGeneration));
+                    if (marker.Kind == OFutureChartEventKind.Signal)
+                        _marketReadState?.RecordSignal("OFuture", realData.Symbol, "paper", marker.Action,
+                            marker.Quantity, RoslynScriptRunner.ComputeHash(code), DateTimeOffset.UtcNow, marker.Id);
+                    _loggingService.LogFutureStrategyResult(realData.Symbol, strategy,
+                        marker.Kind == OFutureChartEventKind.Signal ? "틱 페이퍼 신호" : "틱 페이퍼 체결",
+                        marker.Action, (int)marker.Quantity);
                 }
+                var latest = step.Events.LastOrDefault();
+                RaiseSignalUpdated(new OFutureStrategySignalEventArgs(
+                    realData.Symbol, assignment.Contract.Name, result.Success ? result.Action : "ERROR",
+                    result.MainResult?.Count ?? 0, realData.ReceivedAtUtc, result.Success ? null : result.Action, requestGeneration)
+                {
+                    ChartTrace = result.MainResult?.Traces is { Count: > 0 } values
+                        ? new(realData.Symbol, strategy, timestamp, values.ToArray()) : null,
+                    ChartEvent = latest
+                });
                 return result;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                ResetLiveContext(realData.Symbol);
                 return Failed("해외선물 전략 실행이 취소되었습니다.");
             }
             catch (Exception ex)
             {
+                ResetLiveContext(realData.Symbol);
                 _loggingService.Log($"해외선물 전략 실행 오류 ({realData.Symbol}): {ex.Message}");
                 return PublishFailure(realData, assignment.Contract.Name, ex.Message, requestGeneration);
             }
@@ -197,7 +222,7 @@ namespace DumbTrader.Services
             return RunMainScriptAsync(scriptCode, globals, false, cancellationToken);
         }
 
-        public void ResetLiveContext(string symbol) => _liveContexts.TryRemove(symbol, out _);
+        public void ResetLiveContext(string symbol) => _tickSessions.TryRemove(symbol, out _);
 
         internal static int? CompletedBarInterval(OFutureStrategyAssignment assignment)
         {
@@ -358,7 +383,7 @@ namespace DumbTrader.Services
                     {
                         var removed = _assignments[symbol];
                         _assignments.Remove(symbol);
-                        _liveContexts.TryRemove(symbol, out _);
+                        ResetLiveContext(symbol);
                         StrategyContracts.Remove(removed);
                     }
 

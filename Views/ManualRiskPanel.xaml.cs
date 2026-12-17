@@ -30,7 +30,7 @@ public partial class ManualRiskPanel : UserControl
         _initialized = true;
         Heading.Text = (Future ? "해외선물" : "국내주식") + " 사용자 전략 · 위험 설정";
         Scope.Text = Future
-            ? "페이퍼 자본금은 관심계약별로 해당 계약 통화 기준입니다. 저장 후 다음 완성봉부터 기존 보유량과 실현손익을 유지해 반영합니다. 최대 계약 수는 신규 진입에 적용됩니다. 새 시뮬레이션은 실행 화면의 초기 자본금을 사용하고 두 계약 상한 중 작은 값을 적용합니다."
+            ? "페이퍼 자본금은 관심계약별로 해당 계약 통화 기준입니다. 저장 후 다음 틱 또는 완성봉부터 기존 보유량과 실현손익을 유지해 반영합니다. 최대 계약 수는 신규 진입에 적용됩니다. 새 시뮬레이션은 실행 화면의 초기 자본금을 사용하고 두 계약 상한 중 작은 값을 적용합니다."
             : "관심종목마다 별도 원장을 사용합니다. 저장 후 다음 틱부터 보유량과 실현손익을 유지해 반영합니다. 시뮬레이션은 별도 초기 자본금을 사용합니다.";
         AllocationLabel.Content = Future ? "계약별 증거금 비중 (%)" : "종목별 투자 비중 (%)";
         Contracts.Visibility = ContractsLabel.Visibility = Future ? Visibility.Visible : Visibility.Collapsed;

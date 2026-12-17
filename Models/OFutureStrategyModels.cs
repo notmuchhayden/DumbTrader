@@ -12,6 +12,7 @@ namespace DumbTrader.Models
     /// <summary>Roslyn main 전략 스크립트에 제공되는 해외선물 컨텍스트.</summary>
     public sealed class OFutureStrategyGlobals
     {
+        public ScriptRiskSettings Risk => ScriptRiskSettings.Find(Context) ?? ScriptRiskSettings.Unavailable;
         public OFutureContract Contract { get; init; } = new();
         public OFutureRealData RealData { get; init; } = new();
         public DumbTraderDbContext DbContext { get; init; } = null!;

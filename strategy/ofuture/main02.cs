@@ -22,9 +22,9 @@
  *                    또는 목표 익절(진입가 - 3.2*ATR) 도달
  *
  * [수량 결정 (포지션 사이징)]
- *  - 진입 수량: 가용 자본(SeedMoney)의 25% 증거금 한도 내 계약 수 (최소 1계약)
- *  - 청산 수량: 현재 보유 계약 수(PositionQuantity) 전량
- *  - 일반 OVC 틱은 신호 기준 가상 포지션을 추적한다. 청산은 진입 당일에도 허용하며
+ *  - 진입 수량은 Risk.EntryQuantity로 증거금, 손절 위험, 비용 및 계약 상한을 반영한다.
+ *  - 청산 수량은 원장 보유량 전량이다. 일반 OVC 페이퍼는 다음 유효 틱 체결 기준이다.
+ *  - 청산은 진입 당일에도 허용하며
  *    동일 봉 중복 진입과 청산 직후 같은 봉 재진입은 막는다.
  *  - 시뮬레이션은 포지션이 확인된 첫 봉 시가를 진입 기준으로 삼는다.
  *    보유 중 추적 손절선을 불리한 방향으로 늦추지 않는다.
@@ -56,7 +56,6 @@ const int atrPeriod = 14;
 const double initialStopAtr = 1.8;
 const double trailingStopAtr = 2.0;
 const double profitTargetAtr = 3.2;
-const double marginAllocation = 0.25;
 const string keyPrefix = "OFutMain02_";
 
 var price = RealData.Price;
@@ -216,8 +215,7 @@ var shortPullbackSetup = bearTrend &&
                          (price < prevBar.Low || (prevBar.Close >= prevFast && price < emaFast));
 
 // OVC 신호에는 호스트가 실시간 포지션을 주입하지 않는다.
-var side = live && Context.TryGetValue(keyPrefix + "LiveSide", out var savedSide) && savedSide is string held
-    ? held : PositionSide;
+var side = PositionSide;
 var alreadySignaled = Context.TryGetValue(keyPrefix + "LastSignal", out var lastSignal) && lastSignal is string last && last == barKey;
 
 // 6. 차트 시각화 구성
@@ -234,21 +232,9 @@ var traces = new List<StrategyTraceValue>
         shortPullbackSetup ? $"EMA9={emaFast:G}, 가격={price:G}" : null)
 };
 
-int CalcEntryContracts()
-{
-    if (live && SeedMoney == 0) return 1;
-    if (SeedMoney > 0 && double.IsFinite(SeedMoney) && Contract is { OpeningMargin: > 0 } &&
-        double.IsFinite(Contract.OpeningMargin) && SeedMoney >= Contract.OpeningMargin)
-    {
-        var qty = (long)Math.Floor((SeedMoney * marginAllocation) / Contract.OpeningMargin);
-        return (int)Math.Clamp(Math.Max(1L, qty), 1L, int.MaxValue);
-    }
-    return 0;
-}
-
-var entryQty = side == "FLAT" && !alreadySignaled ? CalcEntryContracts() : 0;
-var exitQty = live && Context.TryGetValue(keyPrefix + "LiveQty", out var savedQty) && savedQty is int liveQty
-    ? liveQty : (int)Math.Clamp(PositionQuantity, 1L, int.MaxValue);
+var entryQty = side == "FLAT" && !alreadySignaled
+    ? Risk.EntryQuantity(price, longPullbackSetup ? "BUY" : "SELL") : 0;
+var exitQty = (int)Math.Clamp(PositionQuantity, 0, int.MaxValue);
 var longTrigger = !bullTrend ? 0.0 : prevBar.Close <= prevFast ? Math.Min(emaFast, prevBar.High) : prevBar.High;
 var shortTrigger = !bearTrend ? 0.0 : prevBar.Close >= prevFast ? Math.Max(emaFast, prevBar.Low) : prevBar.Low;
 var exitBoundary = emaMid;
@@ -258,7 +244,7 @@ var count = 0;
 // 7. 포지션 관리 및 진입/청산 결정
 if (side == "LONG")
 {
-    var entry = Context.TryGetValue(keyPrefix + "Entry", out var eObj) && eObj is double se && se > 0 ? se : curOpen;
+    var entry = Risk.EntryPrice > 0 ? Risk.EntryPrice : Context.TryGetValue(keyPrefix + "Entry", out var eObj) && eObj is double se && se > 0 ? se : curOpen;
     var peak = Context.TryGetValue(keyPrefix + "Peak", out var pObj) && pObj is double spVal ? Math.Max(spVal, price) : Math.Max(curOpen, price);
     Context[keyPrefix + "Entry"] = entry;
     var entryAtr = Context.TryGetValue(keyPrefix + "EntryAtr", out var savedAtr) && savedAtr is double firstAtr && firstAtr > 0 ? firstAtr : atr;
@@ -289,7 +275,7 @@ if (side == "LONG")
 }
 else if (side == "SHORT")
 {
-    var entry = Context.TryGetValue(keyPrefix + "Entry", out var eObj) && eObj is double se && se > 0 ? se : curOpen;
+    var entry = Risk.EntryPrice > 0 ? Risk.EntryPrice : Context.TryGetValue(keyPrefix + "Entry", out var eObj) && eObj is double se && se > 0 ? se : curOpen;
     var trough = Context.TryGetValue(keyPrefix + "Trough", out var tObj) && tObj is double stVal ? Math.Min(stVal, price) : Math.Min(curOpen, price);
     Context[keyPrefix + "Entry"] = entry;
     var entryAtr = Context.TryGetValue(keyPrefix + "EntryAtr", out var savedAtr) && savedAtr is double firstAtr && firstAtr > 0 ? firstAtr : atr;
@@ -350,11 +336,6 @@ else // FLAT
 if (action != "HOLD")
 {
     Context[keyPrefix + "LastSignal"] = barKey;
-    if (live)
-    {
-        Context[keyPrefix + "LiveSide"] = side != "FLAT" ? "FLAT" : action == "BUY" ? "LONG" : "SHORT";
-        Context[keyPrefix + "LiveQty"] = side == "FLAT" ? count : 0;
-    }
 }
 
 return new ScriptResult(true, action, count)

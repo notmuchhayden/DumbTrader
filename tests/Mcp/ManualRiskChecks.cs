@@ -27,6 +27,17 @@ internal static class ManualRiskChecks
         var stock = new StrategyInstrument("S", "KRW", 1, 1, 1, "Stock");
         var future = new StrategyInstrument("F", "USD", .25, 10, 4000);
         var fees = new StrategyCosts();
+        var configured = policy with { Allocation = 3, Risk = .5, Stop = 4, Contracts = 3,
+            StockPaperCapital = 100_000, PaperCapital = 1_000_000 };
+        var shares = new ScriptRiskSettings(configured, stock, fees, configured.StockPaperCapital);
+        Check(shares is { AllocationPercent: 3, RiskPercent: .5, StopPercent: 4, PaperCapital: 100_000 }
+            && shares.EntryQuantity(100) == 30 && shares.EntryQuantity(100, "SELL") == 0, "script stock allocation");
+        var contracts = new ScriptRiskSettings(configured, future, fees, configured.PaperCapital);
+        Check(contracts is { MaxContracts: 3, PaperCapital: 1_000_000 }
+            && contracts.EntryQuantity(100) == 3 && contracts.EntryQuantity(100, "SELL") == 3,
+            "script futures cap");
+        Check(new ScriptRiskSettings(configured with { Risk = .02 }, future, fees, configured.PaperCapital)
+            .EntryQuantity(100) == 1 && ScriptRiskSettings.Unavailable.EntryQuantity(100) == 0, "script loss budget");
         var ledger = new StrategyLedger(stock, fees, 100000, int.MaxValue);
         var buy = new ScriptResult(true, "BUY", 99999);
         var sell = new ScriptResult(true, "SELL", 1);

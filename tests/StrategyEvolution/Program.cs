@@ -61,6 +61,7 @@ static async Task RunTestProgramAsync(string[] args)
             VerifyChartRefreshPolicy();
             await VerifyStockChartReplayAsync(root);
             VerifyStockPaper(root);
+            await VerifyTickFuturesAsync(root);
             await VerifyFutureChartReplayAsync();
             await VerifyDailyBarConfirmationAsync();
             await VerifyOneMinuteChartReplayAsync();
@@ -293,6 +294,7 @@ static async Task RunAsync(string root)
     VerifyChartEventHistory();
     await VerifyStockChartReplayAsync(root);
     VerifyStockPaper(root);
+    await VerifyTickFuturesAsync(root);
     await VerifyFutureChartReplayAsync();
     await VerifyDailyBarConfirmationAsync();
     await VerifyOneMinuteChartReplayAsync();
@@ -935,6 +937,51 @@ static async Task VerifyStockChartReplayAsync(string root)
     Check(sizedFills is [{ Kind: OFutureChartEventKind.Entry, Price: 108, Quantity: 5 },
                          { Kind: OFutureChartEventKind.Exit, Price: 138, Quantity: 5 }],
         "Stock simulation clamps the 50% script request to the 5% allocation at the next open.");
+}
+
+static async Task VerifyTickFuturesAsync(string root)
+{
+    var factory = new TestDbFactory();
+    var store = new ManualRiskStore(Path.Combine(root, "ovc.json"));
+    store.Save(new ManualRiskPolicy(Contracts: 3, PaperCapital: 100000));
+    var start = new DateTime(2026, 12, 17, 10, 0, 0);
+    var assignment = new OFutureStrategyAssignment
+    {
+        Contract = new() { Symbol = "OVCTEST", TickSize = 1, TickValue = 10, OpeningMargin = 1000, CurrencyCode = "USD" },
+        MainStrategyPath = "main01.cs"
+    };
+    await using (var db = factory.CreateDbContext())
+    {
+        db.EnsureCreatedAndExtended();
+        for (int i = 1; i <= 30; i++)
+            db.OFutureDailyBars.Add(new() { Symbol = assignment.Contract.Symbol, SourceTrCode = "o3108", QueryType = "0",
+                TradeDate = start.AddDays(-i).ToString("yyyyMMdd"), Open = 100, High = 101, Low = 99, Close = 100, Volume = 100 });
+        await db.SaveChangesAsync();
+    }
+    var service = new OFutureStrategyService(factory, new LoggingService()) { RiskStore = store };
+    Task<StrategyExecutionResult?> Tick(int second, double price) => service.RunTickPaperAsync(assignment, new()
+    {
+        Symbol = assignment.Contract.Symbol, OverseasDate = start.ToString("yyyyMMdd"),
+        TradeTime = start.AddSeconds(second).ToString("HHmmss"), Price = price, Open = 100,
+        TradeQuantity = 1, TotalQuantity = 1000 + second, ReceivedAtUtc = DateTime.UtcNow
+    });
+    Check((await Tick(0, 105))?.MainResult is { Message: "BUY", Count: 3 }, "ordinary OVC sample configured entry");
+    Check(await Tick(0, 105) == null, "duplicate OVC tick cannot fill");
+    await Tick(1, 106);
+    var book = store.Journal.Accounts().Single();
+    Check(book.Snapshot?.Ledger is { Position: 3, Entry: 106 }, "OVC next-tick paper fill");
+    store.Save(new ManualRiskPolicy(Contracts: 1, PaperCapital: 1000));
+    service = new OFutureStrategyService(factory, new LoggingService()) { RiskStore = store };
+    Check((await Tick(2, 90))?.MainResult is { Message: "SELL", Count: 3 }, "restored OVC full exit");
+    await Tick(3, 89);
+    Check(store.Journal.Accounts().Single().Snapshot?.Ledger is { Position: 0, Trades: 1, Realized: -582 }
+        && store.Journal.History(book.Key, 10).Length == 4, "OVC realized P&L, fees and markers");
+    store.Journal.Reset(store.Journal.Accounts().Single());
+    Check((await Tick(4, 95))?.Action == "HOLD", "insufficient OVC margin");
+    store.Save(new ManualRiskPolicy(Contracts: 2));
+    Check((await Tick(5, 95))?.MainResult is { Message: "SELL", Count: 2 }, "OVC short sizing after reset");
+    await Tick(6, 94);
+    Check(store.Journal.Accounts().Single().Snapshot?.Ledger.Position == -2, "OVC short fill");
 }
 
 static async Task VerifyFutureChartReplayAsync()

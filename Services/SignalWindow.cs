@@ -25,8 +25,8 @@ public sealed class SignalWindow
     }
 
     private readonly History history;
-    private readonly bool stock, live;
-    private readonly double capital;
+    private readonly bool stock;
+    private readonly ScriptRiskSettings? sizing;
     private readonly string symbol, strategy;
     private readonly LoggingService? log;
 
@@ -68,7 +68,8 @@ public sealed class SignalWindow
     }
 
     public static SignalWindow? Stock(string strategy, int prior, StockInfo stock, RealS3_K3_Data data,
-        DumbTraderDbContext? db, Dictionary<string, object> context, bool simulation, int seed, LoggingService? log)
+        DumbTraderDbContext? db, Dictionary<string, object> context, bool simulation, int seed, LoggingService? log,
+        ScriptRiskSettings? sizing = null)
     {
         var date = simulation ? data.chetime : DateTime.UtcNow.AddHours(9).ToString("yyyyMMdd", CultureInfo.InvariantCulture);
         var bar = Current(Stamp(date), data.open, data.high, data.low, data.price, data.volume);
@@ -85,16 +86,13 @@ public sealed class SignalWindow
         });
         if (state is null) return null;
         var side = context.GetValueOrDefault("HasPosition") is true ? 1 : 0;
-        long qty = context.GetValueOrDefault("PositionQuantity") is long q ? q : 1;
-        var cash = context.GetValueOrDefault("AvailableCapital") is double c ? c : seed;
-        var paperEntry = context.GetValueOrDefault("PaperEntryPrice") as double?;
-        return new(state, strategy, stock.shcode, true, !simulation && paperEntry is null,
-            side, qty, cash, log, paperEntry);
+        long qty = context.GetValueOrDefault("PositionQuantity") is long q ? q : 0;
+        return new(state, strategy, stock.shcode, true, side, qty, log, sizing ?? ScriptRiskSettings.Find(context));
     }
 
     public static SignalWindow? Future(string strategy, int prior, OFutureContract contract, OFutureRealData data,
         DumbTraderDbContext? db, Dictionary<string, object> context, bool simulation, int? completed,
-        string position, long quantity, LoggingService? log)
+        string position, long quantity, LoggingService? log, ScriptRiskSettings? sizing = null)
     {
         int? interval = completed ?? data.SimulationIntervalMinutes;
         bool live = !simulation && interval is null;
@@ -122,7 +120,7 @@ public sealed class SignalWindow
         });
         if (state is null) return null;
         int side = position switch { "LONG" => 1, "SHORT" => -1, _ => 0 };
-        return new(state, strategy, contract.Symbol, false, live, side, quantity, 0, log);
+        return new(state, strategy, contract.Symbol, false, side, quantity, log, sizing ?? ScriptRiskSettings.Find(context));
     }
 
     private static History? Update(Dictionary<string, object> context, string key, int prior,
@@ -149,24 +147,20 @@ public sealed class SignalWindow
         return bars.Count > prior ? state : null;
     }
 
-    private SignalWindow(History state, string strategy, string symbol, bool stock, bool live,
-        int side, long quantity, double capital, LoggingService? log, double? paperEntry = null)
+    private SignalWindow(History state, string strategy, string symbol, bool stock,
+        int side, long quantity, LoggingService? log, ScriptRiskSettings? sizing)
     {
         history = state;
         this.strategy = strategy;
         this.symbol = symbol;
         this.stock = stock;
-        this.live = live;
-        this.capital = capital;
+        this.sizing = sizing;
         this.log = log;
         Atr = Enumerable.Range(0, 14).Average(TrueRange);
 
-        // Simulation confirms fills at the following open. A rejected entry must leave no phantom position.
-        if (!live)
-        {
-            if (side != state.Side) SetPosition(side, paperEntry ?? this[0].Open);
-            state.Quantity = (int)Math.Clamp(quantity, 1L, int.MaxValue);
-        }
+        // Only a confirmed ledger fill changes the position, including on live ticks.
+        if (side != state.Side) SetPosition(side, sizing is { EntryPrice: > 0 } ? sizing.EntryPrice : this[0].Open);
+        state.Quantity = (int)Math.Clamp(quantity, 0L, int.MaxValue);
         if (Side != 0 && (Price - state.Extreme) * Side > 0)
             state.Extreme = Price;
     }
@@ -176,13 +170,13 @@ public sealed class SignalWindow
         history.Side = side;
         history.Entry = history.Extreme = price;
         history.Stop = 0;
-        history.Age = live || side == 0 ? 0 : 1;
+        history.Age = side == 0 ? 0 : 1;
     }
 
     /// <summary>Direction is +1/-1/0. Guides are optional for signals without a directional price trigger.</summary>
     public ScriptResult Decide(int direction, bool exit, bool filter, string detail,
         string lineName, double line, string stepName, double step, double risk, int maxBars,
-        double longGuide = 0, double shortGuide = 0, double allocation = 0.9)
+        double longGuide = 0, double shortGuide = 0, double allocation = 1)
     {
         if (!double.IsFinite(Atr) || !double.IsFinite(line) || !double.IsFinite(step))
             return new(true, "HOLD", 0);
@@ -201,9 +195,13 @@ public sealed class SignalWindow
             : (filter && Atr > 0 && (!stock || direction == 1) ? direction : 0);
         if (history.LastSignal == this[0].Time) order = 0;
 
-        int count = holding ? history.Quantity : 1;
-        if (stock && !holding && (!live || capital != 0))
-            count = double.IsFinite(capital) ? (int)Math.Clamp(Math.Floor(capital * allocation / Price), 0, int.MaxValue) : 0;
+        int count = holding ? history.Quantity : 0;
+        if (!holding && sizing is not null)
+        {
+            count = order == 0 ? 0 : sizing.EntryQuantity(Price, order > 0 ? "BUY" : "SELL");
+            if (stock && allocation < 1)
+                count = (int)Math.Clamp(Math.Floor(sizing.AvailableCapital * allocation / Price), 0, count);
+        }
         if (count == 0) order = 0;
         string action = order > 0 ? "BUY" : order < 0 ? "SELL" : "HOLD";
         string reason = stopped ? "추적 손절" : expired ? "기간 만료" : holding ? "전략 청산" : "진입";
@@ -225,11 +223,6 @@ public sealed class SignalWindow
         if (order != 0)
         {
             history.LastSignal = this[0].Time;
-            if (live)
-            {
-                SetPosition(holding ? 0 : order, Price);
-                history.Quantity = count;
-            }
             log?.Log($"[{strategy}] {symbol} {action} {count} · {Price:G} · {reason} · {detail}");
         }
         return new(true, action, order == 0 ? 0 : count)

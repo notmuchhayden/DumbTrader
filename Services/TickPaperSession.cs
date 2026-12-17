@@ -3,7 +3,7 @@ using DumbTrader.Models;
 namespace DumbTrader.Services;
 
 // One ordered tick stream per watchlist symbol. Only the host owns the ledger and pending signal.
-internal sealed class StockPaperSession
+internal sealed class TickPaperSession
 {
     internal string Strategy { get; }
     private readonly StrategyInstrument _instrument;
@@ -12,10 +12,10 @@ internal sealed class StockPaperSession
     private PaperAccount _account;
     internal bool Current => _reset == _journal.Generation(_account.Key);
 
-    internal StockPaperSession(StrategyStockInfo item, PaperJournal journal)
+    internal TickPaperSession(StrategyInstrument instrument, string strategy, PaperJournal journal)
     {
-        Strategy = item.Strategy.MainStrategyPath;
-        _instrument = MarketSnapshotBuilder.Stock(item.Stock);
+        Strategy = strategy;
+        _instrument = instrument;
         _journal = journal;
         _reset = journal.Generation(PaperJournal.Key(_instrument.Symbol, Strategy));
         _account = journal.Open(_instrument, Strategy);
@@ -29,7 +29,8 @@ internal sealed class StockPaperSession
     private readonly Guid _runId = Guid.NewGuid();
     private readonly Dictionary<string, object> _context = new();
     private StrategyLedger? _ledger;
-    private int _seed;
+    private double _seed;
+    private int _maximum;
     private DateTime _last;
     private long _volume;
     private long _generation;
@@ -38,13 +39,15 @@ internal sealed class StockPaperSession
     private StrategyCosts _costs = new();
     private FeeTerm[] _terms = [];
 
-    internal (StrategyExecutionResult Result, IReadOnlyList<OFutureChartEvent> Events) Evaluate(
-        RealS3_K3_Data tick, DateTime time, long generation, ManualRiskPolicy policy,
+    internal async Task<(StrategyExecutionResult Result, IReadOnlyList<OFutureChartEvent> Events)> EvaluateAsync(
+        double price, long size, long volume, DateTime time, DateTimeOffset at, long generation, ManualRiskPolicy policy,
         Func<StrategyInstrument, (StrategyCosts, FeeTerm[])> loadCosts,
-        Func<Dictionary<string, object>, StrategyExecutionResult> run)
+        Func<Dictionary<string, object>, double, long, Task<StrategyExecutionResult>> run,
+        CancellationToken cancellationToken = default)
     {
-        var price = tick.price;
-        var volume = tick.volume;
+        var stock = _instrument.Market == "Stock";
+        var seed = stock ? policy.StockPaperCapital : policy.PaperCapital;
+        var maximum = stock ? int.MaxValue : policy.Contracts;
         if (time < _last || time.Date == _last.Date && volume > 0 && volume <= _volume)
             return (new(false, "STALE", null, null), []);
 
@@ -54,12 +57,13 @@ internal sealed class StockPaperSession
             _pending = null;
             if (time.Date != _last.Date) _volume = 0;
         }
-        if (_ledger is null || _seed != policy.StockPaperCapital)
+        if (_ledger is null || _seed != seed || _maximum != maximum)
         {
-            var next = new StrategyLedger(_instrument, _costs, policy.StockPaperCapital, int.MaxValue);
+            var next = new StrategyLedger(_instrument, _costs, seed, maximum);
             if ((_ledger?.Save() ?? _account.Snapshot?.Ledger) is { } state) next.Restore(state);
             _ledger = next;
-            _seed = policy.StockPaperCapital;
+            _seed = seed;
+            _maximum = maximum;
         }
 
         if (generation != _generation) _pending = null;
@@ -67,8 +71,7 @@ internal sealed class StockPaperSession
         _last = time;
         if (volume > 0) _volume = volume;
         var minute = time.AddSeconds(-time.Second);
-        var at = new DateTimeOffset(DateTime.SpecifyKind(time, DateTimeKind.Unspecified), TimeSpan.FromHours(9));
-        var bar = new ExecutionBar(at, at, price, price, price, price, tick.cvolume);
+        var bar = new ExecutionBar(at, at, price, price, price, price, size);
         List<OFutureChartEvent>? events = null;
         if (_pending is { } pending)
         {
@@ -81,7 +84,7 @@ internal sealed class StockPaperSession
                 (events ??= []).Add(new(Guid.NewGuid(), time, price, fill.Filled, fill.Action,
                     fill.Before == 0 ? OFutureChartEventKind.Entry : OFutureChartEventKind.Exit,
                     _instrument.Symbol, Strategy, "페이퍼", fill.SignalId,
-                    $"체결 비용 {fill.Costs:N2}원 · 실현손익 {_ledger.Realized:N2}원")
+                    $"체결 비용 {fill.Costs:N2} · 실현손익 {_ledger.Realized:N2} {_instrument.Currency}")
                 {
                     RunId = _runId, PositionBefore = fill.Before, PositionAfter = fill.After,
                     PublishedAtUtc = DateTime.UtcNow
@@ -91,10 +94,13 @@ internal sealed class StockPaperSession
 
         var capital = _seed + _ledger.Realized;
         _context["HasPosition"] = _ledger.Position != 0;
-        _context["PositionQuantity"] = _ledger.Position;
+        _context["PositionQuantity"] = Math.Abs(_ledger.Position);
         _context["AvailableCapital"] = Math.Max(0, capital);
         _context["PaperEntryPrice"] = _ledger.Position == 0 ? 0d : _ledger.EntryPrice;
-        var result = run(_context);
+        new ScriptRiskSettings(policy, _instrument, _costs, capital,
+            _ledger.Position == 0 ? 0 : _ledger.EntryPrice).Attach(_context);
+        var result = await run(_context, capital, _ledger.Position).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
         var decision = policy.Decide(result.MainResult ?? new(false, "HOLD", 0),
             _ledger, _instrument, _costs, capital, price, minute == _exitMinute);
         if (decision.Message is "BUY" or "SELL")

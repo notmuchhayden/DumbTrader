@@ -9,11 +9,25 @@
 ### 프로그램이 강제하는 범위
 
 - [사용자 전략 위험 정책](../Services/ManualRiskPolicy.cs)은 시장별로 저장되며 해당 시장의 모든 관심종목에 적용된다. 새 시뮬레이션은 시작 시 설정을 고정한다. 해외선물 상세 → 설정에서 페이퍼 초기 자본금(기본 100,000)과 공통 최대 계약 수(기본 1)를 저장한다. 시뮬레이션은 실행 화면의 초기 자본금을 쓰고 계약 상한은 두 설정 중 작은 값을 쓴다.
-- 페이퍼는 관심계약마다 계약 통화로 독립 원장을 사용한다. 저장한 값은 다음 완성봉 평가부터 적용하며 같은 세션의 보유량과 실현손익을 유지한다. 한도를 낮춰도 기존 포지션의 전량 청산을 막지 않는다. 같은 조건으로 비교하려면 시뮬레이션 초기 자본금과 최대 계약 수도 맞춘다.
-- 스크립트가 진입 방향과 양의 요청 수량을 반환하면 호스트가 신호 가격과 다음 체결 가격에서 각각 한도를 검사한다. 초기 자본에 실현손익을 더하고 진입 비용, 왕복 비용, 손절 폭, 선물 증거금과 틱 가치를 반영한다. **스크립트가 더 적게 요청한 수량은 늘리지 않는다.** 설정을 높여도 예제에 고정된 자체 한도는 유지된다.
-- 추가 진입과 청산 체결 봉의 재진입은 차단한다. 양의 반대 신호 또는 원장 진입가 대비 설정 손절 폭에 도달하면 전량 청산을 요청한다. 시뮬레이션과 해외선물 페이퍼는 완성봉 종가로 판단한다. 스크립트는 더 일찍 청산할 수 있다. 손절 체결이나 실제 손실 상한은 보장되지 않는다.
+- 페이퍼는 관심계약마다 계약 통화로 독립 원장을 사용한다. 저장한 값은 다음 유효 틱 또는 완성봉 평가부터 적용하며 같은 세션의 보유량과 실현손익을 유지한다. 한도를 낮춰도 기존 포지션의 전량 청산을 막지 않는다. 같은 조건으로 비교하려면 시뮬레이션 초기 자본금과 최대 계약 수도 맞춘다.
+- 스크립트가 진입 방향과 양의 요청 수량을 반환하면 호스트가 신호 가격과 다음 체결 가격에서 각각 한도를 검사한다. 초기 자본에 실현손익을 더하고 진입 비용, 왕복 비용, 손절 폭, 선물 증거금과 틱 가치를 반영한다. **스크립트가 더 적게 요청한 수량은 늘리지 않는다.** 샘플은 설정으로 수량을 계산하며 변동성에 따라 비중을 더 줄이는 전략도 있다.
+- 추가 진입과 청산 체결 봉의 재진입은 차단한다. 양의 반대 신호 또는 원장 진입가 대비 설정 손절 폭에 도달하면 전량 청산을 요청한다. 시뮬레이션과 완성봉 전용 페이퍼는 봉 종가로, 틱 페이퍼는 유효 틱마다 판단한다. 스크립트는 더 일찍 청산할 수 있다. 손절 체결이나 실제 손실 상한은 보장되지 않는다.
 - **주식 상세 → 설정**에서 페이퍼 초기 자본금(종목당 기본 50,000,000원)을 저장한다. 주식 대시보드에서 수신을 시작하면 선택한 사용자 전략을 체결 틱마다 실행한다. 신호 다음 유효 틱의 가격에 가상 체결하고 손절은 매 틱 확인한다. 청산한 1분봉 안에는 재진입할 수 없다. 저장한 한도와 자본금은 다음 틱부터 기존 포지션과 실현손익을 유지해 반영한다.
-- 해외선물 일반 OVC 틱은 원장이 없어 매매 결과를 `HOLD, 0`으로 바꾼다. 실제 계좌 주문과 AI 자율 운용은 이 설정의 적용 범위 밖이다.
+- 일반 해외선물 전략은 **OVC 틱 페이퍼**로 실행한다. 기존 샘플은 틱으로 현지 당일봉을 갱신한다. 신호 다음 유효 틱에서 가상 체결하며 매 틱 손절을 확인하고 청산한 1분봉에는 재진입하지 않는다. 완성봉 전용 파일은 지정 주기를 그대로 따른다. 실제 계좌 주문과 AI 자율 운용에는 적용되지 않는다.
+
+### 수량을 정할 때 쓰는 공통 API
+
+주식과 해외선물 스크립트 모두 읽기 전용 [`Risk`](../Services/ScriptRiskSettings.cs)를 받는다. 아래 기본값은 설정의 초기값이다. 스크립트에 숫자를 다시 고정하지 않는다.
+
+| 사용법 | 의미 |
+|---|---|
+| `Risk.EntryQuantity(price, "BUY")` | 미보유 시 주식 매수 또는 선물 롱의 진입 가능 수량. 허용량 미만이면 0 |
+| `Risk.EntryQuantity(price, "SELL")` | 미보유 시 선물 숏의 진입 가능 수량. 주식은 0 |
+| `Risk.AllocationPercent`, `Risk.RiskPercent`, `Risk.StopPercent` | 투자·증거금 비중, 1회 예상 손실 한도, 손절 폭. 단위는 %이며 5는 5%다. |
+| `Risk.MaxContracts` | 선물 계약 상한. 시뮬레이션에서는 실행 화면의 상한도 반영한다. |
+| `Risk.PaperCapital`, `Risk.AvailableCapital`, `Risk.EntryPrice` | 페이퍼 초기 자본금, 현재 평가에 사용할 원장 자본, 현재 포지션의 체결 진입가(미보유 시 0) |
+
+진입 조건이 충족된 다음 `EntryQuantity`를 호출한다. 0이면 `HOLD, 0`을 반환한다. 별도의 전략별 수량 제한이 있으면 더 작은 값만 사용한다. 청산은 이 함수를 거치지 않고 보유량을 사용한다. 고유의 익절·손절·ATR 조건은 그대로 유지하며 공통 보호 손절이 먼저 작동할 수도 있다. `SignalWindow.Stock`과 `SignalWindow.Future`를 사용하는 경우 마지막 인수로 `Risk`를 전달한다.
 
 | 생략된 항목 | 적용할 규칙 |
 |---|---|
@@ -33,7 +47,7 @@
 ### 수량을 계산하는 방법
 
 - `C`는 미보유 시점의 시뮬레이션 또는 페이퍼 원장 자본이다. 종목별 원장은 독립적이며 여러 종목의 현금을 합산해 관리하지 않는다. 실제 계좌의 주문 가능 현금은 제공되지 않는다.
-- 주식은 `floor(min(C × 0.05 / (P + 진입비용), C × 0.0025 / (P − S + 왕복비용)))`으로 계산한다. `P`는 양수 기준가, `S`는 그 아래의 손절가다. 비용은 1주당 추정액이다. 예를 들어 자본 1,000만 원, 기준가 5만 원, 손절가 4만 9천 원에서 비용 전 한도는 각각 10주와 25주다. 예시 코드처럼 진입 비용 여유를 0.5% 더 두면 9주다.
+- 예를 들어 기본 설정에서 자본 1,000만 원, 기준가 5만 원, 손절가 4만 9천 원이면 비용 전 한도는 투자 비중 기준 10주, 손실 예산 기준 25주다. 작은 값인 10주가 상한이다. 실행할 때는 비율을 직접 넣지 말고 설정과 비용을 반영하는 `Risk.EntryQuantity`를 호출한다.
 - 선물은 `ceil(abs(P − S) / TickSize) × TickValue + 1계약 왕복비용`을 위험 예산과 비교한다. 증거금은 손실 한도가 아니다. 가격·비용·환산 단위를 섞지 않는다.
 - `BUY`·`SELL`에는 **양의 int 수량**, `HOLD`에는 **0**을 넣는다. 매도 수량의 기준은 확인된 보유량이다. 신호 수량과 체결 수량은 다를 수 있다. 시뮬레이터는 다음 거래 가능 봉 시가와 비용·자본 한도를 반영하므로 갭에 따라 비중과 손실이 달라진다. 시가에서 한도가 줄면 체결 수량도 줄거나 0이 된다.
 - 예를 들어 “20일 고점을 돌파하면 사고 5일 저점을 깨면 팔아줘”라면 당일을 제외한 20개 완성 일봉의 최고가와 5개 최저가를 계산한다. 미보유일 때만 상단 돌파를 검사하고 보유 중에는 하단 이탈과 손절을 검사한다. 기간·돌파 기준·엄격한 부등호·수량 산식·비용·초기화 규칙을 코드와 함께 제시한다.
@@ -79,7 +93,7 @@ DumbTrader는 목적에 따라 `strategy/` 아래 3개의 하위 폴더를 사�
 - **해외선물 완성봉 전용 파일명 규칙 (선택)**:
   - `daily_<SYMBOL>.cs`: 일봉 완성 시점에 실행되는 페이퍼 전략 (`CompletedBarIntervalMinutes == 0`)
   - `minute10_<SYMBOL>.cs`: 10분봉 완성 시점에 실행되는 페이퍼 전략 (`CompletedBarIntervalMinutes == 10`)
-  - 일반 파일명은 OVC 틱 신호용이다. 시뮬레이션은 선택한 봉을 사용한다. [StrategySourceFiles](../Services/StrategySourceFiles.cs)의 유효한 `<파일>.cs.strategy.json`이 있으면 해외선물에서 파일명보다 우선하며 종목과 완성봉 주기(0·1·10)를 고정한다. 국내주식에서도 대상 종목 일치를 검사한다. 메타데이터를 임의로 만들지 않는다.
+  - 일반 파일명은 OVC 틱 페이퍼용이다. 시뮬레이션은 선택한 봉을 사용한다. [StrategySourceFiles](../Services/StrategySourceFiles.cs)의 유효한 `<파일>.cs.strategy.json`이 있으면 해외선물에서 파일명보다 우선하며 종목과 완성봉 주기(0·1·10)를 고정한다. 국내주식에서도 대상 종목 일치를 검사한다. 메타데이터를 임의로 만들지 않는다.
 
 ---
 
@@ -230,7 +244,7 @@ DumbTrader는 목적에 따라 `strategy/` 아래 3개의 하위 폴더를 사�
 >   - `Context["PositionQuantity"]` (`long`): 현재 보유 주수
 >   - `Context["AvailableCapital"]` (`double`)은 `max(0, 초기자본 + 누적 실현손익)`이다. 보유 평가액·미체결 예약액을 반영한 주문 가능 현금으로 간주하지 않는다.
 > - `Count`는 요청량이다. [BarExecution](../Services/Performance/BarExecution.cs)과 `StrategyLedger.Fill`은 다음 거래 가능 봉 시가에서 비용·자금·수량 한도를 적용한다. 주식 공매도와 같은 방향 증액은 처리하지 않는다. **양의 반대 신호는 기존 보유 전량을 청산**한다. 부분 매도나 당일 반전을 지원한다고 설명하지 않는다. 마지막 봉 신호는 미체결로 남을 수 있다.
-> - [주식 페이퍼 원장](../Services/StockPaperSession.cs)은 `Context["PaperEntryPrice"]`에 실제 가상 체결가(`double`, 미보유 시 0)를 추가한다. 신호만으로 보유량을 직접 변경하지 않는다. 날짜 변경 또는 수신 중지 후 재개 시 이전 대기 신호를 이월하지 않는다. 재시작하거나 같은 전략을 다시 선택하면 저장된 원장에서 위 키를 다시 채운다. 실계좌 주문은 전송하지 않는다.
+> - [주식 페이퍼 원장](../Services/TickPaperSession.cs)은 `Context["PaperEntryPrice"]`에 실제 가상 체결가(`double`, 미보유 시 0)를 추가한다. 신호만으로 보유량을 직접 변경하지 않는다. 날짜 변경 또는 수신 중지 후 재개 시 이전 대기 신호를 이월하지 않는다. 재시작하거나 같은 전략을 다시 선택하면 저장된 원장에서 위 키를 다시 채운다. 실계좌 주문은 전송하지 않는다.
 
 #### 반환값 (`ScriptResult`)
 ```csharp
@@ -258,14 +272,14 @@ return new ScriptResult(
 | `DbContext` | `DumbTraderDbContext` | SQLite DB 컨텍스트 |
 | `Logging` | `LoggingService` | `Logging.Log(string message)` |
 | `IsSimulation` | `bool` | 시뮬레이션 여부 |
-| `SeedMoney` | `double` | 시뮬레이션과 완성봉 페이퍼는 각각 설정한 초기 자본금 + 해당 원장의 실현손익, 일반 OVC 틱은 0 |
+| `SeedMoney` | `double` | 시뮬레이션과 페이퍼 각각의 초기 자본금 + 해당 원장의 실현손익 |
 | `SimulationDate` | `DateTime` | 현재 판단 기준 날짜 (`KoreaDate` → `OverseasDate` → `ReceivedAtUtc.Date`) |
 | `CompletedBarIntervalMinutes` | `int?` | `0`: 일봉 / `1`,`5`,`10`: 분봉 / `null`: 실시간 틱 |
-| `PositionSide` | `string` | 현재 포지션 방향: `"FLAT"`, `"LONG"`, `"SHORT"` (시뮬레이션/완성봉 페이퍼에서 자동 갱신) |
+| `PositionSide` | `string` | 현재 포지션 방향: `"FLAT"`, `"LONG"`, `"SHORT"` (시뮬레이션과 두 가지 페이퍼 경로 모두 자동 갱신) |
 | `PositionQuantity` | `long` | 현재 보유 계약 수 (절댓값, `0` 이상) |
 | `Context` | `Dictionary<string, object>` | 계약별 메모리 상태. 재시작 시 소실 |
 
-`IsSimulation == false`에는 일반 틱과 완성봉 페이퍼가 모두 포함된다. 일반 틱은 기본 `FLAT/0`이라 실제 보유 판정에 쓸 수 없다. [완성봉 페이퍼](../Services/OFutureCompletedBarStrategy.cs)는 시뮬레이션과 같은 위험 한도와 비용 정책을 사용한다. 체결가는 페이퍼에서 수신한 실시간 체결가, 시뮬레이션에서 다음 거래 가능 봉의 시가이므로 체결 수량과 손익은 달라질 수 있다.
+해외선물에서 `IsSimulation == false`이면 `CompletedBarIntervalMinutes`가 null일 때 [OVC 틱 페이퍼](../Services/TickPaperSession.cs), 숫자일 때 [완성봉 페이퍼](../Services/OFutureCompletedBarStrategy.cs)다. 두 경로 모두 원장의 방향과 수량을 사용한다. 체결 가격은 실시간 수신가와 시뮬레이션의 다음 거래 가능 봉 시가가 다를 수 있다.
 
 #### `Contract` (`OFutureContract`) 주요 필드
 - `Symbol` (`string`): 종목코드 (예: `"NQH26"`, `"CLJ26"`)
@@ -328,7 +342,7 @@ return new ScriptResult(
 DumbTrader의 차트 엔진(`DumbTrader.Charts`)은 전략 스크립트가 반환한 `ScriptResult`의 **`Message` · `Traces` · `StockPriceLevels` / `FuturePriceLevels`**를 자동으로 캔들 차트 위에 렌더링합니다.
 
 ### 4.1 매수/매도 신호 기호 (자동 표시)
-- 호스트의 위험 검사를 통과한 `BUY` 또는 `SELL` 신호에 **매수/매도 신호 마커(`BuySignal`/`SellSignal`)**가 표시됩니다. 주식 페이퍼는 다음 유효 틱에서 실제로 가상 체결된 경우에만 진입·청산 마커가 추가됩니다. 스크립트가 직접 그리는 `Traces`는 체결 증거로 사용할 수 없습니다.
+- 호스트의 위험 검사를 통과한 `BUY` 또는 `SELL` 신호에 **매수/매도 신호 마커(`BuySignal`/`SellSignal`)**가 표시됩니다. 주식 및 일반 OVC 페이퍼는 다음 유효 틱에서 실제로 가상 체결된 경우에만 진입·청산 마커가 추가됩니다. 스크립트가 직접 그리는 `Traces`는 체결 증거로 사용할 수 없습니다.
 - 시뮬레이션에서는 다음 봉 시가 체결 시 **진입(`Entry`)/청산(`Exit`) 체결 마커**도 자동 추가되며, 마우스를 올리면 시각·종목·전략명·수량·가격·체결비용 툴팁이 표시됩니다.
 
 ### 4.2 `Traces` (`StrategyTraceValue`) — 4가지 차트 오버레이 API
@@ -645,7 +659,7 @@ if (!IsSimulation && RealData.bidho > 0 && RealData.offerho >= RealData.bidho)
 5. **중복 신호 방지 · 포지션 관리 · 수량 결정(포지션 사이징)**
    - 같은 봉/같은 날에 동일 신호가 연속 폭주하지 않도록 `LastSignalPeriod` 또는 크로스오버(직전 조건 미충족 → 현재 충족) 판정 적용.
    - 보유 중에는 진입가(`EntryPrice`)와 최고가/최저가(`PeakPrice`/`TroughPrice`)를 `Context`에 추적해 손절/익절/트레일링 스탑 계산.
-   - 첫머리 산식으로 매수량을 계산하고 청산 시 실제 모의 보유량을 사용한다. 기존 배포 파일에 더 큰 투입률이나 최소 1주 예시가 있더라도 신규 작성 기본값으로 복사하지 않는다.
+   - 신규 진입은 `Risk.EntryQuantity(price, action)`으로 수량을 계산하고 청산 시 원장 보유량을 사용한다.
 6. **차트 시각화 자동 포함 (필수!)**
    - **가격 지표선** (이평선, 볼린저 상·중·하단, VWAP, 켈트너 채널 등) → `StrategyTraceKind.Line`
    - **기준가·손절가·목표가** (돌파선, 박스 상/하단, 손절가, 트레일링 스탑, 목표가) → `StrategyTraceKind.Step` **+** `StockPriceLevels` (또는 `FuturePriceLevels`)
@@ -670,9 +684,9 @@ if (!IsSimulation && RealData.bidho > 0 && RealData.offerho >= RealData.bidho)
 
 ```csharp
 /*
- * 국내주식 · 직전 20일 고점 돌파 롱 / 직전 5일 저점 이탈 또는 2% 손절
+ * 국내주식 · 직전 20일 고점 돌파 롱 / 직전 5일 저점 이탈 또는 설정 손절
  * 일봉 시뮬레이션과 실시간 페이퍼 모두 원장 보유 수량을 사용.
- * 5% 비중, 0.25% 손실 예산. 비용 여유는 편도 0.5% 가정. 손절 기준은 신호가.
+ * 수량과 공통 보호 손절은 설정 기준이다. 전략 고유의 5일 저점 청산을 유지한다.
  * 같은 날 재진입 금지. Step은 돌파선과 청산선, Condition은 신호 위치.
  */
 const bool intraday = false;
@@ -713,8 +727,8 @@ if (validBar)
 }
 var upper = prior.Length == 20 ? prior.Max(x => x.High) : 0;
 var floor = prior.Length >= 5 ? prior.TakeLast(5).Min(x => x.Low) : 0;
-if (qty > 0 && Context.TryGetValue(key+"stop", out var s) && s is double stop)
-    floor = Math.Max(floor, stop);
+if (qty > 0 && Risk.EntryPrice > 0)
+    floor = Math.Max(floor, Risk.EntryPrice * (1 - Risk.StopPercent / 100));
 var traces = new List<StrategyTraceValue>();
 if (upper > 0) traces.Add(new("돌파선", StrategyTraceKind.Step, upper));
 if (floor > 0) traces.Add(new("청산선", StrategyTraceKind.Step, floor));
@@ -729,15 +743,8 @@ else if (qty == 0 && validBar && upper > 0 && price > upper &&
     double.IsFinite(capital) && capital > 0 &&
     (!Context.TryGetValue(key+"signalDay", out var d) || !Equals(d, at.Date)))
 {
-    var boundary = Math.Max(floor, price * 0.98);
-    var units = Math.Floor(Math.Min(capital * 0.05 / (price * 1.005),
-        capital * 0.0025 / (price - boundary + price * 0.01)));
-    if (boundary < price && units >= 1 && units <= int.MaxValue)
-    {
-        action = "BUY";
-        count = (int)units;
-        Context[key+"stop"] = boundary;
-    }
+    count = Risk.EntryQuantity(price, "BUY");
+    if (count > 0) action = "BUY";
 }
 if (count > 0)
 {
@@ -747,17 +754,17 @@ if (count > 0)
 return new ScriptResult(true, action, count) { Traces = traces };
 ```
 
-실시간에서 20거래일을 기다리지 않으려면 5.2절 패턴 1로 전일까지의 일봉을 한 번 읽어 `days`를 초기화한다. 신호 후 미체결이면 `PositionQuantity`는 0이다. 예제 자체 손절선은 신호가 기준이며 호스트의 별도 손절선은 원장 체결가 기준이다.
+실시간에서 20거래일을 기다리지 않으려면 5.2절 패턴 1로 전일까지의 일봉을 한 번 읽어 `days`를 초기화한다. 신호 후 미체결이면 `PositionQuantity`는 0이다. 보호 손절선은 원장 체결가 기준이다.
 
 ### 8.2 해외선물 완성봉 예시
 
-일반 OVC 틱은 누적하지 않는다. 시뮬레이션 또는 완성봉 페이퍼에서만 사용한다. 기본은 롱이며 숏은 요청이 있을 때만 켠다. 증거금과 틱 가치는 자본과 동일 통화여야 한다. 아래 왕복 2틱 비용은 예시이므로 계약별 수수료·슬리피지 가정으로 교체한다.
+이 예제는 완성봉 전용으로 일반 틱에서는 대기한다. 일반 틱과 완성봉을 모두 지원하려면 [main01.cs](ofuture/main01.cs)처럼 같은 현지 거래일의 틱을 같은 일봉으로 갱신한다. 기본은 롱이며 숏은 요청이 있을 때만 켠다.
 
 ```csharp
 /*
- * 해외선물 · 직전 20봉 종가 범위 돌파, 반대 경계 또는 신호가 2% 손절
- * 완성봉 20개 준비. 최대 1계약, 증거금 5%, 위험 0.25%. 같은 봉 재진입 금지.
- * Context에 계약·주기별 종가와 손절선을 저장하고 Step으로 경계를 표시한다.
+ * 해외선물 · 직전 20봉 종가 범위 돌파, 반대 경계 또는 설정 손절
+ * 완성봉 20개 준비. 설정에 따른 계약 수, 증거금, 예상 손실 한도 적용. 같은 봉 재진입 금지.
+ * Context에 계약·주기별 종가를 저장하고 Step으로 경계를 표시한다.
  */
 const bool allowShort = false;
 var hold = new ScriptResult(true, "HOLD", 0);
@@ -791,30 +798,16 @@ var action = "HOLD";
 var count = 0;
 if (PositionQuantity > 0)
 {
-    var stop = Context.TryGetValue(k+"stop", out var value) && value is double x ? x : 0;
+    var stop = Risk.EntryPrice * (1 + (PositionSide == "LONG" ? -1 : 1) * Risk.StopPercent / 100);
     if (PositionSide == "LONG" && (price <= stop || (ready && price < bottom))) action = "SELL";
     if (PositionSide == "SHORT" && ((stop > 0 && price >= stop) || (ready && price > top))) action = "BUY";
     if (action != "HOLD") count = (int)PositionQuantity;
 }
 else if (PositionSide == "FLAT" && ready && (price > top || (allowShort && price < bottom)))
 {
-    var tick = Contract.TickSize;
-    var tickValue = Contract.TickValue;
-    var margin = Contract.OpeningMargin;
-    var capital = SeedMoney;
-    if (new[] { tick, tickValue, margin, capital }.All(v => double.IsFinite(v) && v > 0) &&
-        !string.IsNullOrWhiteSpace(Contract.CurrencyCode) && margin <= capital * 0.05)
-    {
-        var ticks = Math.Ceiling(price * 0.02 / tick);
-        var boundary = price + (price > top ? -ticks : ticks) * tick;
-        if (ticks >= 1 && boundary > 0 && double.IsFinite(boundary) &&
-            (ticks + 2) * tickValue <= capital * 0.0025)
-        {
-            action = price > top ? "BUY" : "SELL";
-            count = 1;
-            Context[k+"stop"] = boundary;
-        }
-    }
+    var direction = price > top ? "BUY" : "SELL";
+    count = Risk.EntryQuantity(price, direction);
+    if (count > 0) action = direction;
 }
 if (count > 0) traces.Add(new(action, StrategyTraceKind.Condition, price));
 return new ScriptResult(true, action, count) { Traces = traces };

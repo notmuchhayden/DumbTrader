@@ -17,11 +17,9 @@
  *                    현재가 > 진입 후 최저가 + (2.5 * 14봉 ATR)
  *
  * [수량 결정 (포지션 사이징)]
- *  - 진입 수량: SeedMoney 및 개시증거금(Contract.OpeningMargin)이 유효하면
- *               가용 자본의 30% 한도 내 계약 수 산출 (최소 1계약, 상한은 시뮬레이션
- *               최대 계약 수 설정에 자동 제한됨; 실시간 SeedMoney=0은 1계약)
- *  - 청산 수량: 현재 보유 계약 수(PositionQuantity) 전량
- *  - 일반 OVC 틱은 신호 기준 가상 포지션을 추적한다. 청산은 진입 당일에도 허용하며
+ *  - 진입 수량은 Risk.EntryQuantity로 증거금, 손절 위험, 비용 및 계약 상한을 반영한다.
+ *  - 청산 수량은 원장 보유량 전량이다. 일반 OVC 페이퍼는 다음 유효 틱 체결 기준이다.
+ *  - 청산은 진입 당일에도 허용하며
  *    동일 봉 중복 진입과 청산 직후 같은 봉 재진입은 막는다.
  *  - 시뮬레이션은 포지션이 확인된 첫 봉 시가를 진입 기준으로 삼는다.
  *    보유 중 추적 손절선을 불리한 방향으로 늦추지 않는다.
@@ -41,7 +39,7 @@
  *
  * [주요 파라미터]
  *  - entryPeriod = 20, exitPeriod = 10, atrPeriod = 14
- *  - trailingAtrMultiple = 2.5, marginAllocation = 0.30
+ *  - trailingAtrMultiple = 2.5
  * ============================================================================ */
 
 const int historyCapacity = 80;
@@ -49,7 +47,6 @@ const int entryPeriod = 20;
 const int exitPeriod = 10;
 const int atrPeriod = 14;
 const double trailingAtrMultiple = 2.5;
-const double marginAllocation = 0.30;
 const string keyPrefix = "OFutMain01_";
 
 var price = RealData.Price;
@@ -175,8 +172,7 @@ var longBreak = price > entryHigh;
 var shortBreak = price < entryLow;
 
 // OVC 신호에는 호스트가 실시간 포지션을 주입하지 않는다.
-var side = live && Context.TryGetValue(keyPrefix + "LiveSide", out var savedSide) && savedSide is string held
-    ? held : PositionSide;
+var side = PositionSide;
 var alreadySignaled = Context.TryGetValue(keyPrefix + "LastSignal", out var lastSignal) && lastSignal is string last && last == barKey;
 
 // 6. 차트 시각화 구성
@@ -191,21 +187,9 @@ var traces = new List<StrategyTraceValue>
 };
 
 // 계약 수 계산 헬퍼 (증거금 기준 보수적 사이징)
-int CalcEntryContracts()
-{
-    if (live && SeedMoney == 0) return 1;
-    if (SeedMoney > 0 && double.IsFinite(SeedMoney) && Contract is { OpeningMargin: > 0 } &&
-        double.IsFinite(Contract.OpeningMargin) && SeedMoney >= Contract.OpeningMargin)
-    {
-        var qty = (long)Math.Floor((SeedMoney * marginAllocation) / Contract.OpeningMargin);
-        return (int)Math.Clamp(Math.Max(1L, qty), 1L, int.MaxValue);
-    }
-    return 0;
-}
-
-var entryQty = side == "FLAT" && !alreadySignaled ? CalcEntryContracts() : 0;
-var exitQty = live && Context.TryGetValue(keyPrefix + "LiveQty", out var savedQty) && savedQty is int liveQty
-    ? liveQty : (int)Math.Clamp(PositionQuantity, 1L, int.MaxValue);
+var entryQty = side == "FLAT" && !alreadySignaled
+    ? Risk.EntryQuantity(price, longBreak ? "BUY" : "SELL") : 0;
+var exitQty = (int)Math.Clamp(PositionQuantity, 0, int.MaxValue);
 var exitBoundary = midLine;
 var action = "HOLD";
 var count = 0;
@@ -282,11 +266,6 @@ else // FLAT
 if (action != "HOLD")
 {
     Context[keyPrefix + "LastSignal"] = barKey;
-    if (live)
-    {
-        Context[keyPrefix + "LiveSide"] = side != "FLAT" ? "FLAT" : action == "BUY" ? "LONG" : "SHORT";
-        Context[keyPrefix + "LiveQty"] = side == "FLAT" ? count : 0;
-    }
 }
 
 return new ScriptResult(true, action, count)

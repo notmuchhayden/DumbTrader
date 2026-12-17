@@ -7,7 +7,7 @@
  * 청산     당일 수익이 과거 평균 최대치 초과 또는 21일 손실.
  * 손절     보유 중 유리한 방향의 최고/최저 관측가에서 ATR(14) × 2.5 이탈 시 청산.
  *          손절선은 완화하지 않으며 최대 21봉 보유. 봉당 신호 1회, 실시간은 가상 보유 상태를 추적.
- * 수량     가용자금 × 90% ÷ 현재가의 정수부, 실시간 무자본 시 1주
+ * 수량     Risk.EntryQuantity로 설정 한도 적용, 반대 신호로 전량 청산
  * 데이터   StockChartDatas 직전 126봉 최초 1회,
  *          RealData 시고저종·거래량으로 Context 갱신. 시뮬레이션은 다음 봉 시가 체결 기준.
  * 차트     Line(21일 평균), Step(과거 급등 기준, ATR 손절), Band(진입 필터), Condition(진입·청산).
@@ -19,7 +19,7 @@ const int prior = 126;
 const double risk = 2.5;
 const int maxBars = 21;
 var w = SignalWindow.Stock("lottery_avoidance", prior, Stock, RealData, DbContext, Context,
-    IsSimulation, SeedMoney, Logging);
+    IsSimulation, SeedMoney, Logging, Risk);
 if (w is null) return new ScriptResult(true, "HOLD", 0);
 
 double MaxDay(int offset) => Enumerable.Range(offset, 21).Max(i => w.Return(1, i));

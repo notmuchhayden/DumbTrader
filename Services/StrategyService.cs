@@ -10,6 +10,7 @@ namespace DumbTrader.Services
     // 전략 실행에 필요한 전역 데이터와 서비스들을 담는 클래스
     public class StrategyGlobals
     {
+        public ScriptRiskSettings Risk => ScriptRiskSettings.Find(Context) ?? ScriptRiskSettings.Unavailable;
         public StockInfo Stock { get; set; }
         public RealS3_K3_Data RealData { get; set; }
         public DumbTraderDbContext DbContext { get; set; }
@@ -34,7 +35,7 @@ namespace DumbTrader.Services
 
         private readonly ConcurrentDictionary<string, Dictionary<string, object>> _liveContexts = new(StringComparer.Ordinal);
 
-        private readonly ConcurrentDictionary<string, StockPaperSession> _paper = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, TickPaperSession> _paper = new(StringComparer.Ordinal);
         internal ManualRiskStore RiskStore { get; init; } = ManualRiskStore.Stock;
         private readonly StrategyCandidateRepository? _settings;
         private readonly ExecutionLedgerArchive? _archive;
@@ -129,12 +130,14 @@ namespace DumbTrader.Services
             try
             {
                 if (!_paper.TryGetValue(symbol, out var session) || !session.Current || session.Strategy != item.Strategy.MainStrategyPath)
-                    _paper[symbol] = session = new StockPaperSession(item, RiskStore.Journal);
+                    _paper[symbol] = session = new TickPaperSession(MarketSnapshotBuilder.Stock(item.Stock),
+                        item.Strategy.MainStrategyPath, RiskStore.Journal);
                 var policy = RiskStore.Current;
                 string? source = null;
-                var step = session.Evaluate(tick, timestamp, generation, policy, PaperCosts,
-                    context => Execute(item, tick, false, policy.StockPaperCapital, context,
-                        capturePaperSource: code => source = code));
+                var at = new DateTimeOffset(DateTime.SpecifyKind(timestamp, DateTimeKind.Unspecified), TimeSpan.FromHours(9));
+                var step = session.EvaluateAsync(tick.price, tick.cvolume, tick.volume, timestamp, at, generation, policy, PaperCosts,
+                    (context, _, _) => Task.FromResult(Execute(item, tick, false, policy.StockPaperCapital, context,
+                        capturePaperSource: code => source = code))).GetAwaiter().GetResult();
                 foreach (var marker in step.Events)
                 {
                     if (marker.Kind == OFutureChartEventKind.Signal && source is not null)

@@ -1,10 +1,10 @@
 namespace DumbTrader.Services;
 
-internal sealed class StockStrategyWorkQueue(Action<string> log)
+internal sealed class StockStrategyWorkQueue(Action<string> log, string market = "주식")
 {
     private sealed class SymbolQueue
     {
-        public Queue<Action> Pending { get; } = new();
+        public Queue<Func<Task>> Pending { get; } = new();
         public bool OverloadReported { get; set; }
     }
 
@@ -13,6 +13,9 @@ internal sealed class StockStrategyWorkQueue(Action<string> log)
     private readonly object _gate = new();
 
     public void Enqueue(string symbol, Action evaluate)
+        => EnqueueWork(symbol, () => { evaluate(); return Task.CompletedTask; });
+
+    public void EnqueueWork(string symbol, Func<Task> evaluate)
     {
         lock (_gate)
         {
@@ -24,7 +27,7 @@ internal sealed class StockStrategyWorkQueue(Action<string> log)
             if (worker.Pending.Count >= 256)
             {
                 if (!worker.OverloadReported)
-                    log($"[주식 전략] {symbol} · 평가 대기열이 가득 차 새 틱을 건너뜁니다.");
+                    log($"[{market} 전략] {symbol} · 평가 대기열이 가득 차 새 틱을 건너뜁니다.");
                 worker.OverloadReported = true;
                 return;
             }
@@ -45,7 +48,7 @@ internal sealed class StockStrategyWorkQueue(Action<string> log)
             await _slots.WaitAsync().ConfigureAwait(false);
             try
             {
-                Action evaluate;
+                Func<Task> evaluate;
                 lock (_gate)
                 {
                     if (!worker.Pending.TryDequeue(out var work))
@@ -56,8 +59,8 @@ internal sealed class StockStrategyWorkQueue(Action<string> log)
                     evaluate = work;
                     if (worker.Pending.Count < 128) worker.OverloadReported = false;
                 }
-                try { evaluate(); }
-                catch (Exception ex) { log($"[주식 전략 작업 오류] {symbol} · {ex.GetType().Name}: {ex.Message}"); }
+                try { await evaluate().ConfigureAwait(false); }
+                catch (Exception ex) { log($"[{market} 전략 작업 오류] {symbol} · {ex.GetType().Name}: {ex.Message}"); }
             }
             finally { _slots.Release(); }
         }

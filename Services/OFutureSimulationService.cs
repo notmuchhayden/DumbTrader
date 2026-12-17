@@ -135,7 +135,8 @@ namespace DumbTrader.Services
             SupervisorStrategy? supervisorStrategy = null;
             if (_supervisorCatalog is not null && _supervisorCatalog.TryGetBySimulationFile(strategy, out var resolvedSup))
                 supervisorStrategy = resolvedSup;
-            var manual = supervisorStrategy is null ? _strategyService.RiskStore.Current : null;
+            var settings = _strategyService.RiskStore.Current;
+            var manual = supervisorStrategy is null ? settings with { Contracts = Math.Min(settings.Contracts, maxContracts) } : null;
             var riskSettings = _supervisorStore?.LoadRiskSettings() ?? SupervisorRiskSettings.Default;
             var supervisorWindow = new List<SupervisorBar>(64);
             var replayBars = new List<ExecutionBar>();
@@ -259,6 +260,8 @@ namespace DumbTrader.Services
                     continue;
                 }
 
+                new ScriptRiskSettings(manual!, instrument, costs, seedMoney + ledger.Realized,
+                    ledger.Position == 0 ? 0 : ledger.EntryPrice).Attach(context);
                 var execution = await _strategyService.RunSimulationStepAsync(
                     scriptCode,
                     contract, simData, db, context, seedMoney + ledger.Realized,

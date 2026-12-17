@@ -7,7 +7,7 @@
  * 청산     14봉 %K가 50 반대편으로 복귀.
  * 손절     보유 중 유리한 방향의 최고/최저 관측가에서 ATR(14) × 2.5 이탈 시 청산.
  *          손절선은 완화하지 않으며 최대 18봉 보유. 봉당 신호 1회, 실시간은 가상 보유 상태를 추적.
- * 수량     신규 1계약, 보유 시 반대 신호로 전량 청산
+ * 수량     Risk.EntryQuantity로 설정 한도 적용, 반대 신호로 전량 청산
  * 데이터   OFutureDailyBars(o3108/0) 또는 OFutureMinuteBars(동일 주기) 직전 70봉 최초 1회,
  *          RealData 시고저종·거래량으로 Context 갱신. 시뮬레이션은 다음 봉 시가 체결 기준.
  * 차트     Line(14봉 중간가), Step(70봉 중간가, ATR 손절), Band(진입 필터), Condition(진입·청산).
@@ -19,7 +19,7 @@ const int prior = 70;
 const double risk = 2.5;
 const int maxBars = 18;
 var w = SignalWindow.Future("stochastic_pop", prior, Contract, RealData, DbContext, Context,
-    IsSimulation, CompletedBarIntervalMinutes, PositionSide, PositionQuantity, Logging);
+    IsSimulation, CompletedBarIntervalMinutes, PositionSide, PositionQuantity, Logging, Risk);
 if (w is null) return new ScriptResult(true, "HOLD", 0);
 
 double K(int n, int offset)

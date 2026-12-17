@@ -20,6 +20,13 @@ internal static class SignalStrategyChecks
         CheckHistoryAndStops();
         await ExistingSignalChecks.RunAsync();
         var runner = new RoslynScriptRunner();
+        var guide = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "strategy", "STRATEGY_GUIDE.md"));
+        foreach (var (section, globals) in new[] { ("### 8.1 ", typeof(StrategyGlobals)), ("### 8.2 ", typeof(OFutureStrategyGlobals)) })
+        {
+            var code = guide.Split(section)[1].Split("```csharp")[1].Split("```")[0];
+            var errors = runner.DiagnoseStrategy(code, globals, default);
+            if (errors.Count != 0) throw new Exception(section + string.Join(Environment.NewLine, errors));
+        }
         foreach (var market in new[] { "stock", "ofuture" })
         {
             var directory = Path.Combine(AppContext.BaseDirectory, "strategy", market);
@@ -64,8 +71,15 @@ internal static class SignalStrategyChecks
         static ScriptResult Enter(SignalWindow w, int side) =>
             w.Decide(side, false, true, "test", "mean", w.Mean(14), "level", 100, 2, 8);
         var live = SignalWindow.Stock("test", 14, stock, tick, db, state, false, 0, null)!;
-        if (live.Mean(14, 1) != 100 || Enter(live, 1) is not { Message: "BUY", Count: 1 })
+        if (Enter(live, 1).Message != "HOLD") throw new Exception("Missing risk must block entry");
+        var shares = new StrategyInstrument("T", "KRW", 1, 1, 1, "Stock");
+        new ScriptRiskSettings(new(), shares, new(), 10000).Attach(state);
+        live = SignalWindow.Stock("test", 14, stock, tick, db, state, false, 0, null)!;
+        if (live.Mean(14, 1) != 100 || Enter(live, 1) is not { Message: "BUY", Count: 5 })
             throw new Exception("Stock warmup or live sizing");
+        state["HasPosition"] = true;
+        state["PositionQuantity"] = 5L;
+        new ScriptRiskSettings(new(), shares, new(), 10000, 102).Attach(state);
         tick.price = 102;
         live = SignalWindow.Stock("test", 14, stock, tick, null, state, false, 0, null)!;
         if (live.Side != 1 || live[1].Close != 100 || live.Price != 102 || Enter(live, 1).Count != 0)
@@ -73,11 +87,16 @@ internal static class SignalStrategyChecks
 
         var contract = new OFutureContract { Symbol = "F" };
         var trade = new OFutureRealData { OverseasDate = today.ToString("yyyyMMdd"), Price = 100, TotalQuantity = 20 };
+        var contracts = new StrategyInstrument("F", "USD", 1, 1, 1000);
+        bool filled = false;
         SignalWindow? Future(int? interval) => SignalWindow.Future("test", 14, contract, trade, db, state,
-            interval.HasValue, interval, "FLAT", 0, null);
+            interval.HasValue, interval, filled ? "SHORT" : "FLAT", filled ? 1 : 0, null,
+            new ScriptRiskSettings(new(), contracts, new(), 100000, filled ? 100 : 0));
         var shortWindow = Future(null)!;
         if (shortWindow.Mean(14, 1) != 100 || Enter(shortWindow, -1).Message != "SELL")
             throw new Exception("Future warmup or live short");
+        filled = true;
+        _ = Future(null);
         trade.OverseasDate = today.AddDays(1).ToString("yyyyMMdd");
         trade.Price = 110;
         if (Enter(Future(null)!, -1).Message != "BUY")
@@ -128,6 +147,8 @@ internal static class SignalStrategyChecks
             context["HasPosition"] = position != 0;
             context["PositionQuantity"] = Math.Abs(position);
             context["AvailableCapital"] = 10000000d;
+            new ScriptRiskSettings(new(Contracts: 3), stock ? new("TEST", "KRW", 1, 1, 1, "Stock")
+                : new("TEST", "USD", 1, 1, 1000), new(), 10000000).Attach(context);
             object globals = stock ? new StrategyGlobals
             {
                 Stock = new() { shcode = "TEST" }, IsSimulation = true, Context = context,

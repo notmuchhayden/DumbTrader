@@ -22,10 +22,8 @@
  *    2) 리스크 손절  : 현재가 <= 진입 기준가 * (1 - 5.0%)
  *
  * [수량 결정 (포지션 사이징)]
- *  - 매수 수량: 가용 자본금(Context["AvailableCapital"] 또는 SeedMoney)의 90%를
- *               현재가로 나눈 주수 (자본금이 1주 가격 이상이면 최소 1주, 실시간
- *               SeedMoney=0 환경에서는 기본 1주, 시뮬레이션 잔액 부족 시 진입 보류)
- *  - 매도 수량: 현재 보유 수량(Context["PositionQuantity"] 또는 실시간 추적 수량) 전량
+ *  - 매수 수량은 Risk.EntryQuantity로 투자 비중, 손절 위험과 거래 비용을 반영한다.
+ *  - 매도 수량은 원장 보유량 전량이다.
  *  - 시뮬레이션은 보유가 확인된 첫 봉의 시가를 진입 기준으로 삼는다.
  *
  * [사용 데이터]
@@ -45,7 +43,7 @@
  *
  * [주요 파라미터]
  *  - rsiPeriod = 5, movingAveragePeriod = 20, signalThreshold = 55.0
- *  - stopLossPercent = 0.05, positionAllocation = 0.90, minLiveCpower = 70.0
+ *  - stopLossPercent = 0.05, minLiveCpower = 70.0
  * ============================================================================ */
 
 const int historyCapacity = 60;
@@ -54,7 +52,6 @@ const int rsiPeriod = 5;
 const int movingAveragePeriod = 20;
 const double signalThreshold = 55.0;
 const double stopLossPercent = 0.05;
-const double positionAllocation = 0.90;
 const float minLiveCpower = 70.0f;
 
 // 1. 판단 기준 날짜 키 (시뮬레이션: RealData.chetime="yyyyMMdd", 실시간: KST 오늘 날짜)
@@ -204,10 +201,7 @@ Context["Main02DownStreak"] = downStreak;
 
 // 9. 포지션 상태 및 중복 신호 여부 확인
 // 페이퍼 신호는 다음 틱에서 거절되거나 감량될 수 있으므로 원장을 우선한다.
-var hasLedger = IsSimulation || Context.ContainsKey("PositionQuantity");
-var hasPosition = hasLedger
-    ? (Context.TryGetValue("HasPosition", out var positionValue) && positionValue is bool position && position)
-    : (Context.TryGetValue("Main02LiveHasPosition", out var livePosObj) && livePosObj is bool livePos && livePos);
+var hasPosition = Context.TryGetValue("HasPosition", out var held) && held is true;
 
 var alreadySignaledToday = Context.TryGetValue("Main02LastSignalPeriod", out var signalPeriodValue) &&
                            signalPeriodValue is string signalPeriod &&
@@ -265,19 +259,13 @@ if (hasPosition)
 
     if ((!IsSimulation || !alreadySignaledToday) && exitTriggered)
     {
-        var positionQty = hasLedger
-            ? (Context.TryGetValue("PositionQuantity", out var qtyObj) && qtyObj is long simQty && simQty > 0 ? simQty : 1L)
-            : (Context.TryGetValue("Main02LivePositionQuantity", out var lqObj) && lqObj is long liveQty && liveQty > 0 ? liveQty : 1L);
-        var sellQuantity = (int)Math.Clamp(positionQty, 1L, int.MaxValue);
+        var sellQuantity = Context.TryGetValue("PositionQuantity", out var q) && q is long qty
+            ? (int)Math.Clamp(qty, 0, int.MaxValue) : 0;
+        if (sellQuantity == 0) return new ScriptResult(true, "HOLD", 0) { StockPriceLevels = levels, Traces = traces };
         var exitReason = hitStopLoss ? "고정 손절(-5%)" : "평균회귀 과열";
 
         Context["Main02LastSignalPeriod"] = periodKey;
         Context["Main02LastSignal"] = "SELL";
-        if (!IsSimulation)
-        {
-            Context["Main02LiveHasPosition"] = false;
-            Context["Main02LivePositionQuantity"] = 0L;
-        }
         Logging?.Log($"[평균회귀 매도] {Stock?.shcode} {Stock?.hname} · {sellQuantity}주 · 사유={exitReason} · 점수={sellScore:F1} · 연속상승={upStreak} · RSI={rsi:F1} · Z={zScore:F2}");
         return new ScriptResult(true, "SELL", sellQuantity) { StockPriceLevels = levels, Traces = traces };
     }
@@ -294,24 +282,7 @@ traces.Add(new("과매도 매수 포착", StrategyTraceKind.Condition, buySetup 
 // 12. 신규 매수 진입 및 수량 결정 (하루 1회 제한)
 if (!alreadySignaledToday && buySetup)
 {
-    var hasCash = Context.TryGetValue("AvailableCapital", out var capObj);
-    var availableCapital = !hasCash ? (double)SeedMoney :
-        capObj is double cap && double.IsFinite(cap) ? cap : 0.0;
-
-    int buyQuantity;
-    if (availableCapital > 0)
-    {
-        var sized = (long)Math.Floor(availableCapital * positionAllocation / currentPrice);
-        if (sized <= 0 && availableCapital >= currentPrice)
-            sized = 1;
-        buyQuantity = (int)Math.Clamp(sized, 0L, int.MaxValue);
-    }
-    else
-    {
-        // 실시간 기본 실행(SeedMoney == 0)에서는 신호 단위 1주 반환
-        buyQuantity = !IsSimulation && !hasCash && SeedMoney == 0 ? 1 : 0;
-    }
-
+    var buyQuantity = Risk.EntryQuantity(currentPrice);
     if (buyQuantity > 0)
     {
         Context["Main02LastSignalPeriod"] = periodKey;
@@ -319,8 +290,6 @@ if (!alreadySignaledToday && buySetup)
         if (!IsSimulation)
         {
             Context["Main02EntryPrice"] = (double)currentPrice;
-            Context["Main02LiveHasPosition"] = true;
-            Context["Main02LivePositionQuantity"] = (long)buyQuantity;
         }
         Logging?.Log($"[평균회귀 매수] {Stock?.shcode} {Stock?.hname} · {buyQuantity}주 · 점수={buyScore:F1} · 연속하락={downStreak} · RSI={rsi:F1} · Z={zScore:F2}");
         return new ScriptResult(true, "BUY", buyQuantity) { StockPriceLevels = levels, Traces = traces };

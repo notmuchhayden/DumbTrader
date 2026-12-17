@@ -213,6 +213,8 @@ namespace DumbTrader.Services
                 context["HasPosition"] = ledger.Position != 0;
                 context["PositionQuantity"] = ledger.Position;
                 context["AvailableCapital"] = Math.Max(0.0, seedMoney + ledger.Realized);
+                new ScriptRiskSettings(manual!, instrument, costs, seedMoney + ledger.Realized,
+                    ledger.Position == 0 ? 0 : ledger.EntryPrice).Attach(context);
                 var execution = _strategyService.RunSimulationStep(watchlist, CreateSimulationData(item), seedMoney, context, scripts);
                 traces.AddRange(execution.ChartTraces(watchlist, day).Select(frame => frame with { IntervalMinutes = 0 }));
                 var main = manual!.Decide(execution.MainResult ?? new(false, "HOLD", 0), ledger, instrument,

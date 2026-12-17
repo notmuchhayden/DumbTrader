@@ -9,6 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\DumbTrader.csproj" />
+    <None Include="..\..\strategy\STRATEGY_GUIDE.md" Link="strategy\STRATEGY_GUIDE.md" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="..\..\DumbTrader.McpHost\StdioServer.cs" Link="StdioServer.cs" />
   </ItemGroup>
   <ItemGroup>

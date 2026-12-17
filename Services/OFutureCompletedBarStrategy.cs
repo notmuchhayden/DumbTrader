@@ -116,6 +116,8 @@ internal sealed class OFutureCompletedBarStrategy(
             // Replay old candles only to rebuild indicators. Never execute them against the restored position.
             var historical = _account!.Snapshot is { } saved && bar.Time <= saved.Time;
             var capital = policy.PaperCapital + (historical ? 0 : _ledger.Realized);
+            new ScriptRiskSettings(policy, _instrument, costs, capital,
+                historical || _ledger.Position == 0 ? 0 : _ledger.EntryPrice).Attach(_context);
             var result = await strategies.RunCompletedBarAsync(_code, _assignment.Contract, bar, interval,
                 db, _context, capital, historical ? 0 : _ledger.Position, cancellationToken).ConfigureAwait(false);
             if (!Current) return [];

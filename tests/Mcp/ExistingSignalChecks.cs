@@ -40,19 +40,29 @@ internal static class ExistingSignalChecks
                 new StockChartData { open = 100, high = 100, low = 100, close = 100 }).ToList()
         };
         Task<ScriptResult> Evaluate(Dictionary<string, object> state, long close, bool live = false,
-            string date = "20261102", long open = 100, long high = 101) =>
-            RunAsync(runner, code, new StrategyGlobals
+            string date = "20261102", long open = 100, long high = 101)
+        {
+            new ScriptRiskSettings(new(), new("TEST", "KRW", 1, 1, 1, "Stock"), new(),
+                state.GetValueOrDefault("AvailableCapital") is double cash ? cash : 0).Attach(state);
+            return RunAsync(runner, code, new StrategyGlobals
             {
                 Stock = new() { shcode = "TEST" }, IsSimulation = !live, Context = state,
                 RealData = new() { chetime = live ? "103000" : date, price = close, open = open,
                     high = Math.Max(high, Math.Max(open, close)), low = Math.Min(99, close), volume = 100 }
             });
 
+        }
         var price = i == 2 ? 95 : 105;
         var live = Seed();
-        Check(await Evaluate(live, price, true) is { Message: "BUY", Count: 1 }, $"{name} live entry");
+        Check((await Evaluate(live, price, true)).Message == "HOLD", $"{name} missing capital");
+        live["AvailableCapital"] = 10000d;
+        Check(await Evaluate(live, price, true) is { Message: "BUY" } entry && entry.Count == 500 / price, $"{name} live entry");
+        live["HasPosition"] = true;
+        live["PositionQuantity"] = 1L;
         Check((await Evaluate(live, price, true)).Message == "HOLD", $"{name} duplicate entry");
         Check(await Evaluate(live, 80, true) is { Message: "SELL", Count: 1 }, $"{name} same-day stop");
+        live["HasPosition"] = false;
+        live["PositionQuantity"] = 0L;
         Check((await Evaluate(live, price, true)).Message == "HOLD", $"{name} same-day re-entry");
 
         var paper = Seed();
@@ -102,11 +112,13 @@ internal static class ExistingSignalChecks
         if (i == 3) bars[^1] = (97, 98, 95, 96, 100);
         Dictionary<string, object> Seed() => new() { [prefix + "Bars"] = bars.ToList() };
         Task<ScriptResult> Evaluate(Dictionary<string, object> state, double close, bool live = false,
-            string side = "FLAT", double open = 100, double capital = 10000, string date = "20261102") =>
-            RunAsync(runner, code, new OFutureStrategyGlobals
+            string side = "FLAT", double open = 100, double capital = 100000, string date = "20261102")
+        {
+            new ScriptRiskSettings(new(Contracts: 3), new("TEST", "USD", .25, 5, 1000), new(), capital).Attach(state);
+            return RunAsync(runner, code, new OFutureStrategyGlobals
             {
                 Contract = new() { Symbol = "TEST", OpeningMargin = 1000, TickSize = 0.25, TickValue = 5 },
-                IsSimulation = !live, Context = state, SeedMoney = live ? 0 : capital,
+                IsSimulation = !live, Context = state, SeedMoney = capital,
                 CompletedBarIntervalMinutes = live ? null : 0, PositionSide = side,
                 PositionQuantity = side == "FLAT" ? 0 : 3,
                 RealData = new() { OverseasDate = date, Price = close, Open = open,
@@ -114,12 +126,13 @@ internal static class ExistingSignalChecks
                     TotalQuantity = 100, TradeQuantity = 2 }
             });
 
+        }
         double price = i == 3 ? 97 : 102;
         double open = i == 3 ? 96 : 100;
         var live = Seed();
-        Check(await Evaluate(live, price, true, open: open) is { Message: "BUY", Count: 1 }, $"{name} OVC entry");
+        Check(await Evaluate(live, price, true, open: open) is { Message: "BUY", Count: 3 }, $"{name} OVC entry");
         Check((await Evaluate(live, price, true, open: open)).Message == "HOLD", $"{name} repeated OVC entry");
-        Check(await Evaluate(live, 80, true, open: open) is { Message: "SELL", Count: 1 }, $"{name} OVC stop");
+        Check(await Evaluate(live, 80, true, side: "LONG", open: open) is { Message: "SELL", Count: 3 }, $"{name} OVC stop");
         Check((await Evaluate(live, price, true, open: open)).Message == "HOLD", $"{name} OVC re-entry");
 
         var state = Seed();
