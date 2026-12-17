@@ -42,6 +42,11 @@ internal static class SupervisorOrderRules
             ? null : "가용 현금 또는 증거금이 부족합니다.";
     }
 
+    internal static bool Reduces(SupervisorPosition position, SupervisorScriptOrder order) =>
+        order.Quantity > 0 && (order.Side == SupervisorOrderSide.Buy
+            ? position.LongQuantity == 0 && order.Quantity <= position.ShortQuantity
+            : position.ShortQuantity == 0 && order.Quantity <= Math.Min(position.LongQuantity, position.SellableQuantity));
+
     internal static bool IsEntry(SupervisorScriptInput input, SupervisorScriptOrder order) =>
         order.Side == SupervisorOrderSide.Buy ? input.ShortQuantity == 0 : input.LongQuantity == 0;
 
@@ -57,6 +62,81 @@ internal static class SupervisorOrderRules
     }
 
     internal static bool InFlight(SupervisorSubmission? order) => order?.State is "pending" or "accepted" or "unknown";
+
+    internal static string? FutureSymbol(SupervisorSubmission order) =>
+        order.InstrumentId.Split('/') is ["OFuture", _, var contract] ? contract.Split('@')[0] : null;
+
+    internal static SupervisorSubmission RecoverFutureEntry(SupervisorSubmission local, SupervisorAccountState state,
+        FutureExecution[] executions, out string reason)
+    {
+        reason = "진입 주문 식별 정보 부족";
+        if (!local.Opening || !InFlight(local) || local.QuantityBeforeScalpOrder != 0 ||
+            local.BrokerNumber?.TrimStart('0') is not { Length: > 0 } number || local.PriorNumbers.Length != 0 ||
+            FutureSymbol(local) is not { } symbol || local.Order.Quantity <= 0) return local;
+        reason = "미체결 또는 주문 내역 충돌";
+        if (state.Orders.Any(o => o.Symbol == symbol && (o.Remaining > 0 ||
+            o.Number.TrimStart('0') == number && (o.Cancelled > 0 || o.Rejected > 0 ||
+            o.Quantity != local.Order.Quantity || o.Side != local.Order.Side || o.Price != local.Order.LimitPrice ||
+            o.Executed > 0 && o.Executed != local.Order.Quantity)))) return local;
+        // Net balance and average price alone cannot distinguish a manual close and re-entry.
+        reason = "동일 계약의 다른 체결 존재 · 보유분 귀속 확인 필요";
+        if (executions.Any(e => e.Symbol == symbol && e.OrderNumber != number) ||
+            state.Orders.Any(o => o.Symbol == symbol && o.Executed > 0 &&
+                o.Number.TrimStart('0') != number && (o.SubmittedAt == null || o.SubmittedAt >= local.At))) return local;
+        var rows = executions.Where(e => e.OrderNumber == number).Distinct().ToArray();
+        reason = "일치하는 체결번호 없음";
+        if (rows.Length == 0) return local;
+        reason = "체결번호 중복 또는 주문 조건 불일치";
+        if (rows.Select(e => e.ExecutionNumber).Distinct().Count() != rows.Length ||
+            rows.Any(e => e.Day.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture) != local.TradingDay ||
+                e.Symbol != symbol || e.Side != local.Order.Side || e.OrderQuantity != local.Order.Quantity ||
+                e.LimitPrice != local.Order.LimitPrice || e.Quantity <= 0 || e.Price <= 0 ||
+                (e.Side == SupervisorOrderSide.Buy ? e.Price > e.LimitPrice : e.Price < e.LimitPrice))) return local;
+        reason = "체결 합계 또는 보유 평균가 불일치";
+        if (rows.Sum(e => (decimal)e.Quantity) != local.Order.Quantity ||
+            !state.Positions.TryGetValue(symbol, out var position) ||
+            rows.Sum(e => e.Price * e.Quantity) / local.Order.Quantity != position.AveragePrice) return local;
+        var proof = new SupervisorBrokerOrder(symbol, number, local.Order.Side, local.Order.Quantity,
+            local.Order.LimitPrice, 0, local.At) { ConfirmedDay = rows[0].Day, Executed = local.Order.Quantity };
+        var result = ReconcileFuture(local, state, [proof]);
+        reason = result == local ? "보유 방향·수량 또는 계좌 불일치" : "상세 체결과 잔고 일치";
+        return result;
+    }
+
+    // Absence from today's history, elapsed time and a flat balance are not terminal evidence.
+    internal static SupervisorSubmission ReconcileFuture(SupervisorSubmission local, SupervisorAccountState state,
+        IReadOnlyList<SupervisorBrokerOrder> history)
+    {
+        if (state.Incomplete || state.Account.Market != "OFuture" || local.AccountKey != state.Account.Key ||
+            !InFlight(local) || local.TradingDay == null || state.ObservedAt < local.At ||
+            local.InstrumentId.Split('/') is not ["OFuture", _, var contract]) return local;
+        var symbol = contract.Split('@')[0];
+        var row = Match(local, history, symbol);
+        if (row == null || row.ConfirmedDay?.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture) != local.TradingDay ||
+            row.Quantity <= 0 || row.Executed > row.Quantity || row.Executed < local.KnownFilled) return local;
+        if (row.Remaining > 0)
+            return row.ConfirmedDay == state.TradeDay
+                ? local with { State = "accepted", BrokerNumber = row.Number, ReportedFilled = row.Executed }
+                : local;
+
+        // Never close a submission by time/price inference alone, or across a replacement chain.
+        if (string.IsNullOrEmpty(local.BrokerNumber?.TrimStart('0')) || local.PriorNumbers.Length != 0 ||
+            (decimal)row.Executed + row.Cancelled + row.Rejected != row.Quantity ||
+            state.Orders.Any(o => o.Symbol == symbol && o.Remaining > 0)) return local;
+        var position = state.Positions.GetValueOrDefault(symbol);
+        var longSide = local.Opening == (local.Order.Side == SupervisorOrderSide.Buy);
+        var visible = longSide ? position?.LongQuantity : position?.ShortQuantity;
+        var opposite = longSide ? position?.ShortQuantity : position?.LongQuantity;
+        var before = local.QuantityBeforeScalpOrder ?? (local.Opening ? 0 : (long?)null);
+        if (before == null || opposite > 0 || (visible ?? 0) !=
+            (local.Opening ? before + row.Executed : before - row.Executed)) return local;
+        return local with
+        {
+            State = row.Rejected == row.Quantity ? "rejected" : row.Cancelled == row.Quantity ? "cancelled" : "reconciled",
+            ReportedFilled = row.Executed, BalanceConfirmedFills = row.Executed,
+            LastOrderIssue = row.Rejected > 0 ? "해외선물 주문 거부 수량 확인" : null
+        };
+    }
 
     internal static SupervisorBrokerOrder? Match(SupervisorSubmission local, IEnumerable<SupervisorBrokerOrder> orders,
         string symbol)

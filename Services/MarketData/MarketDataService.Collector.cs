@@ -34,14 +34,43 @@ internal sealed partial class MarketDataService : IDisposable
             });
     }
 
-    // Accept only the just-returned broker response. There is deliberately no
-    // fallback to display history on the live validation path.
+    // A DB hit must reproduce the exact batch validated in this connection.
+    // Display history, imports and previous sessions alone cannot authorize reuse.
+    private sealed record ConfirmedWindow(long Epoch, DateTimeOffset At, int Count, byte[] Digest);
+    private readonly Dictionary<SeriesKey, ConfirmedWindow> _windows = [];
+
+    private static byte[] DigestBars(SupervisorBar[] bars) =>
+        System.Security.Cryptography.SHA256.HashData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(bars));
+
+    internal async Task<SupervisorBar[]?> RecentConfirmedAsync(SupervisorInstrument item, int minutes,
+        long epoch, CancellationToken token)
+    {
+        if (!CollectionEnabled || Mode(item,"LIVE") == MarketMode.Legacy || Epoch != epoch) return null;
+        var key = BarsKey(EnvironmentId, new(item, minutes));
+        ConfirmedWindow? window;
+        lock (_collectorGate) _windows.TryGetValue(key, out window);
+        if (window == null || window.Epoch != epoch) return null;
+        bool Fresh(DateTimeOffset now) => now >= window.At && now - window.At < TimeSpan.FromSeconds(30) &&
+            now.UtcTicks / TimeSpan.TicksPerMinute == window.At.UtcTicks / TimeSpan.TicksPerMinute;
+        var at = clock.GetUtcNow();
+        if (!Fresh(at)) return null;
+        var result = await GetBarsAsync(new(item, minutes, window.Count), new(MarketUse.LocalOnly, at), token)
+            .ConfigureAwait(false);
+        if (result.Items.Length != window.Count || result.Items.Any(b => b.DateOnly || b.ReceivedUtc == null ||
+            b.ReceivedUtc > at || b.Source != (item.Market == "Stock" ? "t8412" : "o3103"))) return null;
+        var bars = result.Items.Select(b => b.ToSupervisor()).ToArray();
+        if (!DigestBars(bars).SequenceEqual(window.Digest) || Epoch != epoch || EnvironmentId != key.Environment ||
+            !Fresh(clock.GetUtcNow())) return null;
+        lock (_collectorGate) return ReferenceEquals(_windows.GetValueOrDefault(key), window) ? bars : null;
+    }
+
     internal SupervisorBar[] ValidateLiveBars(SupervisorInstrument item,int minutes,long epoch,
         SupervisorBar[] bars,DateTimeOffset received)
     {
         var mode=Mode(item,"LIVE");
         if (mode==MarketMode.Legacy) return bars;
         if (Epoch!=epoch) throw new OperationCanceledException("시장 조회 세션 변경");
+        lock (_collectorGate) _windows.Remove(BarsKey(EnvironmentId, new(item, minutes)));
         var valid=MarketSessionResolver.Valid(item) && minutes is 1 or 5 or 10;
         var rows=valid ? bars.Select(b=>MarketSessionResolver.Convert(item,minutes,
             new(b.ClosedAt,b.Open,b.High,b.Low,b.Close,b.Volume),item.Market=="Stock" ? "t8412" : "o3103",received))
@@ -55,7 +84,17 @@ internal sealed partial class MarketDataService : IDisposable
             if (mode==MarketMode.Enabled) throw new InvalidOperationException("현재 봉 검증 실패");
             return bars;
         }
-        if (CollectionEnabled && rows.Length>0) QueueConfirmed(item,minutes,epoch,rows);
+        if (CollectionEnabled && rows.Length>0)
+        {
+            QueueConfirmed(item,minutes,epoch,rows);
+            var key = BarsKey(EnvironmentId, new(item, minutes));
+            var window = new ConfirmedWindow(epoch, received, normalized.Length, DigestBars(normalized));
+            lock (_collectorGate)
+            {
+                if (_windows.Count >= 256) _windows.Remove(_windows.Keys.First());
+                _windows[key] = window;
+            }
+        }
         return mode==MarketMode.Enabled ? normalized : bars;
     }
 

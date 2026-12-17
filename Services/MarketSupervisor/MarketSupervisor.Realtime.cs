@@ -530,6 +530,7 @@ internal sealed partial class MarketSupervisor
 
     private async Task ConsumeNoticesAsync(CancellationToken token)
     {
+        var pending = 0;
         await foreach (var (epoch,n) in _notices.Reader.ReadAllAsync(token))
         {
             try
@@ -544,7 +545,8 @@ internal sealed partial class MarketSupervisor
                 try
                 {
                     if (!IsCurrent(config)) continue;
-                    _accounts.Invalidate(account.Key);
+                    // EnqueueNotice already invalidated the account before taking this lock.
+                    pending++;
                     foreach (var (key,item) in _activeInstruments)
                     {
                         if (key.Account != account.Key || item.Symbol != n.Symbol) continue;
@@ -559,9 +561,17 @@ internal sealed partial class MarketSupervisor
                     }
                 }
                 finally { gate.Release(); }
-                WakeExecution();
             }
             catch (Exception ex) when (!token.IsCancellationRequested) { MarkLost(n.Market); Report("체결 통보",ex); }
+            finally
+            {
+                // Drain bursts without delaying the first isolated fill or starving continuous traffic.
+                if (pending > 0 && (pending >= 32 || !_notices.Reader.TryPeek(out _)))
+                {
+                    pending = 0;
+                    WakeExecution();
+                }
+            }
         }
     }
 }

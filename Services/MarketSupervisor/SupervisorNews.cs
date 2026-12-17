@@ -28,6 +28,7 @@ internal sealed class SupervisorNews(TimeProvider clock) : ISupervisorNews, IDis
         ConnectCallback = ConnectPublicAsync
     }) { Timeout = TimeSpan.FromSeconds(10) };
     private readonly SemaphoreSlim _searchGate = new(1, 1);
+    private readonly Dictionary<string, (DateTimeOffset At, SupervisorEvidence[] Items)> _searches = new();
     private DateTimeOffset _lastSearch;
     private (DateTimeOffset At, SupervisorEvidence[] Items)? _disclosures;
 
@@ -37,14 +38,17 @@ internal sealed class SupervisorNews(TimeProvider clock) : ISupervisorNews, IDis
         await _searchGate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            var delay = _lastSearch.AddSeconds(6) - clock.GetUtcNow();
+            var now = clock.GetUtcNow();
+            if (_searches.TryGetValue(query, out var hit) && now >= hit.At && now - hit.At < TimeSpan.FromMinutes(5))
+                return hit.Items.ToArray();
+            var delay = _lastSearch.AddSeconds(6) - now;
             if (delay > TimeSpan.Zero) await Task.Delay(delay, clock, token).ConfigureAwait(false);
             _lastSearch = clock.GetUtcNow();
             var url = $"https://api.gdeltproject.org/api/v2/doc/doc?query={Uri.EscapeDataString(query)}&mode=artlist&format=json&maxrecords=12&timespan=1d&sort=DateDesc";
             using var doc = JsonDocument.Parse(await _http.GetStringAsync(url, token).ConfigureAwait(false));
             if (!doc.RootElement.TryGetProperty("articles", out var items) || items.ValueKind != JsonValueKind.Array)
                 return [];
-            return items.EnumerateArray().Select(row =>
+            var results = items.EnumerateArray().Select(row =>
             {
                 var title = Text(row, "title");
                 var link = PublicUri(Text(row, "url"));
@@ -55,6 +59,12 @@ internal sealed class SupervisorNews(TimeProvider clock) : ISupervisorNews, IDis
                 return new SupervisorEvidence(Id(link.AbsoluteUri), title, link.AbsoluteUri, null, clock.GetUtcNow(),
                     $"GDELT 관측 {seen} · {link.Host} · 발표 시각 미확인");
             }).OfType<SupervisorEvidence>().DistinctBy(row => row.Id).ToArray();
+            if (results.Length > 0)
+            {
+                if (_searches.Count >= 32) _searches.Remove(_searches.MinBy(p => p.Value.At).Key);
+                _searches[query] = (_lastSearch, results);
+            }
+            return results.ToArray();
         }
         finally { _searchGate.Release(); }
     }
@@ -64,8 +74,9 @@ internal sealed class SupervisorNews(TimeProvider clock) : ISupervisorNews, IDis
         var key = Environment.GetEnvironmentVariable("DUMBTRADER_OPENDART_KEY");
         if (string.IsNullOrWhiteSpace(key)) return [];
         var at = clock.GetUtcNow();
-        if (_disclosures is { } latest && at - latest.At < TimeSpan.FromMinutes(5)) return latest.Items;
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(at, MarketTime.Seoul).Date);
+        if (_disclosures is { } latest && at >= latest.At && at - latest.At < TimeSpan.FromMinutes(5) &&
+            MarketTime.KoreaDay(latest.At) == today) return latest.Items;
         var values = new List<SupervisorEvidence>();
         for (var page = 1; page <= 3; page++)
         {

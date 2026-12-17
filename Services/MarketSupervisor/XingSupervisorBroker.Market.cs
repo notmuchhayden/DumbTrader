@@ -445,9 +445,15 @@ internal sealed partial class XingSupervisorBroker
         var stock = instrument.Market == "Stock";
         var zone = stock ? MarketTime.Seoul : MarketTime.FutureZone(instrument.Exchange)
             ?? throw new InvalidOperationException("거래소 시간대를 식별할 수 없습니다.");
-        var bars = await BarsAsync(instrument, intervalMinutes, stock, zone, epoch, token).ConfigureAwait(false);
-        if (marketData != null)
-            bars = marketData.ValidateLiveBars(instrument,intervalMinutes,epoch,bars,clock.GetUtcNow());
+        var bars = marketData == null ? null :
+            await marketData.RecentConfirmedAsync(instrument, intervalMinutes, epoch, token).ConfigureAwait(false);
+        if (bars == null)
+        {
+            bars = await BarsAsync(instrument, intervalMinutes, stock, zone, epoch, token).ConfigureAwait(false);
+            if (marketData != null)
+                bars = marketData.ValidateLiveBars(instrument,intervalMinutes,epoch,bars,clock.GetUtcNow());
+        }
+        CheckEpoch(epoch);
         return stock
             ? await StockQuoteAsync(instrument, bars, epoch, token).ConfigureAwait(false)
             : await FutureQuoteAsync(instrument, bars, zone, epoch, token).ConfigureAwait(false);

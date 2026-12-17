@@ -219,6 +219,21 @@ internal sealed partial class SupervisorStore
         transaction.Commit();
     }
 
+    internal SupervisorSubmission[] UnresolvedOrders(string account)
+    {
+        using var db = Open();
+        using var command = Sql(db, """
+            SELECT Body FROM SupervisorOrders WHERE Account=$a
+                AND json_extract(Body,'$.State') IN ('pending','accepted','unknown') ORDER BY At
+            """, ("$a", account));
+        using var reader = command.ExecuteReader();
+        var result = new List<SupervisorSubmission>();
+        while (reader.Read())
+            result.Add(JsonSerializer.Deserialize<SupervisorSubmission>(reader.GetString(0))
+                ?? throw new InvalidOperationException("미확정 주문 기록을 읽을 수 없습니다."));
+        return result.ToArray();
+    }
+
     internal bool HasUnresolvedOrder(string account)
     {
         using var db = Open();

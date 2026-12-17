@@ -542,7 +542,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                            - buy는 신규 매수 우선, sell은 보유 축소·청산 우선, short는 해외선물 신규 매도 우선, hold는 보유 관리, watch는 관망이다.
                            - buy/short 선택 시에는 반드시 SupportsEntry == true인 market/... 또는 tr/... 근거 ID를 EvidenceIds에 포함한다.
                            - Monitoring의 monitor/...는 최초 입력 시점 부가 자료다. 기준·수신 시각과 수집 구간을 확인하고 실제로 인용했을 때만 EvidenceIds에 반영한다. 진입 또는 자동 재확인의 자격 근거가 아니며 오래된 호가를 현재값으로 간주하지 않는다.
-                           - Rationale은 근거 구분이 가능한 경우만 작성하고 그 외에는 null로 둔다. Hypothesis는 검토 중인 방향(watch가 아니면 Direction과 동일), Support와 Oppose는 그 가설을 지지·반대하는 EvidenceIds의 서로 겹치지 않는 부분집합이다. 나머지는 배경이다. short는 해외선물로 한정한다.
+                           - Rationale은 근거 구분이 가능한 경우만 작성하고 그 외에는 null로 둔다. watch에서도 Support와 Oppose가 모두 비었으면 Rationale 전체를 null로 둔다. Hypothesis는 검토 중인 방향(watch가 아니면 Direction과 동일), Support와 Oppose는 그 가설을 지지·반대하는 EvidenceIds의 서로 겹치지 않는 부분집합이다. 나머지는 배경이다. short는 해외선물로 한정한다.
                            - Invalidation은 가설 관찰용 무효화 조건이다. 앞서 확인한 자료로 설명 가능한 VWAP 하향·상향 이탈(below_vwap, above_vwap) 또는 해외선물 CVD 상승·하락(cvd_up, cvd_down)만 지정하고 없으면 null로 둔다. 자동 재분석 및 주문과 무관하다.
                            - 보유분에는 보유분 관리를 지원하는 전략(HoldingSides)만 선택하고, watch는 StrategyId를 null로 둔다.
                            - 주문 가격·수량은 직접 지정하지 않는다(실행 엔진이 계좌 예산과 리스크 한도로 계산).
@@ -971,6 +971,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
             var target = universe.Instruments[p.InstrumentId];
             if (target.Market != account.Account.Market) return at + $"종목 시장 불일치 ({target.Market})";
             if (p.Direction == "short" && target.Market != "OFuture") return at + "short는 해외선물 전용";
+            values[i] = p = NormalizeWatch(p, target.Market);
             if (p.Rationale is { } rationale && RationaleError(p, rationale, target.Market) is { } error)
                 return at + "Rationale." + error;
             if (p.Direction is "buy" or "short" &&
@@ -1004,6 +1005,12 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
         return null;
     }
 
+    internal static SupervisorSelection NormalizeWatch(SupervisorSelection selection, string market) =>
+        selection is { Direction: "watch", Rationale: { Support: [], Oppose: [] } rationale } &&
+        RationaleError(selection, rationale, market) == EmptyRationale
+            ? selection with { Rationale = null } : selection;
+
+    private const string EmptyRationale = "Support와 Oppose가 모두 비어 있습니다.";
     internal static bool ValidRationale(SupervisorSelection selection, SupervisorRationale rationale, string market)
         => RationaleError(selection, rationale, market) is null;
 
@@ -1028,7 +1035,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                 if (!seen.Add(id)) return $"{field} 근거 중복 ({LogId(id)})";
             }
         }
-        return seen.Count == 0 ? "Support와 Oppose가 모두 비어 있습니다." : null;
+        return seen.Count == 0 ? EmptyRationale : null;
     }
 
     private static bool IsToolFailure(Exception ex) => ex is InvalidOperationException or HttpRequestException or

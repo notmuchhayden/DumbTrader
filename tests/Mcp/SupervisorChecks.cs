@@ -12,6 +12,7 @@ internal static class SupervisorChecks
         var storePath = Path.Combine(folder, "supervisor.db");
         var store = new SupervisorStore(storePath);
         await CheckAccountReadsAsync();
+        await CheckFutureRecoveryAsync(Path.Combine(folder, "recovery.db"));
         await CheckSignalQualityAsync(catalog, store);
         var clock = new TradingHoursClock();
         var broker = new Broker { AccountClock = clock };
@@ -742,6 +743,124 @@ internal static class SupervisorChecks
         await File.WriteAllTextAsync(args[Array.IndexOf(args, "--output-last-message") + 1], response.ToJsonString());
     }
 
+    private static async Task CheckFutureRecoveryAsync(string path)
+    {
+        var now = new DateTimeOffset(2026, 12, 17, 1, 0, 0, TimeSpan.Zero);
+        var clock = new AnalysisClock(now);
+        var broker = new Broker { AccountClock = clock };
+        var reader = new SupervisorAccountReader(broker, clock);
+        var account = Broker.Future;
+        var store = new SupervisorStore(path);
+        var local = new SupervisorSubmission(account.Key, Broker.Contract.Id, 1, now.AddHours(-10),
+            new(SupervisorOrderSide.Sell, 2, 100), "00042", "accepted")
+            { TradingDay = "20261217", Opening = true, SignalId = "test", QuantityBeforeScalpOrder = 0 };
+        Check(store.Reserve(local) && store.UnresolvedOrders(account.Key).Single().Bar == 1, "restart sees old signal");
+        var flat = new SupervisorAccountState(account, broker.Session, now,
+            new Dictionary<string, SupervisorPosition>(), []) { TradeDay = new(2026,12,17) };
+        var row = new SupervisorBrokerOrder(Broker.Contract.Symbol, "42", SupervisorOrderSide.Sell, 2, 100, 0, local.At)
+            { ConfirmedDay = flat.TradeDay, Cancelled = 2 };
+        SupervisorSubmission Resolve(SupervisorAccountState state, params SupervisorBrokerOrder[] history) =>
+            SupervisorOrderRules.ReconcileFuture(local, state, history);
+        Check(Resolve(flat) == local && Resolve(flat, row with { Cancelled = 0 }) == local &&
+            Resolve(flat, row with { Number = "43" }) == local &&
+            Resolve(flat, row with { ConfirmedDay = flat.TradeDay.AddDays(-1) }) == local &&
+            Resolve(flat with { Incomplete = true }, row) == local, "absence, incomplete or unrelated evidence never closes an order");
+        var held = flat with { Positions = new Dictionary<string, SupervisorPosition>
+            { [row.Symbol] = new(row.Symbol, 0, 1, 0, 100) } };
+        var partial = row with { Executed = 1, Cancelled = 1 };
+        var exposed = held with { Positions = new Dictionary<string, SupervisorPosition>
+            { [row.Symbol] = new(row.Symbol, 0, 2, 0, 101) } };
+        var first = new FutureExecution(flat.TradeDay, "42", "1", row.Symbol, row.Side, 2, 100, 1, 100);
+        var second = first with { ExecutionNumber = "2", Price = 102 };
+        SupervisorSubmission Recover(SupervisorAccountState snapshot, params FutureExecution[] fills) =>
+            SupervisorOrderRules.RecoverFutureEntry(local, snapshot, fills, out _);
+        var recovered = Recover(exposed, first, first, second);
+        Check(recovered is { State: "reconciled", KnownFilled: 2, BalanceConfirmedFills: 2 } &&
+            Recover(exposed, first, first) == local && Recover(held, first, second) == local &&
+            Recover(exposed, first, second with { ExecutionNumber = "1" }) == local &&
+            Recover(exposed, first, second with { Price = 103 }) == local &&
+            Recover(exposed, first, second with { OrderNumber = "43" }) == local &&
+            Recover(exposed, first, second, second with { OrderNumber = "43", ExecutionNumber = "3" }) == local &&
+            Recover(exposed, first, second with { Side = SupervisorOrderSide.Buy }) == local &&
+            Recover(exposed, first, second with { Day = flat.TradeDay.AddDays(-1) }) == local &&
+            Recover(exposed with { Orders = [row with { Remaining = 1 }] }, first, second) == local,
+            "only matching distinct executions and the correct balance unlock a held short");
+        var close = new SupervisorScriptOrder(SupervisorOrderSide.Buy, 2, 102);
+        Check(SupervisorOrderRules.Reduces(exposed.Positions[row.Symbol], close) &&
+            !SupervisorOrderRules.Reduces(held.Positions[row.Symbol], close) &&
+            !SupervisorOrderRules.Reduces(exposed.Positions[row.Symbol], close with { Side = SupervisorOrderSide.Sell }),
+            "no reversal or oversized protective exit");
+        var exit = local with { Bar = 2, Order = close, Opening = false, State = "pending", BrokerNumber = null };
+        Check(!store.Reserve(exit), "unverified entry cannot be bypassed");
+        var restart = new SupervisorStore(path + ".verified");
+        Check(restart.Reserve(local), "reserve for verified recovery");
+        restart.RecordOrder(recovered);
+        Check(restart.Reserve(exit) && !new SupervisorStore(path + ".verified").Reserve(exit with { Bar = 3 }),
+            "verified entry allows one protective order, never a duplicate across restart");
+        var watch = new SupervisorSelection("Stock/KOSDAQ/271160", "watch", null, "관망", ["market/1"])
+            { Rationale = new("buy", [], [], null) };
+        Check(CodexSupervisorAnalyst.NormalizeWatch(watch, "Stock").Rationale == null &&
+            CodexSupervisorAnalyst.NormalizeWatch(watch with { Direction = "buy" }, "Stock").Rationale != null &&
+            CodexSupervisorAnalyst.NormalizeWatch(watch with { Rationale = new("short", [], [], null) }, "Stock").Rationale != null &&
+            !CodexSupervisorAnalyst.ValidRationale(watch with { Direction = "buy" }, watch.Rationale!, "Stock"),
+            "normalize only empty optional watch rationale");
+        Check(Resolve(flat, partial) == local && Resolve(held, row) == local &&
+            Resolve(held, partial) is { State: "reconciled", KnownFilled: 1 } &&
+            Resolve(flat, row with { Cancelled = 0, Rejected = 2 }).State == "rejected", "balance and terminal quantities agree");
+        store.RecordOrder(Resolve(flat with { TradeDay = flat.TradeDay.AddDays(1) }, row));
+        Check(!new SupervisorStore(path).HasUnresolvedOrder(account.Key), "verified historic cancellation survives restart");
+        void Supply(SupervisorAccountState state)
+        {
+            broker.PendingRead = new();
+            broker.PendingRead.SetResult(state with { ObservedAt = clock.GetUtcNow() });
+        }
+        Task<SupervisorAccountState> Retry(bool aged = true) =>
+            reader.ReadAsync(account, default, execution: true, unresolved: true, agedFuture: aged);
+        Supply(flat);
+        await Retry();
+        foreach (var seconds in new[] { 3, 6, 12, 24, 45, 45 })
+        {
+            var count = broker.AccountReads;
+            clock.Advance(seconds - 1);
+            await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => Retry()));
+            Check(broker.AccountReads == count, "flat retry burst coalesced");
+            clock.Advance(1);
+            Supply(flat);
+            await Retry();
+            Check(broker.AccountReads == count + 1, "bounded reconciliation backoff");
+        }
+        Check(broker.RiskReads == 1, "old flat retries do not consume emergency capacity");
+        await Retry(false);
+        reader.Invalidate(account.Key);
+        Supply(held);
+        await Retry();
+        Check(broker.RiskReads == 3 && reader.RecentHolding(account) != null, "urgent and invalidated reads bypass delay");
+        await Retry();
+        Check(broker.RiskReads == 4, "exposed unresolved order bypasses delay");
+        Supply(flat with { Orders = [row with { Remaining = 2, Cancelled = 0 }] });
+        await Retry();
+        await Retry();
+        Check(broker.RiskReads == 6 && reader.RecentHolding(account) == null, "live cancellations always get fresh data");
+        Task<SupervisorAccountState> Risk(string cause) =>
+            reader.ReadAsync(account, default, execution: true, unresolved: true, riskCause: cause);
+        Supply(exposed);
+        await Risk("protect");
+        clock.Advance(14);
+        await Task.WhenAll(Enumerable.Range(0, 30).Select(_ => Risk("protect")));
+        Check(broker.RiskReads == 7, "identical urgent wakes share one held account observation");
+        clock.Advance(1);
+        Supply(exposed);
+        await Risk("protect");
+        await Risk("deadline");
+        reader.Invalidate(account.Key);
+        await Risk("deadline");
+        Check(broker.RiskReads == 10, "expiry, changed urgency and notice invalidate monitoring reuse");
+        var check = await reader.PreflightAsync(account, default, exit: true);
+        reader.Invalidate(account.Key);
+        Check(broker.RiskReads == 11 && !check.StillCurrent(), "notice during protective dispatch invalidates exit");
+        Console.WriteLine("Future reconciliation, historic cancellation, backoff and emergency refresh passed.");
+    }
+
     private static async Task CheckAccountReadsAsync()
     {
         var at = new DateTimeOffset(2026, 12, 15, 4, 0, 0, TimeSpan.Zero);
@@ -806,6 +925,33 @@ internal static class SupervisorChecks
         Check(broker.AccountReads == 15, "overlapping checks share one fresh priority read");
         await reader.ReadAsync(Broker.Future,default,true);
         Check(broker.AccountReads == 16, "a later risk check still reads the broker");
+        var position = new SupervisorPosition(Broker.Equity.Symbol, 10, 0, 10, 100);
+        var held = new SupervisorAccountState(stock, broker.Session, clock.GetUtcNow(),
+            new Dictionary<string, SupervisorPosition> { [position.Symbol] = position }, [])
+            { StockOrdersVerified = true, TradeDay = new(2026, 12, 15) };
+        broker.PendingRead = new();
+        broker.PendingRead.SetResult(held);
+        var riskReads = broker.RiskReads;
+        await Read(true);
+        clock.Advance(2);
+        Check(reader.RecentHolding(stock) == held && broker.AccountReads == 17, "verified holdings can share a short monitoring read");
+        var exit = await reader.PreflightAsync(stock, default, exit: true);
+        Check(broker.AccountReads == 18 && broker.RiskReads == riskReads + 2 && exit.StillCurrent() &&
+            SupervisorAccountReader.CanExitHolding(held, exit.State, position), "exit revalidates cached holdings");
+        var changed = held with { Orders = [new(position.Symbol, "42", SupervisorOrderSide.Sell, 1, 100, 1, clock.GetUtcNow())] };
+        Check(!SupervisorAccountReader.CanExitHolding(held, changed, position) &&
+            !SupervisorAccountReader.CanExitHolding(held, held with { Positions = new Dictionary<string, SupervisorPosition>() }, position),
+            "changed holdings and pending orders prevent stale exits");
+        reader.Invalidate(stock.Key);
+        Check(!exit.StillCurrent() && reader.RecentHolding(stock) == null, "notice invalidates exit and cached holding");
+        await Read(true);
+        clock.Advance(1);
+        Check(reader.RecentHolding(stock) == null, "holding lifetime measured from original observation");
+        broker.PendingRead = new();
+        broker.PendingRead.SetResult(changed with { ObservedAt = clock.GetUtcNow() });
+        await Read(true);
+        Check(reader.RecentHolding(stock) == null, "pending orders prevent monitoring reuse");
+        broker.PendingRead = null;
         Check(XingTrQuerySchedulerService.EstimateQuoteBudget(TimeSpan.Zero, 0).TotalSeconds == 3 &&
             XingTrQuerySchedulerService.EstimateQuoteBudget(TimeSpan.Zero, 2).TotalSeconds == 5 &&
             XingTrQuerySchedulerService.EstimateQuoteBudget(TimeSpan.FromSeconds(12), 5).TotalSeconds == 7,
@@ -880,7 +1026,12 @@ internal static class SupervisorChecks
         public Task<SupervisorAccount[]> ListAccountsAsync(CancellationToken token) => Task.FromResult<SupervisorAccount[]>([Stock, Future]);
 
         internal TimeProvider AccountClock { get; init; } = TimeProvider.System;
-        internal int AccountReads, RoutineReads;
+        internal int AccountReads, RoutineReads, RiskReads;
+        public Task<SupervisorAccountState> ReadRiskAccountAsync(SupervisorAccount account, CancellationToken token)
+        {
+            Interlocked.Increment(ref RiskReads);
+            return ReadAccountAsync(account, token);
+        }
         internal bool UnknownOrder;
         internal TaskCompletionSource<SupervisorAccountState>? PendingRead;
         public Task<SupervisorAccountState> ReadRoutineAccountAsync(SupervisorAccount account, CancellationToken token)

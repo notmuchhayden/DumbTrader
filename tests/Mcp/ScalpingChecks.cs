@@ -108,6 +108,15 @@ internal static class ScalpingChecks
         internal Action? BeforeDispatch;
         internal Action<ExecutionNotice>? Notify;
         internal int Sent, Quotes, Checks, Rechecks;
+        internal bool RecoverShort, MissingProof;
+        internal int DetailReads;
+        public Task<FutureExecution[]> ReadFutureExecutionsAsync(SupervisorAccountState snapshot,DateOnly day,CancellationToken token)
+        {
+            Interlocked.Increment(ref DetailReads);
+            return Task.FromResult<FutureExecution[]>(MissingProof ? [] :
+                [new(day,"42","11",Item.Symbol,SupervisorOrderSide.Sell,2,998,1,999),
+                 new(day,"42","12",Item.Symbol,SupervisorOrderSide.Sell,2,998,1,1001)]);
+        }
         internal long Held;
         public long? Epoch { get; private set; } = 1;
         public bool CanSubmitScalp(SupervisorAccount account,long epoch) =>
@@ -125,6 +134,7 @@ internal static class ScalpingChecks
             var positions = new Dictionary<string,SupervisorPosition>();
             var quantity = Interlocked.Read(ref Held);
             if (quantity>0) positions[Item.Symbol]=new(Item.Symbol,quantity,0,quantity,1001);
+            if (RecoverShort) positions[Item.Symbol]=new(Item.Symbol,0,2,0,1000);
             return new SupervisorAccountState(account,Epoch!.Value,clock.Now,positions,[])
             {
                 TradeDay = new(2026,12,15),
@@ -147,7 +157,7 @@ internal static class ScalpingChecks
             {
                 Tradable=true,SessionOpen=clock.Now.AddHours(-1),SessionClose=clock.Now.AddHours(3),
                 EntryMargin=1000,TickValue=1,FinalTradeDay=new(2027,3,10),
-                BestBid=future?0:1000,BestAsk=future?0:1001,BookObservedAt=future?null:clock.Now
+                BestBid=future&&!RecoverShort?0:1000,BestAsk=future&&!RecoverShort?0:1001,BookObservedAt=future&&!RecoverShort?null:clock.Now
             });
         }
         public Task<SupervisorPlan[]> PlanAsync(SupervisorAccountState state,SupervisorUniverse universe,CancellationToken token)
@@ -162,6 +172,13 @@ internal static class ScalpingChecks
             Func<bool> current,CancellationToken token)
         {
             Check(current() && !live && order.Quantity>0 && order.LimitPrice==1001,"invalid demo entry");
+            if (RecoverShort)
+            {
+                Check(order.Side == SupervisorOrderSide.Buy && order.Quantity == 2 && order.Tag == "holding-deadline",
+                    "only an exact cover of the confirmed short is permitted");
+                Interlocked.Increment(ref Sent);
+                return Task.FromResult(new SupervisorDispatch(true,"43"));
+            }
             Interlocked.Increment(ref Checks);
             if (BeforeDispatch is { } register)
             {
@@ -282,6 +299,34 @@ internal static class ScalpingChecks
     private static async Task VerifyPaperOrders(string folder,SupervisorCatalog catalog)
     {
         var clock = new Clock();
+        foreach (var missing in new[] { true, false })
+        {
+            var broker = new PaperBroker(clock,catalog,true,false,false) { RecoverShort = true, MissingProof = missing };
+            var db = new SupervisorStore(Path.Combine(folder,$"missing-executions-{missing}.db"));
+            var account = broker.Selected;
+            var item = broker.Item;
+            var first = clock.Now.AddHours(-10);
+            var rule = catalog.LoadRealtimeRule();
+            db.SaveCodexSettings(new(null,null){FutureHorizon="Scalp",FutureStyle=Scalp.Style});
+            db.Assign(new(account.Key,item.Id,RealtimeStrategies.Id,rule.Source,rule.Hash,first)
+            {
+                Profile=Scalp, FirstFill=first, ExitBy=first+Policy.MaxHold, ScalpTradeId="old",
+                PolicyHash=catalog.PolicyHash(RealtimeStrategies.Breakout,Scalp,rule.Source)
+            });
+            Check(db.Reserve(new(account.Key,item.Id,first.UtcTicks,first,new(SupervisorOrderSide.Sell,2,998),"42","accepted")
+            {
+                Opening=true, SignalId="old", ScalpTradeId="old", TradingDay="20261215", QuantityBeforeScalpOrder=0
+            }),"seed unresolved future entry");
+            await using var supervisor = new MarketSupervisor(broker,broker,db,catalog,clock,new LoggingService());
+            supervisor.Configure([account],true);
+            supervisor.Start();
+            string Debug() => $"missing={missing}, sent={broker.Sent}, details={broker.DetailReads}, {supervisor.Message} " +
+                string.Join(",",supervisor.GetStatus().Select(s=>s.State));
+            await Until(()=> missing ? supervisor.GetStatus().Any(s=>s.State.StartsWith("보호 청산 보류")) :
+                db.LastOrder(account.Key,item.Id)?.BrokerNumber=="43", Debug);
+            Check(broker.DetailReads == 1 && broker.Sent == (missing ? 0 : 1), Debug());
+        }
+        Console.WriteLine("Restart with an unrecorded short: no proof blocks dispatch, verified fills permit one cover.");
         foreach (var mode in new[]{"stock","future","live","disconnect","manual","delayed","stale","watchStock","watchFuture","recover","noRecovery"})
         {
             var slow = mode is "delayed" or "stale";

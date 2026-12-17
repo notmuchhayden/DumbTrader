@@ -3,7 +3,7 @@ using System.Windows.Threading;
 
 namespace DumbTrader.Services
 {
-    public enum XingRequestPriority { Order, AnalysisQuote, Interactive, Background, Research }
+    public enum XingRequestPriority { Order, Account, AnalysisQuote, Interactive, Background, Research }
 
     /// <summary>주식·해외선물의 일반 TR 전송을 앱 전체 예산으로 제한한다.</summary>
     public sealed class XingTrQuerySchedulerService
@@ -43,8 +43,8 @@ namespace DumbTrader.Services
         {
             public Guid Id { get; } = Guid.NewGuid();
             public long Generation { get; init; }
-            public bool IsOrder => TrCode.StartsWith("CSPAT", StringComparison.OrdinalIgnoreCase)
-                || TrCode.StartsWith("CIDBT", StringComparison.OrdinalIgnoreCase);
+            public bool IsOrder => TrCode is "CSPAT00600" or "CSPAT00700" or "CSPAT00800"
+                or "CIDBT00100" or "CIDBT00900" or "CIDBT01000";
             public long? SentAt { get; set; }
             public ServerRateCounters? Counters { get; set; }
             public bool FastPath { get; set; }
@@ -76,6 +76,9 @@ namespace DumbTrader.Services
         // Keep the last 16 slots for order submission and account/risk checks, including
         // when the foreground dashboard is rolling through many symbols.
         internal const int ProtectedTransmissions = 16;
+        // Preserve the final slots for order dispatch and mandatory risk reconciliation.
+        internal const int DispatchReserve = 6;
+        internal const int OrderOnlyReserve = 2;
         internal XingTrafficLog? TrafficLog { get; init; }
         private void Record(ScheduledRequest request, string outcome)
         {
@@ -151,7 +154,7 @@ namespace DumbTrader.Services
         {
             var capacity = ResearchCapacity();
             int ahead;
-            lock (_stateLock) ahead = _queue.Count(r => r.Priority is XingRequestPriority.Order or XingRequestPriority.AnalysisQuote);
+            lock (_stateLock) ahead = _queue.Count(r => r.Priority <= XingRequestPriority.AnalysisQuote);
             return EstimateQuoteBudget(capacity.Earliest, ahead);
         }
 
@@ -164,7 +167,7 @@ namespace DumbTrader.Services
             // Estimate only. The actual scheduler still enforces every per-TR and order reserve limit.
             var ahead = capacity.Waiting;
             if (quote)
-                lock (_stateLock) ahead = _queue.Count(r => r.Priority is XingRequestPriority.Order or XingRequestPriority.AnalysisQuote);
+                lock (_stateLock) ahead = _queue.Count(r => r.Priority <= XingRequestPriority.AnalysisQuote);
             var allowed = capacity.Remaining > ahead && capacity.Earliest + MinimumInterval * ahead < budget;
             reason = allowed ? "" : $"혼잡으로 추가 TR 보류 · {capacity} · 조회 기한 {budget.TotalSeconds:F0}초";
             return allowed;
@@ -226,7 +229,9 @@ namespace DumbTrader.Services
             }
             lock (_stateLock)
             {
-                if (_queue.Count >= (priority == XingRequestPriority.Order ? PendingLimit : PendingLimit - OrderReserve)
+                var capacity = priority != XingRequestPriority.Order ? PendingLimit - OrderReserve :
+                    request.IsOrder ? PendingLimit : PendingLimit - OrderOnlyReserve;
+                if (_queue.Count >= capacity
                     || priority == XingRequestPriority.Research && _queue.Count(row => row.Priority == priority) >= ResearchPendingLimit)
                 {
                     Interlocked.Increment(ref _refused);
@@ -385,6 +390,8 @@ namespace DumbTrader.Services
             var allowFastPath = _lastRateVerified &&
                 (_quotaRejectedAt is not long rejected || _clock.GetElapsedTime(rejected, now) >= Window);
             var researchDelay = GetGlobalDelay(now, WindowLimit - ProtectedTransmissions);
+            var accountDelay = GetGlobalDelay(now, WindowLimit - DispatchReserve, pace: false);
+            var orderOnlyDelay = GetGlobalDelay(now, WindowLimit - OrderOnlyReserve, pace: false);
             var limitedCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var request in pending)
             {
@@ -409,7 +416,7 @@ namespace DumbTrader.Services
                     NotifyWaiting(request, "같은 TR 응답 대기");
                     continue;
                 }
-                var urgent = request.Priority == XingRequestPriority.Order && allowFastPath;
+                var urgent = request.Priority <= XingRequestPriority.Account && allowFastPath;
                 var sharedDelay = urgent ? globalDelay : pacedDelay;
                 if (sharedDelay > TimeSpan.Zero)
                 {
@@ -417,7 +424,19 @@ namespace DumbTrader.Services
                     NotifyWaiting(request, "호출 한도 대기");
                     continue;
                 }
-                if (request.Priority != XingRequestPriority.Order && researchDelay > TimeSpan.Zero)
+                if (request.Priority == XingRequestPriority.Order && !request.IsOrder && orderOnlyDelay > TimeSpan.Zero)
+                {
+                    if (wait == Timeout.InfiniteTimeSpan || orderOnlyDelay < wait) wait = orderOnlyDelay;
+                    NotifyWaiting(request, "실제 주문 전송 전용 여력 확보");
+                    continue;
+                }
+                if (request.Priority == XingRequestPriority.Account && accountDelay > TimeSpan.Zero)
+                {
+                    if (wait == Timeout.InfiniteTimeSpan || accountDelay < wait) wait = accountDelay;
+                    NotifyWaiting(request, "주문 전송·긴급 대사용 여력 확보");
+                    continue;
+                }
+                if (request.Priority > XingRequestPriority.Account && researchDelay > TimeSpan.Zero)
                 {
                     if (wait == Timeout.InfiniteTimeSpan || researchDelay < wait) wait = researchDelay;
                     NotifyWaiting(request, "주문·위험 관리용 전송 여력 확보");

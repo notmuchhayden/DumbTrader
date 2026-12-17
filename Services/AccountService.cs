@@ -21,6 +21,7 @@ namespace DumbTrader.Services
         private AccountInfo? _pendingStockRefresh;
         private const string ReturnTr = "FOCCQ33600";
         public event EventHandler<AccountInfo>? StockBalanceRefreshRequested;
+        public event EventHandler<AccountInfo>? StockBrokerEventMissed;
         public event EventHandler<StockBrokerOrderEvent>? StockBrokerEventObserved;
 
         // 설정 파일 경로
@@ -117,7 +118,8 @@ namespace DumbTrader.Services
                                 string.Equals(current.AccountNumber.Trim().Replace("-", ""), normalized, StringComparison.Ordinal)
                                 ? current : null);
                         if (matched is null) return;
-                        RecordStockBrokerEvent(feed, code, normalized);
+                        if (!RecordStockBrokerEvent(feed, code, normalized))
+                            StockBrokerEventMissed?.Invoke(this, matched);
                         _pendingStockRefresh = matched;
                         _stockRefreshTimer.Start();
                     });
@@ -128,7 +130,7 @@ namespace DumbTrader.Services
             }
         }
 
-        private void RecordStockBrokerEvent(IXARealService feed, string code, string account)
+        private bool RecordStockBrokerEvent(IXARealService feed, string code, string account)
         {
             long Number(string name) => long.TryParse(feed.GetFieldData("OutBlock", name).Trim(),
                 NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? value : 0;
@@ -144,8 +146,13 @@ namespace DumbTrader.Services
                     feed.GetFieldData("OutBlock", "bnstp").Trim());
                 StockBrokerEventObserved?.Invoke(this, update);
                 _ = PersistStockBrokerEventAsync(update);
+                return true;
             }
-            catch (Exception) { _loggingService.Log($"주식 주문 이벤트를 읽지 못했습니다 ({code})."); }
+            catch (Exception)
+            {
+                _loggingService.Log($"주식 주문 이벤트를 읽지 못했습니다 ({code}).");
+                return false;
+            }
         }
 
         private async Task PersistStockBrokerEventAsync(StockBrokerOrderEvent update)

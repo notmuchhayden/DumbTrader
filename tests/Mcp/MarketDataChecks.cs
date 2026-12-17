@@ -516,6 +516,16 @@ internal static class MarketDataChecks
                 Environment.SetEnvironmentVariable(flags[0],"Enabled");
                 if (!service.ValidateLiveBars(target,1,epoch,sample,clock.Now).SequenceEqual(sample))
                     throw new Exception("live normalization drift");
+                var recent = await service.RecentConfirmedAsync(target,1,epoch,token);
+                if (recent == null || !recent.SequenceEqual(sample) || fake.TryTake() ||
+                    await restarted.RecentConfirmedAsync(target,1,epoch,token) != null ||
+                    await service.RecentConfirmedAsync(target,1,epoch-1,token) != null)
+                    throw new Exception("DB reuse must match the exact live response and session");
+                var savedTime = clock.Now;
+                clock.Now = savedTime.AddSeconds(30);
+                if (await service.RecentConfirmedAsync(target,1,epoch,token) != null)
+                    throw new Exception("expired confirmation reused");
+                clock.Now = savedTime;
                 try { service.ValidateLiveBars(target,1,epoch,invalid,clock.Now); throw new Exception("bad live bar"); }
                 catch (InvalidOperationException) { }
                 try { service.ValidateLiveBars(target,1,epoch-1,sample,clock.Now); throw new Exception("stale epoch"); }

@@ -209,11 +209,25 @@ internal static class XingQueryChecks
                 Check(!leaked && scheduler.Transmissions==184 && scheduler.CapacityText.Contains("전체 잔여 16회"),"reserve must stop research");
                 background.Cancel();
             }
-            var code = i % 2 == 0 ? "t1101" : "o3105";
+            if (i is 194 or 198)
+            {
+                using var account = CancellationTokenSource.CreateLinkedTokenSource(token);
+                var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var leaked = false;
+                Check(scheduler.Enqueue("t0425", new object(), () => { leaked = true; return -1; },
+                    cancellationToken: account.Token, priority: i == 194 ? XingRequestPriority.Account : XingRequestPriority.Order,
+                    onStatusChanged: status => { if (status == (i == 194 ? "주문 전송·긴급 대사용 여력 확보" : "실제 주문 전송 전용 여력 확보")) held.TrySetResult(); }),
+                    "account read queued at dispatch reserve");
+                await held.Task.WaitAsync(token);
+                Check(!leaked && scheduler.Transmissions == i, "ordinary and risk reads preserve dispatch capacity");
+                account.Cancel();
+            }
+            var code = i == 199 ? "CIDBT01000" : i == 198 ? "CSPAT00800" : i % 2 == 0 ? "t1101" : "o3105";
             var id = new object();
             var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             Check(scheduler.Enqueue(code, id, () => { scheduler.Complete(code, id); sent.TrySetResult(); return 0; },
-                cancellationToken: token, priority:i>=184 ? XingRequestPriority.Order : XingRequestPriority.Interactive,
+                cancellationToken: token, priority:i>=194 ? XingRequestPriority.Order :
+                    i>=184 ? XingRequestPriority.Account : XingRequestPriority.Interactive,
                 responseTimeout: Timeout.InfiniteTimeSpan), "shared budget admits requests");
             await sent.Task.WaitAsync(token);
             clock.Advance(TimeSpan.FromMilliseconds(1100));
@@ -233,9 +247,9 @@ internal static class XingQueryChecks
 
         var orderSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var order = new object();
-        Check(scheduler.Enqueue("fixture-order", order, () =>
+        Check(scheduler.Enqueue("CSPAT00600", order, () =>
         {
-            scheduler.Complete("fixture-order", order);
+            scheduler.Complete("CSPAT00600", order);
             orderSent.TrySetResult();
             return 0;
         }, cancellationToken: token, priority: XingRequestPriority.Order, responseTimeout: Timeout.InfiniteTimeSpan,
@@ -1081,6 +1095,29 @@ internal static class XingQueryChecks
         var parsedOrd = XingSupervisorBroker.ParseFutureOrdersPage(ordProxy, account, tradeDay);
         Check(parsedOrd.Rows is [{ Symbol: "LHCZ26", Number: "12", Side: SupervisorOrderSide.Buy, Remaining: 1 }],
             "CIDBQ01800 ignores blank rows and parses active futures orders");
+        var closed = ((QueryProxy)ordProxy).Output["CIDBQ01800OutBlock2"][1];
+        closed["UnercQty"] = "0";
+        closed["OrdQty"] = "4";
+        closed["ExecQty"] = "1";
+        closed["CancQty"] = "2";
+        closed["RjtQty"] = "1";
+        var terminal = XingSupervisorBroker.ParseFutureOrdersPage(ordProxy, account, tradeDay).Rows.Single();
+        Check(terminal.ConfirmedDay == tradeDay && terminal is { Executed: 1, Cancelled: 2, Rejected: 1 },
+            "CIDBQ01800 retains evidence for reconciliation");
+        var detail = DispatchProxy.Create<IXAQueryService, QueryProxy>();
+        detail.LoadFromResFile(Path.Combine(AppContext.BaseDirectory, "Res", "CIDBQ02400.res"));
+        var output = ((QueryProxy)detail).Output;
+        output["CIDBQ02400OutBlock1"] = [new() { ["AcntNo"] = account.Number,
+            ["QrySrtDt"] = "20261209", ["QryEndDt"] = "20261209" }];
+        output["CIDBQ02400OutBlock2"] = [new() { ["OrdDt"] = "20261209", ["IsuCodeVal"] = "LHCZ26",
+            ["OvrsFutsOrdNo"] = "00012", ["OvrsFutsExecNo"] = "00023", ["BnsTpCode"] = "1",
+            ["OrdQty"] = "2", ["OvrsDrvtOrdPrc"] = "85.10", ["ExecQty"] = "1", ["AbrdFutsExecPrc"] = "85.25" }];
+        Check(XingSupervisorBroker.ParseFutureExecutions(detail,account,tradeDay).Rows is
+            [{ OrderNumber: "12", ExecutionNumber: "23", Side: SupervisorOrderSide.Sell, Price: 85.25m }],
+            "CIDBQ02400 retains execution identity, order limit and fill price");
+        output["CIDBQ02400OutBlock1"][0]["QryEndDt"] = "20261208";
+        try { XingSupervisorBroker.ParseFutureExecutions(detail,account,tradeDay); throw new Exception("accepted wrong history day"); }
+        catch (InvalidOperationException) { }
 
         var monthPairs = new (string Code, string Expected)[]
         {

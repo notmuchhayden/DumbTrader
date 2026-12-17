@@ -28,8 +28,14 @@ internal sealed record SupervisorBrokerOrder(string Symbol, string Number, Super
     decimal Price, long Remaining, DateTimeOffset? SubmittedAt)
 {
     internal long Executed { get; init; }
+    internal DateOnly? ConfirmedDay { get; init; }
+    internal long Cancelled { get; init; }
+    internal long Rejected { get; init; }
     internal long? ExecutionAmount { get; init; }
 }
+
+internal sealed record FutureExecution(DateOnly Day, string OrderNumber, string ExecutionNumber,
+    string Symbol, SupervisorOrderSide Side, long OrderQuantity, decimal LimitPrice, long Quantity, decimal Price);
 
 internal sealed record SupervisorAccountState(SupervisorAccount Account, long Epoch, DateTimeOffset ObservedAt,
     IReadOnlyDictionary<string, SupervisorPosition> Positions, IReadOnlyList<SupervisorBrokerOrder> Orders)
@@ -227,6 +233,12 @@ internal interface ISupervisorBroker
     Func<string, string> PasswordRedactor(SupervisorAccount account) => static text => text;
     Task<SupervisorAccount[]> ListAccountsAsync(CancellationToken token);
     Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account, CancellationToken token);
+    Task<SupervisorAccountState> ReadRiskAccountAsync(SupervisorAccount account, CancellationToken token) =>
+        ReadAccountAsync(account, token);
+    Task<SupervisorBrokerOrder[]> ReadPastOrdersAsync(SupervisorAccountState state, DateOnly date, CancellationToken token) =>
+        Task.FromResult(Array.Empty<SupervisorBrokerOrder>());
+    Task<FutureExecution[]> ReadFutureExecutionsAsync(SupervisorAccountState state, DateOnly date, CancellationToken token) =>
+        Task.FromResult(Array.Empty<FutureExecution>());
     Task<SupervisorAccountState> RecheckEntryAsync(SupervisorAccountState recent, CancellationToken token) =>
         ReadAccountAsync(recent.Account,token);
     Task<SupervisorAccountState> ReadRoutineAccountAsync(SupervisorAccount account, CancellationToken token) =>

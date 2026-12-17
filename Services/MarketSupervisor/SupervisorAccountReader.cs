@@ -14,6 +14,10 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
         internal readonly SemaphoreSlim Gate = new(1);
         internal volatile SupervisorAccountState? Snapshot;
         internal int PriorityReads;
+        internal int FlatChecks;
+        internal DateTimeOffset NextFlatCheck;
+        internal string? RiskCause;
+        internal DateTimeOffset NextRiskCheck;
         internal int Failures;
         internal DateTimeOffset RetryAt;
         internal long? FailedEpoch;
@@ -23,10 +27,37 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
     private readonly ConcurrentDictionary<string, Entry> entries = new();
     internal void Clear() => entries.Clear();
     internal void Invalidate(string key) => entries.TryRemove(key, out _);
+    internal bool IsCurrent(SupervisorAccountState state) =>
+        ReferenceEquals(entries.GetValueOrDefault(state.Account.Key)?.Snapshot, state) &&
+        state.Epoch == broker.Epoch && state.ConnectionGeneration == broker.ConnectionGeneration;
+
+    // Monitoring only. Entry and exit decisions still need a fresh broker check.
+    internal SupervisorAccountState? RecentHolding(SupervisorAccount account)
+    {
+        if (!entries.TryGetValue(account.Key, out var entry) ||
+            entry.Gate.CurrentCount == 0 || entry.Snapshot is not
+                { Incomplete: false, EntryRestricted: false } state)
+            return null;
+        var now = clock.GetUtcNow();
+        return state.Account == account && state.Epoch == broker.Epoch &&
+            state.ConnectionGeneration == broker.ConnectionGeneration &&
+            (account.Market == "OFuture" ? state.TradeDay != default :
+                account.Market == "Stock" && state.StockOrdersVerified && state.TradeDay == DateOnly.FromDateTime(Day(now))) &&
+            Day(state.ObservedAt) == Day(now) &&
+            state.ObservedAt <= now && now - state.ObservedAt < TimeSpan.FromSeconds(3) &&
+            state.Positions.Values.Any(p => p.LongQuantity > 0 || p.ShortQuantity > 0) && !state.Orders.Any(o => o.Remaining > 0) &&
+            entries.GetValueOrDefault(account.Key) == entry ? state : null;
+    }
+
+    internal static bool CanExitHolding(SupervisorAccountState prior, SupervisorAccountState fresh, SupervisorPosition position) =>
+        !fresh.Incomplete && (fresh.Account.Market == "OFuture" || fresh.StockOrdersVerified) && fresh.Account == prior.Account &&
+        fresh.Epoch == prior.Epoch && fresh.ConnectionGeneration == prior.ConnectionGeneration &&
+        fresh.TradeDay == prior.TradeDay && fresh.Positions.GetValueOrDefault(position.Symbol) == position &&
+        !fresh.Orders.Any(o => o.Symbol == position.Symbol && o.Remaining > 0);
 
     // Replace the entry so a queued routine read can never hold up preflight.
     internal async Task<(SupervisorAccountState State, Func<bool> StillCurrent, bool ReusedBalance)> PreflightAsync(
-        SupervisorAccount account, CancellationToken token, bool fastDemo = false)
+        SupervisorAccount account, CancellationToken token, bool fastDemo = false, bool exit = false)
     {
         var entry = new Entry();
         await entry.Gate.WaitAsync(token).ConfigureAwait(false);
@@ -37,7 +68,7 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
             var old = entries.GetValueOrDefault(account.Key);
             var recent = old?.Snapshot;
             var now = clock.GetUtcNow();
-            var reuse = fastDemo && account.Market == "Stock" &&
+            var reuse = !exit && fastDemo && account.Market == "Stock" &&
                 recent is { Incomplete: false, EntryRestricted: false, StockOrdersVerified: true, StockEquity: > 0 } &&
                 recent.Account == account && recent.Epoch == broker.Epoch && broker.CanSubmitScalp(account, recent.Epoch) &&
                 recent.ConnectionGeneration == broker.ConnectionGeneration && recent.ObservedAt <= now &&
@@ -47,6 +78,7 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
                 old!.Gate.CurrentCount != 0 && entries.TryUpdate(account.Key, entry, old);
             if (!reuse) entries[account.Key] = entry;
             var state = await (reuse ? broker.RecheckEntryAsync(recent!,token) :
+                exit ? broker.ReadRiskAccountAsync(account, token) :
                 broker.ReadAccountAsync(account, token)).ConfigureAwait(false);
             entry.Snapshot = state;
             bool Current() => entries.GetValueOrDefault(account.Key) == entry && state.Epoch == broker.Epoch &&
@@ -63,7 +95,7 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
     private static DateTime Day(DateTimeOffset at) => at.ToOffset(TimeSpan.FromHours(9)).Date;
 
     internal async Task<SupervisorAccountState> ReadAsync(SupervisorAccount account, CancellationToken token,
-        bool execution = false, bool unresolved = false)
+        bool execution = false, bool unresolved = false, bool agedFuture = false, string? riskCause = null)
     {
         while (true)
         {
@@ -83,6 +115,19 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
                     Day(last.ObservedAt) == Day(now) && last.ObservedAt <= now;
                 var idle = valid && !unresolved && !last!.Positions.Values.Any(p => p.LongQuantity != 0 || p.ShortQuantity != 0)
                     && !last.Orders.Any(o => o.Remaining > 0);
+                // Only a verified flat snapshot may defer an old unresolved order. New notices
+                // replace the entire entry. An active order, exposure or urgent wake always wins.
+                var retry = agedFuture && execution && unresolved && account.Market == "OFuture";
+                var flatRetry = retry && valid && last!.TradeDay != default && last.Positions.Count == 0 &&
+                    !last.Orders.Any(o => o.Remaining > 0);
+                if (flatRetry && now < entry.NextFlatCheck) return last!;
+                // Only suppress identical polls of an old entry with no working order.
+                // Never use this snapshot to submit an exit. Notices invalidate the entry.
+                if (riskCause != null && execution && unresolved && account.Market == "OFuture" &&
+                    valid && last!.Positions.Count > 0 && last.TradeDay != default &&
+                    !last.Orders.Any(o => o.Remaining > 0) && entry.RiskCause == riskCause &&
+                    now < entry.NextRiskCheck) return last;
+                if (!flatRetry && execution) entry.FlatChecks = 0;
                 // Concurrent callers can share a priority read that finished while waiting.
                 // Never promote a background refresh, stale session or unresolved order.
                 if (valid && !unresolved && entry.PriorityReads != beforeWait &&
@@ -99,6 +144,7 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
                     budget.CancelAfter(TimeSpan.FromSeconds(7));
                     state = await broker.ReadRoutineAccountAsync(account, budget.Token).ConfigureAwait(false);
                 }
+                else if (unresolved && !flatRetry) state = await broker.ReadRiskAccountAsync(account, token).ConfigureAwait(false);
                 else state = await broker.ReadAccountAsync(account, token).ConfigureAwait(false);
                 if (entries.GetValueOrDefault(account.Key) != entry && !(execution && unresolved)) continue;
                 if (state.Epoch != broker.Epoch || state.ConnectionGeneration != broker.ConnectionGeneration || state.Account.Key != account.Key ||
@@ -108,6 +154,19 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
                 // the full account read indefinitely. Never use this snapshot for orders.
                 if (entries.GetValueOrDefault(account.Key) != entry) return state with { Incomplete=true };
                 if (!idle) Interlocked.Increment(ref entry.PriorityReads);
+                entry.RiskCause = riskCause;
+                entry.NextRiskCheck = clock.GetUtcNow().AddSeconds(15);
+                if (retry && !state.Incomplete && !state.EntryRestricted && state.TradeDay != default &&
+                    state.Positions.Count == 0 && !state.Orders.Any(o => o.Remaining > 0))
+                {
+                    entry.NextFlatCheck = clock.GetUtcNow().AddSeconds(Math.Min(45, 3 << entry.FlatChecks));
+                    entry.FlatChecks = Math.Min(4, entry.FlatChecks + 1);
+                }
+                else
+                {
+                    entry.FlatChecks = 0;
+                    entry.NextFlatCheck = default;
+                }
                 entry.Failures = 0;
                 entry.RetryAt = default;
                 return entry.Snapshot = state;

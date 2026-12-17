@@ -59,6 +59,9 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
         }, System.Windows.Threading.DispatcherPriority.Normal, token).Task;
 
     public Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account, CancellationToken token) =>
+        ReadAccountCoreAsync(account, XingRequestPriority.Account, token);
+
+    public Task<SupervisorAccountState> ReadRiskAccountAsync(SupervisorAccount account, CancellationToken token) =>
         ReadAccountCoreAsync(account, XingRequestPriority.Order, token);
 
     public async Task<SupervisorAccountState> RecheckEntryAsync(SupervisorAccountState recent, CancellationToken token)
@@ -69,7 +72,7 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
             recent.ConnectionGeneration!=ConnectionGeneration || recent.TradeDay!=KoreaDay(clock.GetUtcNow()))
             throw new InvalidOperationException("모의 계좌 세션 변경");
         var (orders, verified) = await ReadStockOrdersAsync(account,Password(account),recent.TradeDay,epoch,
-            XingRequestPriority.Order,token).ConfigureAwait(false);
+            XingRequestPriority.Account,token).ConfigureAwait(false);
         CheckEpoch(epoch);
         // A new order/fill between the balance and this read invalidates the optimization.
         if (!verified || !recent.StockOrdersVerified ||
@@ -235,7 +238,8 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
         {
             var quantity = Integer(q, block, "BalQty", i);
             var symbol = Text(q, block, "IsuCodeVal", i);
-            if (quantity == 0 || symbol.Length == 0) return null;
+            if (quantity == 0) return null;
+            if (symbol.Length == 0) throw new InvalidOperationException("해외선물 잔고 종목 누락");
             var price = OptionalDecimal(q, block, "PchsPrc", i);
             return Text(q, block, "BnsTpCode", i) switch
             {
@@ -247,12 +251,74 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
         return (rows, NextBlockB(q));
     }
 
+    public async Task<FutureExecution[]> ReadFutureExecutionsAsync(SupervisorAccountState state, DateOnly date, CancellationToken token)
+    {
+        if (state.Account.Market != "OFuture" || date > state.TradeDay ||
+            state.ConnectionGeneration != ConnectionGeneration || state.Epoch != RequireEpoch())
+            throw new InvalidOperationException("해외선물 체결 대사 세션 변경");
+        var account = state.Account;
+        var password = Password(account);
+        var pages = await PagesAsync("CIDBQ02400", state.Epoch, (q, _) =>
+            XingTrInput.Set(q, "CIDBQ02400InBlock1", ("RecCnt", "1"), ("AcntNo", account.Number),
+                ("Pwd", password), ("IsuCodeVal", " "), ("QrySrtDt", DateKey(date)), ("QryEndDt", DateKey(date)),
+                ("ThdayTpCode", " "), ("OrdStatCode", "0"), ("BnsTpCode", "0"), ("QryTpCode", "2"),
+                ("OrdPtnCode", "00"), ("OvrsDrvtFnoTpCode", "A")),
+            q => ParseFutureExecutions(q, account, date), token, XingRequestPriority.Order).ConfigureAwait(false);
+        if (state.ConnectionGeneration != ConnectionGeneration) throw new InvalidOperationException("체결 대사 중 재접속");
+        return pages.SelectMany(page => page).Distinct().ToArray();
+    }
+
+    internal static (FutureExecution[] Rows, string? Continuation) ParseFutureExecutions(
+        IXAQueryService q, SupervisorAccount account, DateOnly date)
+    {
+        const string header = "CIDBQ02400OutBlock1", block = "CIDBQ02400OutBlock2";
+        var echo = Text(q, header, "AcntNo");
+        if (echo.Length == 0 || Text(q, header, "QrySrtDt") != DateKey(date) || Text(q, header, "QryEndDt") != DateKey(date))
+            throw new InvalidOperationException("해외선물 체결 조회 계좌 또는 기간 불일치");
+        RequireAccount(echo, account);
+        var fills = new List<FutureExecution>();
+        for (var i = 0; i < BlockCount(q, block); i++)
+        {
+            var qty = OptionalInteger(q, block, "ExecQty", i);
+            if (qty == 0) continue;
+            var number = Text(q, block, "OvrsFutsOrdNo", i).TrimStart('0');
+            var execution = Text(q, block, "OvrsFutsExecNo", i).TrimStart('0');
+            var symbol = Text(q, block, "IsuCodeVal", i);
+            var side = Text(q, block, "BnsTpCode", i);
+            if (Text(q, block, "OrdDt", i) != DateKey(date) || number.Length == 0 || execution.Length == 0 ||
+                symbol.Length == 0 || side is not ("1" or "2") ||
+                Text(q, block, "ExecBnsTpCode", i) is { Length: > 0 } execSide && execSide != side ||
+                Text(q, block, "OvrsDrvtExecIsuCode", i) is { Length: > 0 } execSymbol && execSymbol != symbol)
+                throw new InvalidOperationException("해외선물 체결 식별 정보 불일치");
+            fills.Add(new(date, number, execution, symbol, side == "2" ? SupervisorOrderSide.Buy : SupervisorOrderSide.Sell,
+                Integer(q, block, "OrdQty", i), Decimal(q, block, "OvrsDrvtOrdPrc", i), qty,
+                Decimal(q, block, "AbrdFutsExecPrc", i)));
+        }
+        return (fills.ToArray(), NextBlockB(q));
+    }
+
+    public async Task<SupervisorBrokerOrder[]> ReadPastOrdersAsync(SupervisorAccountState state, DateOnly date, CancellationToken token)
+    {
+        if (state.Account.Market != "OFuture" || date >= state.TradeDay ||
+            state.ConnectionGeneration != ConnectionGeneration || state.Epoch != RequireEpoch())
+            throw new InvalidOperationException("해외선물 주문 대사 계좌 또는 거래일 변경");
+        var rows = await ReadFutureOrdersAsync(state.Account, Password(state.Account), date, state.Epoch,
+            XingRequestPriority.Account, token).ConfigureAwait(false);
+        CheckEpoch(state.Epoch);
+        if (state.ConnectionGeneration != ConnectionGeneration)
+            throw new InvalidOperationException("해외선물 주문 대사 중 연결 변경");
+        return rows;
+    }
+
     private async Task<SupervisorBrokerOrder[]> ReadFutureOrdersAsync(SupervisorAccount account, string password,
         DateOnly date, long epoch, XingRequestPriority priority, CancellationToken token)
     {
         var pages = await PagesAsync("CIDBQ01800", epoch, (q, _) => PrepareFutureOrdersInput(q, account, password, date),
             q => ParseFutureOrdersPage(q, account, date), token, priority).ConfigureAwait(false);
-        return UniqueOrders(pages.SelectMany(page => page));
+        var rows = pages.SelectMany(page => page).ToArray();
+        if (rows.GroupBy(o => o.Number).Any(g => g.Distinct().Skip(1).Any()))
+            throw new InvalidOperationException("해외선물 주문번호별 조회 결과 불일치");
+        return UniqueOrders(rows);
     }
 
     internal static void PrepareFutureOrdersInput(IXAQueryService q, SupervisorAccount account, string password, DateOnly date) =>
@@ -272,11 +338,18 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
                 throw new InvalidOperationException("해외선물 주문 응답의 거래일이 일치하지 않습니다.");
             var symbol = Text(q, block, "IsuCodeVal", i);
             var number = Text(q, block, "OvrsFutsOrdNo", i);
-            var remaining = OptionalInteger(q, block, "UnercQty", i);
-            if ((symbol.Length == 0 || number.TrimStart('0').Length == 0) && remaining == 0) return null;
-            return Order(symbol, number, Text(q, block, "BnsTpCode", i), OptionalInteger(q, block, "OrdQty", i),
+            if (symbol.Length == 0 && number.TrimStart('0').Length == 0 && OptionalInteger(q, block, "UnercQty", i) == 0) return null;
+            var remaining = Integer(q, block, "UnercQty", i);
+            var row = Order(symbol, number, Text(q, block, "BnsTpCode", i), OptionalInteger(q, block, "OrdQty", i),
                 OptionalDecimal(q, block, "OvrsDrvtOrdPrc", i), remaining,
                 KoreaTime(date, Text(q, block, "OrdTime", i)));
+            return row == null ? null : row with
+            {
+                ConfirmedDay = TryParseDay(Text(q, block, "OrdDt", i)),
+                Executed = OptionalInteger(q, block, "ExecQty", i),
+                Cancelled = OptionalInteger(q, block, "CancQty", i),
+                Rejected = OptionalInteger(q, block, "RjtQty", i)
+            };
         }).OfType<SupervisorBrokerOrder>().ToArray();
         return (rows, NextBlockB(q));
     }
