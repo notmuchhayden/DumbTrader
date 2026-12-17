@@ -200,7 +200,7 @@ AI가 특정 종목의 최근 20개 거래 세션을 요구하고 DB에 17개가
 
 ## 7. TR 예산과 요청 병합
 
-현재 [스케줄러](../Services/XingTrQuerySchedulerService.cs)의 코드상 기본값은 최소 간격 1,100ms, 10분 창 200회, 대기열 256건, 연구 대기 16건, 주문용 대기 슬롯 16건이다. [MonitoringBudget](../Services/Monitoring/MonitoringResearch.cs)은 10분에 30회다. 이는 앱의 현재 제어값이며 증권사 허용량을 보장하지 않는다. **주문 대기 슬롯 확보와 실제 전송 여력 확보는 별개**다.
+현재 [스케줄러](../Services/XingTrQuerySchedulerService.cs)의 코드상 기본값은 최소 간격 1,100ms, 10분 창 200회, 대기열 256건, 연구 대기 16건, 주문용 대기 슬롯 16건이다. [MonitoringBudget](../Services/Monitoring/MonitoringResearch.cs)은 최근 10분에 60회다. 이는 앱의 현재 제어값이며 증권사 허용량을 보장하지 않는다. **주문 대기 슬롯 확보와 실제 전송 여력 확보는 별개**다.
 
 | 논리 순위 | 용도 | 기존 전송 분류 및 처리 |
 |---|---|---|

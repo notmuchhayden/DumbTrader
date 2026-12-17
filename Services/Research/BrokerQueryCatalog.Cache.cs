@@ -52,7 +52,7 @@ internal sealed partial class BrokerQueryCatalog
             if (!_pending.TryGetValue(key, out var pending))
             {
                 // Do not queue a broker job for a cache miss once this reader has no sends left.
-                if (cacheOnly) throw new XingQueryException("budget_exhausted", "보충 조회 한도 도달");
+                if (cacheOnly) throw new XingQueryException("budget_exhausted", MonitoringBudget.ExhaustedMessage);
                 if (_pending.Count >= MaxPendingReads)
                     throw new XingQueryException("busy", "증권사 조회 대기열이 가득 찼습니다.");
                 pending = new();
@@ -77,7 +77,8 @@ internal sealed partial class BrokerQueryCatalog
             lock (_cacheGate) return pending.Consumers.ToArray();
         }
         bool Authorized() => executor.SessionEpoch == key.Epoch && Consumers().Any(consumer => consumer.IsActive);
-        bool Reserve() => executor.SessionEpoch == key.Epoch && Consumers().Any(consumer => consumer.IsActive && consumer.Reserve());
+        bool Reserve() => executor.SessionEpoch == key.Epoch &&
+            ResearchQueryBudget.ReserveAny(Consumers().Where(c => c.IsActive).Select(c => c.Reserve));
         try
         {
             var result = await fetch(Reserve, Authorized, pending.Stop.Token).ConfigureAwait(false);

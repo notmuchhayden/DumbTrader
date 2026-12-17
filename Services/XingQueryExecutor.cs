@@ -438,7 +438,8 @@ public sealed class XingQueryExecutor : IDisposable
             catch (Exception error)
             {
                 page.Armed = false;
-                if (page.Result.TrySetException(AsQueryError(error, "prepare_error"))) Log(page, "prepare_error", error);
+                if (page.Result.TrySetException(AsQueryError(error, "prepare_error")))
+                    Log(page, error is XingQueryException { Code: "budget_exhausted" } ? "budget_exhausted" : "prepare_error", error);
                 // Leave completion of the occupied scheduler slot to the scheduler's send-failure path.
                 return -1;
             }

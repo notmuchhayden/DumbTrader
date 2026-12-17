@@ -37,7 +37,7 @@ internal sealed partial class MonitoringResearch
         else lines.Add("시장 구분 미확인 · 지수·순위 조회 보류");
         token.ThrowIfCancellationRequested();
         if (!read.Current()) return "Xing 연결 변경 · 예상값 재조회 필요";
-        if (_budget.Exhausted) lines.Add("보충 조회 한도 도달 · 10분 30건");
+        if (_budget.Exhausted) lines.Add(MonitoringBudget.ExhaustedMessage);
         return string.Join(Environment.NewLine, lines);
     }
 

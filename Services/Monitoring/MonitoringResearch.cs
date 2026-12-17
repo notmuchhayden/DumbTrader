@@ -7,6 +7,10 @@ namespace DumbTrader.Services;
 // the physical XAQuery send, after cache lookup and request coalescing.
 internal sealed class MonitoringBudget(TimeProvider clock)
 {
+    internal const int Limit = 60;
+    internal const int WindowMinutes = 10;
+    internal static string ExhaustedMessage =>
+        $"[모니터링] 과거 조회 예산 소진 ({Limit}/{Limit}건, 최근 {WindowMinutes}분)";
     private readonly Queue<DateTimeOffset> _sent = new();
 
     private bool Available(bool reserve)
@@ -14,8 +18,8 @@ internal sealed class MonitoringBudget(TimeProvider clock)
         lock (_sent)
         {
             var now = clock.GetUtcNow();
-            while (_sent.TryPeek(out var sent) && now - sent >= TimeSpan.FromMinutes(10)) _sent.Dequeue();
-            if (_sent.Count >= 30) return false;
+            while (_sent.TryPeek(out var sent) && now - sent >= TimeSpan.FromMinutes(WindowMinutes)) _sent.Dequeue();
+            if (_sent.Count >= Limit) return false;
             if (reserve) _sent.Enqueue(now);
             return true;
         }
@@ -23,9 +27,10 @@ internal sealed class MonitoringBudget(TimeProvider clock)
 
     internal bool Exhausted => !Available(false);
     internal bool Reserve() => Available(true);
+    internal bool ReservePage() => Reserve() ? true : throw new XingQueryException("budget_exhausted", ExhaustedMessage);
     internal int Remaining
     {
-        get { lock (_sent) return Available(false) ? 30 - _sent.Count : 0; }
+        get { lock (_sent) return Available(false) ? Limit - _sent.Count : 0; }
     }
 }
 
@@ -51,7 +56,7 @@ internal sealed partial class MonitoringResearch(BrokerQueryCatalog catalog, Tim
         {
             token.ThrowIfCancellationRequested();
             var status = !Current() ? "Xing 연결 변경" :
-                budget.Exhausted || Sources.Any(s => s.Reason == "budget_exhausted") ? "보충 조회 한도 도달 · 10분 30건" :
+                budget.Exhausted || Sources.Any(s => s.Reason == "budget_exhausted") ? MonitoringBudget.ExhaustedMessage :
                 stage ?? (Sources.Any(s => s.Partial || s.Quality != "ok") ? "조회값 · 일부 미확인" : "조회값");
             return Frame with
             {
@@ -85,14 +90,14 @@ internal sealed partial class MonitoringResearch(BrokerQueryCatalog catalog, Tim
                 BrokerQueryResult result;
                 if (query == null)
                     result = await queries.ReadMonitoringAsync(code, target, minutes == 1440 ? 5 : minutes,
-                        budget.Reserve, Current, token, cacheOnly: budget.Exhausted).ConfigureAwait(false);
+                        budget.ReservePage, Current, token, cacheOnly: budget.Exhausted).ConfigureAwait(false);
                 else
                 {
                     string Date(int delta) => today.AddDays(delta).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                     var input = new BrokerQueryInput(item.Id, code is "t8410" or "t1702" ? Date(-30) : null,
                         code == "t8410" ? Date(0) : code == "t1702" ? Date(-1) : null,
                         code is "t8412" or "o3103" ? minutes.ToString(CultureInfo.InvariantCulture) : category);
-                    result = await queries.RunAsync(query, BrokerQueryCatalog.Version, input, budget.Reserve, token, Current,
+                    result = await queries.RunAsync(query, BrokerQueryCatalog.Version, input, budget.ReservePage, token, Current,
                         cacheOnly: budget.Exhausted)
                         .ConfigureAwait(false);
                 }
@@ -152,7 +157,7 @@ internal sealed partial class MonitoringResearch(BrokerQueryCatalog catalog, Tim
         if (marketData?.Mode(refresh.Target)==MarketMode.Enabled && zone!=null)
         {
             var result = await marketData.GetBarsAsync(new(refresh.Target,refresh.Frame.IntervalMinutes,40),
-                new(MarketUse.Chart,clock.GetUtcNow(),Reserve:_budget.Reserve,Authorized:refresh.Current,
+                new(MarketUse.Chart,clock.GetUtcNow(),Reserve:_budget.ReservePage,Authorized:refresh.Current,
                     Lifetime:refresh.Token),refresh.Token).ConfigureAwait(false);
             // Database-only prices have their own display path. They must never enter
             // the supervisor's evidence snapshot as a newly received observation.

@@ -76,7 +76,8 @@ internal sealed class BackfillCoordinator(XingQueryExecutor archive, TimeProvide
                 pending.Consumers.Add(waiter);
                 Waiter[] Subscribers() { lock (_gate) return pending.Consumers.ToArray(); }
                 pending.Work = Task.Run(() => LoadAsync(item,key.Minutes,key.From,key.To,epoch,save,
-                    () => Subscribers().Any(w=>w.Active),() => Subscribers().Any(w=>w.Active && w.Reserve()),
+                    () => Subscribers().Any(w=>w.Active),
+                    () => ResearchQueryBudget.ReserveAny(Subscribers().Where(w => w.Active).Select(w => w.Reserve)),
                     pending.Stop.Token));
             }
             else

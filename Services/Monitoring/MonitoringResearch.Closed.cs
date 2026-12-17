@@ -41,7 +41,7 @@ internal sealed partial class MonitoringResearch
     private async Task<MonitoringResearchSnapshot> ClosedStockAsync(Refresh refresh, SupervisorInstrument item,
         int minutes, DateTimeOffset now, string[]? metrics, CancellationToken token)
     {
-        var context = new MarketReadContext(MarketUse.Chart,now,Reserve:_budget.Reserve,Authorized:refresh.Current,Lifetime:token);
+        var context = new MarketReadContext(MarketUse.Chart,now,Reserve:_budget.ReservePage,Authorized:refresh.Current,Lifetime:token);
         var q = new BarQuery(item,minutes);
         var target = await marketData!.LastCloseAsync(q,now,token).ConfigureAwait(false);
         var bars = await marketData!.GetBarsAsync(q,context,token).ConfigureAwait(false);
@@ -60,7 +60,7 @@ internal sealed partial class MonitoringResearch
             refresh.Frame=refresh.Frame with { Program=Points(await refresh.Read("t1637").ConfigureAwait(false),"svalue") };
         refresh.Notes.Add("날짜 없는 수급·체결은 저장 이력만 표시합니다.");
         var snapshot = refresh.Snapshot();
-        return snapshot with { Status = _budget.Exhausted ? "보충 조회 한도 도달 · 저장 이력" :
+        return snapshot with { Status = _budget.Exhausted ? MonitoringBudget.ExhaustedMessage + " · 저장 이력" :
             bars.Reason=="StorageError" || !bars.Persisted ? "저장 실패" :
             bars.Status==MarketStatus.Complete ? "정규장 외 · 저장 자료" : "정규장 외 · 일부 이력 부족",
             MarketSummary = "KRX 정규장 외" };

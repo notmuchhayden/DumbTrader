@@ -42,8 +42,7 @@ internal sealed partial class CodexSupervisorAnalyst
         var timeout = TimeSpan.FromSeconds(3);
         budget.CancelAfter(timeout);
         var snapshots = new ConcurrentDictionary<(string Id, int Minutes), BarSnapshot>();
-        var sends = 0;
-        bool ReserveBar() => Interlocked.Increment(ref sends) <= 2 && reserve();
+        var sends = new ResearchQueryBudget("AI 분봉 사전 수집", ResearchQueryBudget.PrefetchLimit, reserve);
         async ValueTask Read((SupervisorInstrument Item, int Minutes) target, bool remote, CancellationToken ct,
             Guid? pairId = null)
         {
@@ -52,7 +51,7 @@ internal sealed partial class CodexSupervisorAnalyst
             try
             {
                 var result = await service.GetBarsAsync(new(item, minutes, 21) { MinutePairId = pairId },
-                    new(remote ? MarketUse.LiveAnalysis : MarketUse.LocalOnly, now, Reserve: ReserveBar,
+                    new(remote ? MarketUse.LiveAnalysis : MarketUse.LocalOnly, now, Reserve: sends.Reserve,
                         Authorized: current, Lifetime: ct), ct).ConfigureAwait(false);
                 var live = feed?.AnalysisBars(item, minutes, epoch, now) ?? [];
                 var bars = result.Items.Where(b => b.Valid && !b.DateOnly && b.ClosedUtc <= now &&
@@ -82,7 +81,7 @@ internal sealed partial class CodexSupervisorAnalyst
             if (service.BackfillEnabled && scheduler != null)
             {
                 static string BarCode(SupervisorInstrument item) => item.Market == "Stock" ? "t8412" : "o3103";
-                var missing = new List<(SupervisorInstrument Item, int Minutes)>(2);
+                var missing = new List<(SupervisorInstrument Item, int Minutes)>(ResearchQueryBudget.PrefetchLimit);
                 foreach (var target in targets)
                 {
                     if (snapshots.ContainsKey((target.Item.Id, target.Minutes))) continue;
@@ -92,7 +91,7 @@ internal sealed partial class CodexSupervisorAnalyst
                     if (estimate == TimeSpan.Zero) continue;
                     if (estimate > timeout) timeout = estimate;
                     missing.Add(target);
-                    if (missing.Count == 2) break;
+                    if (missing.Count == ResearchQueryBudget.PrefetchLimit) break;
                 }
                 if (timeout > TimeSpan.FromSeconds(3))
                 {
@@ -100,15 +99,13 @@ internal sealed partial class CodexSupervisorAnalyst
                     if (remaining <= TimeSpan.Zero) budget.Cancel();
                     else budget.CancelAfter(remaining);
                 }
-                if (missing.Count == 2 && missing[0].Item.Id == missing[1].Item.Id)
+                await Parallel.ForEachAsync(missing.GroupBy(p => p.Item.Id), parallel, async (group, ct) =>
                 {
-                    // Save the full 1m page before the 5m read checks local coverage.
-                    var pairId = Guid.NewGuid();
-                    await Read(missing[0], true, budget.Token, pairId).ConfigureAwait(false);
-                    await Read(missing[1], true, budget.Token, pairId).ConfigureAwait(false);
-                }
-                else
-                    await Parallel.ForEachAsync(missing, parallel, (p, ct) => Read(p, true, ct)).ConfigureAwait(false);
+                    // Targets are ordered 1m then 5m so each symbol can reuse its first page.
+                    Guid? pairId = group.Count() > 1 ? Guid.NewGuid() : null;
+                    foreach (var target in group)
+                        await Read(target, true, ct, pairId).ConfigureAwait(false);
+                }).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (budget.IsCancellationRequested && !token.IsCancellationRequested) { }

@@ -276,7 +276,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
             foreach (var key in _slots.Keys.Where(k => k.Epoch != account.Epoch)) _slots.TryRemove(key, out _);
             if (initialWanted.Count > claimed.Count) feed?.TrackAnalysis(wantedInstruments, began.AddMinutes(6));
             foreach (var id in initialWanted) claimed.TryAdd(id, 0);
-            var reads = 0;
+            var reads = new ResearchQueryBudget("AI 분석", ResearchQueryBudget.AnalysisLimit);
             var groups = AnalysisGroups(initialWanted, account, universe, initialMovers, regular);
             var ordered = groups.SelectMany(g => g).Where(universe.Instruments.ContainsKey)
                 .Select(id => universe.Instruments[id]).ToArray();
@@ -304,13 +304,9 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
             var cacheHits = 0;
             bool Reserve()
             {
-                while (!token.IsCancellationRequested && StillSameSession())
-                {
-                    var used = Volatile.Read(ref reads);
-                    if (spike || used >= 5) return false;
-                    if (Interlocked.CompareExchange(ref reads, used + 1, used) == used) return true;
-                }
-                return false;
+                if (token.IsCancellationRequested || !StillSameSession()) return false;
+                if (spike) throw new XingQueryException("budget_exhausted", "[AI 가격 급변 분석] 추가 조회 비활성화");
+                return reads.Reserve();
             }
             void CountResult(BrokerQueryResult result)
             {
@@ -720,7 +716,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                                 && kstTime.TimeOfDay >= TimeSpan.FromHours(9) && kstTime.TimeOfDay < TimeSpan.FromHours(15.5) ? "정규장 시간대" : "정규장 외 시간대")
                                 : $"KST {localHour / 6 * 6:00}~{localHour / 6 * 6 + 6:00}시";
                             store.SaveOpportunities(cohort.Where(i => basicPicks.ContainsKey(i.Id) && decisions.ContainsKey(i.Id)).Select(i => new ResearchOpportunity(sessionId.ToString("N") + "/" + i.Id, account.Account.Key,
-                                i, began, session, settings.Model, effort, round + 1, reads, cacheHits,
+                                i, began, session, settings.Model, effort, round + 1, reads.Used, cacheHits,
                                 market == "Stock" ? settings.StockCosts : settings.Costs,
                                 Arm(basicPicks[i.Id].Pick, basicPicks[i.Id].At), Arm(decisions[i.Id].Selection, finished))
                             {

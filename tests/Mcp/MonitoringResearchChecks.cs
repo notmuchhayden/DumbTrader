@@ -39,11 +39,28 @@ internal static class MonitoringResearchChecks
         var budget = new MonitoringBudget(clock);
         var accepted = 0;
         Parallel.For(0, 80, _ => { if (budget.Reserve()) Interlocked.Increment(ref accepted); });
-        Require(accepted == 30 && budget.Exhausted, "one physical quota across simultaneous readers");
+        Require(accepted == 60 && budget.Exhausted, "one physical quota across simultaneous readers");
+        static void CheckDenied(Func<bool> reserve, string expected)
+        {
+            try { reserve(); }
+            catch (XingQueryException error) when (error.Code == "budget_exhausted" && error.Message == expected) { return; }
+            throw new Exception("Unexpected budget denial: " + expected);
+        }
+        CheckDenied(budget.ReservePage, "[모니터링] 과거 조회 예산 소진 (60/60건, 최근 10분)");
+        var analysis = new ResearchQueryBudget("AI 분석", ResearchQueryBudget.AnalysisLimit);
+        var prefetch = new ResearchQueryBudget("AI 분봉 사전 수집", ResearchQueryBudget.PrefetchLimit, analysis.Reserve);
+        for (int i = 0; i < 4; i++) Require(prefetch.Reserve(), "four prefetch pages");
+        CheckDenied(prefetch.Reserve, "[AI 분봉 사전 수집] 조회 예산 소진 (4/4건)");
+        Require(analysis.Used == 4 && ResearchQueryBudget.ReserveAny([prefetch.Reserve, analysis.Reserve])
+            && analysis.Used == 5, "merged send charged to one eligible caller");
+        for (int i = 0; i < 5; i++) Require(analysis.Reserve(), "shared analysis allowance");
+        var other = new ResearchQueryBudget("AI 분봉 사전 수집", ResearchQueryBudget.PrefetchLimit, analysis.Reserve);
+        CheckDenied(() => ResearchQueryBudget.ReserveAny([other.Reserve, analysis.Reserve]), "[AI 분석] 조회 예산 소진 (10/10건)");
+        Require(other.Used == 0 && analysis.Used == 10, "rejected pages consume no credit");
         clock.Now = clock.Now.AddSeconds(599);
         Require(!budget.Reserve(), "sliding budget before expiry");
         clock.Now = clock.Now.AddSeconds(1);
-        Require(budget.Reserve() && budget.Remaining == 29, "rolling ten-minute release");
+        Require(budget.Reserve() && budget.Remaining == 59, "rolling ten-minute release");
 
         var index = new Row { ["highjo"] = "38", ["lowjo"] = "50", ["unchgjo"] = "12",
             ["upjo"] = "4", ["downjo"] = "5", ["uprate"] = "42" };
@@ -106,11 +123,12 @@ internal static class MonitoringResearchChecks
         {
             var session = DispatchProxy.Create<IXASessionService, XingQueryChecks.SessionProxy>();
             var broker = new XingQueryChecks.FakeBroker();
+            var log = new LoggingService();
             using var executor = await dispatcher.InvokeAsync(() => new XingQueryExecutor(new XingTrQuerySchedulerService(),
-                session, new LoggingService(), dispatcher, broker.CreateQuery)).Task;
+                session, log, dispatcher, broker.CreateQuery)).Task;
             var catalog = new BrokerQueryCatalog(executor, TimeProvider.System);
             var budget = new MonitoringBudget(TimeProvider.System);
-            Task<BrokerQueryResult> Sector() => catalog.ReadMonitoringAsync("t1516", "013", 5, budget.Reserve, () => true, token);
+            Task<BrokerQueryResult> Sector() => catalog.ReadMonitoringAsync("t1516", "013", 5, budget.ReservePage, () => true, token);
             var first = Sector();
             var other = Sector();
             var sent = await broker.NextAsync(token);
@@ -129,7 +147,17 @@ internal static class MonitoringResearchChecks
                 next.Query.Respond("t1516OutBlock1", new() { ["shcode"] = "005930", ["diff"] = "3" });
             }).Task;
             Require((await first).Rows.Count == 2 && (await other).Status == "ok" && (await Sector()).Source == "xing_cache" &&
-                budget.Remaining == 28 && !broker.TryTake(), "page budget counts actual sends after merging and caching");
+                budget.Remaining == 58 && !broker.TryTake(), "page budget counts actual sends after merging and caching");
+            while (budget.Reserve()) { }
+            try
+            {
+                await catalog.ReadMonitoringAsync("t1516", "014", 5, budget.ReservePage, () => true, token);
+                throw new Exception("Exhausted monitoring page was accepted");
+            }
+            catch (XingQueryException ex) when (ex.Code == "budget_exhausted" && ex.Message == MonitoringBudget.ExhaustedMessage) { }
+            await dispatcher.InvokeAsync(() => Require(!broker.TryTake() && log.Logs.Any(line =>
+                line.Contains("t1516") && line.Contains("budget_exhausted") && line.Contains(MonitoringBudget.ExhaustedMessage)),
+                "named budget in TR log without a broker send")).Task;
 
             var research = new MonitoringResearch(catalog, TimeProvider.System);
             var rejected = await research.AuctionAsync(new(Future, "OFuture", "NQH27", "테스트", "CME", "2027-03"), token);
@@ -175,7 +203,7 @@ internal static class MonitoringResearchChecks
         // Leave five sends without making the scheduler wait through 25 unrelated requests.
         var budget = (MonitoringBudget)typeof(MonitoringResearch)
             .GetField("_budget", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(research)!;
-        for (var i = 0; i < 25; i++) Require(budget.Reserve(), "prefill monitoring budget");
+        for (var i = 0; i < MonitoringBudget.Limit - 5; i++) Require(budget.Reserve(), "prefill monitoring budget");
 
         async Task Reply(string code, Dictionary<string, string> row, string? symbol = null)
         {
@@ -196,7 +224,7 @@ internal static class MonitoringResearchChecks
         await Reply("t1302", new() { ["chetime"] = "101500", ["msvolumetm"] = "30", ["mdvolumetm"] = "50", ["close"] = "2" });
         await Reply("t1637", new() { ["shcode"] = stock.Symbol, ["date"] = "20261120", ["time"] = "101600", ["svalue"] = "-7" });
         var friday = await read.WaitAsync(token);
-        Require(budget.Exhausted && friday.Bars.Length == 1 && friday.Index is [{ Value: 2500 }] &&
+        Require(budget.Exhausted && friday.Status == MonitoringBudget.ExhaustedMessage && friday.Bars.Length == 1 && friday.Index is [{ Value: 2500 }] &&
             friday.Program is [{ Value: -7 }] && !broker.TryTake(), "charts before diagnostics with five sends left");
 
         clock.Now = clock.Now.AddSeconds(2);
