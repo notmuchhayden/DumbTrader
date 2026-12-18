@@ -51,6 +51,40 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
     private readonly ConcurrentDictionary<string, DateTimeOffset> _analyzed = new();
     private readonly ConcurrentDictionary<string, byte> _analyzingAccounts = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, SupervisorAccountState> _lastAccountStates = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, FeedExposure> _feedExposure = new(StringComparer.Ordinal);
+
+    // Only for subscriptions. Never supply a cached position to order sizing or execution.
+    internal sealed record FeedExposure(long Epoch, DateTimeOffset At, HashSet<string> Holdings,
+        HashSet<string> Pending, SupervisorInstrument[] Items)
+    {
+        internal static FeedExposure Update(FeedExposure? prior, SupervisorAccountState state, SupervisorUniverse scan)
+        {
+            if (prior?.Epoch != state.Epoch) prior = null;
+            if (prior != null && prior.At > state.ObservedAt) return prior;
+            var holdings = state.Positions.Values.Where(p => p.LongQuantity > 0 || p.ShortQuantity > 0)
+                .Select(p => p.Symbol).ToHashSet();
+            var pending = state.Orders.Where(o => o.Remaining > 0).Select(o => o.Symbol).ToHashSet();
+            if (prior != null)
+            {
+                if (state.Incomplete) holdings.UnionWith(prior.Holdings);
+                if (state.Incomplete || state.Account.Market == "Stock" && !state.StockOrdersVerified)
+                    pending.UnionWith(prior.Pending);
+            }
+            var items = holdings.Count == 0 && pending.Count == 0 ? [] :
+                scan.Instruments.Values.Concat(prior?.Items ?? [])
+                    .Where(i => i.Market == state.Account.Market && (holdings.Contains(i.Symbol) || pending.Contains(i.Symbol)))
+                    .DistinctBy(i => i.Symbol).ToArray();
+            return new(state.Epoch,state.ObservedAt,holdings,pending,items);
+        }
+    }
+
+    private void RememberAccount(SupervisorAccountState state, SupervisorUniverse scan)
+    {
+        var key = state.Account.Key;
+        _feedExposure.AddOrUpdate(key, _ => FeedExposure.Update(null,state,scan),
+            (_,prior) => FeedExposure.Update(prior,state,scan));
+        _lastAccountStates[key] = state;
+    }
     private readonly ConcurrentDictionary<string, (DateTimeOffset At, double Price)> _tradeBaselines = new();
 
     private Settings _settings = new([], null, false, null);
@@ -392,7 +426,8 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             _requestedBars.Clear();
         }
         _feedCoordinator?.ClearResearch();
-        _feedCoordinator?.SyncActiveInstruments([]);
+        if (IsCurrent(Volatile.Read(ref _settings))) _feedCoordinator?.RetainProtected();
+        else _feedCoordinator?.SyncActiveInstruments([]);
         NotifyStateChanged();
     }
 
@@ -650,9 +685,10 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                                 foreach (var key in _limitCandidates.Where(p=>p.Value<=now).Select(p=>p.Key))
                                     _limitCandidates.TryRemove(key,out _);
                                 var nearLimit = universe.Instruments.Values.Where(i=>i.Market=="Stock" &&
-                                    _limitCandidates.ContainsKey(i.Symbol)).Take(5);
-                                _feedCoordinator?.Explore(scalpMarkets,nearLimit.Concat(universe.Candidates
-                                    .OrderByDescending(c=>c.ChangePercent).Select(c=>c.Instrument)));
+                                    _limitCandidates.ContainsKey(i.Symbol) && scalpMarkets.Contains(i.Market))
+                                    .OrderBy(i => i.Id,StringComparer.Ordinal).Take(5);
+                                _feedCoordinator?.Explore(scalpMarkets,nearLimit.Concat(
+                                    MarketFeedCoordinator.RankCandidates(universe.Candidates)));
                                 foreach (var account in due)
                                 {
                                     if (!IsAnalysisCurrent(config)) break;
@@ -696,7 +732,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         try
         {
             var state = await _accounts.ReadAsync(account, token).ConfigureAwait(false);
-            _lastAccountStates[account.Key] = state;
+            RememberAccount(state,universe);
             lock (_settingsGate)
             {
                 if (!IsAnalysisCurrent(config)) return;
@@ -796,6 +832,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 if (IsCurrent(config) && universe is not null)
                 {
                     var feedTargets = new List<SupervisorInstrument>();
+                    var decisions = new MarketFeedCoordinator.FeedDecisions();
                     foreach (var account in config.Accounts.OrderByDescending(a =>
                         !_lastAccountStates.TryGetValue(a.Key, out var prior) || prior.Positions.Count != 0 ||
                         prior.Orders.Any(o => o.Remaining > 0) || _store.HasUnresolvedOrder(a.Key)))
@@ -803,12 +840,28 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                         if (!IsCurrent(config)) break;
                         var gate = AccountLock(account.Key);
                         await gate.WaitAsync(token).ConfigureAwait(false);
-                        try { feedTargets.AddRange(await ProcessAccountAsync(config, universe, account, token).ConfigureAwait(false)); }
+                        try { feedTargets.AddRange(await ProcessAccountAsync(config, universe, account, decisions, token).ConfigureAwait(false)); }
                         finally { gate.Release(); }
                     }
                     if (!IsCurrent(config)) continue;
+                    var required = new HashSet<string>();
+                    foreach (var account in config.Accounts)
+                    {
+                        required.UnionWith(_store.UnresolvedOrders(account.Key).Select(o => o.InstrumentId));
+                        if (!_feedExposure.TryGetValue(account.Key,out var exposure) || exposure.Epoch != config.Epoch) continue;
+                        foreach (var item in exposure.Items.Where(i => !IsManual(i)))
+                        {
+                            required.Add(item.Id);
+                            if (!feedTargets.Any(i => i.Id == item.Id)) feedTargets.Add(item);
+                        }
+                    }
+                    foreach (var item in feedTargets)
+                        if (_watches.TryGetValue((item.Market,item.Symbol),out var watch) &&
+                            (watch.Protecting || watch.PendingEntry)) required.Add(item.Id);
+                    foreach (var id in required.Except(feedTargets.Select(i => i.Id)).ToArray())
+                        if (universe.Instruments.TryGetValue(id,out var item) && !IsManual(item)) feedTargets.Add(item);
+                    _feedCoordinator?.SyncActiveInstruments(feedTargets,required,decisions);
                     SyncWatches(config,feedTargets);
-                    _feedCoordinator?.SyncActiveInstruments(feedTargets);
                     NotifyStateChanged();
                 }
                 else if (config.Accounts.Length > 0 && !IsCurrent(config))
@@ -926,7 +979,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
     }
 
     private async Task<SupervisorInstrument[]> ProcessAccountAsync(Settings config, SupervisorUniverse universe, SupervisorAccount account,
-        CancellationToken token)
+        MarketFeedCoordinator.FeedDecisions decisions, CancellationToken token)
     {
         var activeForFeed = new List<SupervisorInstrument>();
         try
@@ -954,7 +1007,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             var state = cached ?? await _accounts.ReadAsync(account, token, execution: true,
                 unresolved: force, agedFuture: aged, riskCause: riskCause).ConfigureAwait(false);
             var newSnapshot = !ReferenceEquals(state, _lastAccountStates.GetValueOrDefault(account.Key));
-            _lastAccountStates[account.Key] = state;
+            RememberAccount(state,universe);
             if (future && force && newSnapshot)
                 RiskLog(account.Key, "계좌 조회", $"{cause} · 미확정 {unresolved.Length}건 · 보유 {state.Positions.Count}종목 · 미체결 {state.Orders.Count(o => o.Remaining > 0)}건");
             if (unresolved.Length > 0 && !state.Incomplete && newSnapshot)
@@ -964,7 +1017,14 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             var killSwitch = _orderManager.IsKillSwitchActive(state, risk);
 
             var plans = _store.Plans(account.Key).ToDictionary(row => row.Selection.InstrumentId);
-            foreach (var p in plans.Values) UpdateRecheck(config,account,p,universe);
+            foreach (var p in plans.Values)
+            {
+                UpdateRecheck(config,account,p,universe);
+                var recheck = HasRecheck(config,account,p);
+                if (!p.Omitted && config.Analysis is { } run && p.IssuedAt >= run.StartedAt &&
+                    CurrentProfile(p,account.Market) && (recheck || p.ExpiresAt > _clock.GetUtcNow()))
+                    decisions.Add(p.Selection,recheck);
+            }
             var assignments = _store.Assignments(account.Key).ToDictionary(row => row.InstrumentId);
             var positions = universe.Instruments.Values.Where(row => row.Market == account.Market &&
                 state.Positions.ContainsKey(row.Symbol)).Select(row => row.Id);
@@ -1501,7 +1561,9 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                         "일일 손실 한도 도달", quote.LastPrice);
                     return;
                 }
-                _lastAccountStates[key.Key] = account = fresh;
+                account = fresh;
+                if (LatestScan is { } scan) RememberAccount(fresh,scan);
+                else _lastAccountStates[key.Key] = fresh;
                 if (signal != null)
                 {
                     if (await ConfirmSignalAsync(signal, token).ConfigureAwait(false) is not { } latest) return;

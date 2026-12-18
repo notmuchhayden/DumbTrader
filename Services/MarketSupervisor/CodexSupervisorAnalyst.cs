@@ -169,6 +169,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
             .Concat(marketCandidates.OrderByDescending(row => Math.Abs(row.ChangePercent ?? 0)).Take(10))
             .Concat(marketCandidates.OrderByDescending(row => row.VolumeSurgePercent ?? 0).Take(8))
             .Concat(marketCandidates.OrderByDescending(row => row.Volume ?? 0).Take(8))
+            .Concat(marketCandidates.Where(row => regular && feed?.IsSelected(row.Instrument) == true))
             .DistinctBy(row => row.Instrument.Id)
             .ToDictionary(row => row.Instrument.Id, StringComparer.Ordinal);
 

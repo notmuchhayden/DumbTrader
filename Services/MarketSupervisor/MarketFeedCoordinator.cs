@@ -68,17 +68,24 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
 
     internal void RefreshWatchlists()
     {
-        Explore(_scalpMarkets, _exploring.Values);
         SyncActiveInstruments(null);
     }
 
     private SupervisorInstrument[] _active = [];
     internal void ClearResearch()
     {
-        Explore([],[]);
         _interest.Clear();
         _analysisInterest.Clear();
+        lock (_subscriptionGate) _decisions = new();
+        Explore([],[]);
         // Keep current-session market data when only the analysis settings change.
+    }
+
+    internal void RetainProtected()
+    {
+        SupervisorInstrument[] remaining;
+        lock (_subscriptionGate) remaining = _active.Where(i => _protectedIds.Contains(i.Id)).ToArray();
+        SyncActiveInstruments(remaining);
     }
 
     internal void RetainMarkets(IReadOnlySet<string> markets)
@@ -168,7 +175,13 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
         }
     }
 
-    public void SyncActiveInstruments(IEnumerable<SupervisorInstrument>? activeInstruments)
+    internal bool IsSelected(SupervisorInstrument item)
+    {
+        lock (_subscriptionGate) return _subscribed.ContainsKey(item.Id);
+    }
+
+    public void SyncActiveInstruments(IEnumerable<SupervisorInstrument>? activeInstruments, HashSet<string>? protectedIds = null,
+        FeedDecisions? decisions = null)
     {
         if (_disposed) return;
 
@@ -183,12 +196,20 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
             foreach (var row in _analysisInterest.Where(p => p.Value.Until <= _clock.GetUtcNow() || !Eligible(p.Value.Item)))
                 _analysisInterest.TryRemove(row);
             if (_stockFeed is null && _futureFeed is null) return;
-            var primary = _active.DistinctBy(i=>i.Id).ToDictionary(i=>i.Id,StringComparer.Ordinal);
-            var extras = _analysisInterest.Values.Select(v => v.Item).Concat(targets)
-                .Where(i=>!primary.ContainsKey(i.Id)).DistinctBy(i=>i.Id);
-            if (_scalpMarkets.Length > 0)
-                extras = extras.Take(Math.Max(0,OptionalCapacity-primary.Count-_exploring.Count));
-            var desired = primary.Values.Concat(extras).ToDictionary(i=>i.Id,StringComparer.Ordinal);
+            if (decisions != null) _decisions = decisions;
+            if (protectedIds != null) _protectedIds = protectedIds;
+            else if (activeInstruments != null) _protectedIds.IntersectWith(_active.Select(i => i.Id));
+            var desired = SelectTargets(_active, _analysisInterest.Values.Select(v => v.Item),
+                _scouts.Where(i => _scalpMarkets.Contains(i.Market) && Eligible(i)), targets, _protectedIds, _rank, _decisions)
+                .ToDictionary(i => i.Id,StringComparer.Ordinal);
+            foreach (var (key,item) in _exploring)
+                if (!_scalpMarkets.Contains(item.Market) || !desired.ContainsKey(item.Id))
+                {
+                    _exploring.TryRemove(key,out _);
+                    _liveMovers.TryRemove(item.Id,out _);
+                }
+            foreach (var item in desired.Values.Where(i => _scalpMarkets.Contains(i.Market)))
+                _exploring[(item.Market,item.Symbol)] = item;
             var now = _clock.GetUtcNow();
             toAdd = desired.Values.Where(i => !_subscribed.ContainsKey(i.Id) &&
                 _failures.GetValueOrDefault(i.Id).Retry <= now).ToArray();
@@ -278,7 +299,6 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
                 }
                 lock (_subscriptionGate) _failures.Remove(item.Id);
             }
-            lock (_subscriptionGate) Interlocked.Exchange(ref _registered,_subscribed.Count);
         }
 
         var dispatcher = Application.Current?.Dispatcher;

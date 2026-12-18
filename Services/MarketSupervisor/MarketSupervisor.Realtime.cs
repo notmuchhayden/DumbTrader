@@ -511,7 +511,8 @@ internal sealed partial class MarketSupervisor
             if (!w.Protecting && !IsAnalysisCurrent(config) || !Attached(w) || !active.Any(i => i.Id == w.Item.Id))
                 _watches.TryRemove(new KeyValuePair<(string,string),Watch>(key,w));
         var stocks = _watches.Values.Where(w => w.Item.Market == "Stock").Select(w => w.Item)
-            .Concat(active.Where(i=>i.Market=="Stock" && Profile("Stock").Horizon=="Scalp")).DistinctBy(i=>i.Id).ToArray();
+            .Concat(active.Where(i=>i.Market=="Stock" && Profile("Stock").Horizon=="Scalp")).DistinctBy(i=>i.Id)
+            .Where(i => _feedCoordinator?.IsSelected(i) != false).ToArray();
         var futures = _watches.Values.Any(w => w.Item.Market == "OFuture");
         if (_broker is XingSupervisorBroker)
             _controls.Sync(config.Epoch ?? -1,stocks,futures || active.Any(i => i.Market == "OFuture" &&

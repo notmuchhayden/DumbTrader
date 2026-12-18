@@ -463,6 +463,26 @@ internal static class ScalpingChecks
 
     private static void CheckSubscriptions(Clock clock)
     {
+        foreach (var (market,longQty,shortQty) in new[] { ("Stock",3,0), ("OFuture",1,0), ("OFuture",0,2) })
+        {
+            var item = Stock with { Market=market,Id=market + "/held" };
+            var account = Account with { Market=market };
+            var scan = new SupervisorUniverse(new Dictionary<string,SupervisorInstrument> { [item.Id]=item },[],"");
+            var emptyScan = new SupervisorUniverse(new Dictionary<string,SupervisorInstrument>(),[],"");
+            var held = new SupervisorAccountState(account,1,clock.Now,new Dictionary<string,SupervisorPosition>
+                { [item.Symbol] = new(item.Symbol,longQty,shortQty,0,100) },[]);
+            var exposure = MarketSupervisor.FeedExposure.Update(null,held,scan);
+            var missing = held with { Positions=new Dictionary<string,SupervisorPosition>(),
+                ObservedAt=clock.Now.AddSeconds(1), Incomplete=true };
+            exposure = MarketSupervisor.FeedExposure.Update(exposure,missing,emptyScan);
+            Check(exposure.Items.Single() == item,"keep holding on partial balance and missing master " + market);
+            Check(MarketSupervisor.FeedExposure.Update(exposure,missing with { Epoch=2 },emptyScan).Items.Length == 0,
+                "never reuse holding across sessions");
+            var flat = missing with { Incomplete=false, ObservedAt=clock.Now.AddSeconds(2) };
+            exposure = MarketSupervisor.FeedExposure.Update(exposure,flat,emptyScan);
+            Check(MarketSupervisor.FeedExposure.Update(exposure,held,scan).Items.Length == 0,
+                "confirmed close releases slot and older balance cannot restore position");
+        }
         var proxies = new List<MonitoringViewChecks.StockFeedProxy>();
         IXARealService Create()
         {
@@ -479,6 +499,42 @@ internal static class ScalpingChecks
         Check(proxies[0].Stops.Count==0 && proxies[2].Stops.Count==1,"preserve discovery owner");
         prices.UnsubscribeStockRealData(Stock.Symbol,MarketType.KOSPI,"scout");
         Check(proxies[0].Stops.Count==1,"last owner releases trade");
+        using (var feed = new MarketFeedCoordinator(prices,clock:clock))
+        {
+            var candidates = Enumerable.Range(1,25).Select(n => Stock with
+                { Id = $"Stock/KOSPI/{n:D6}", Symbol = $"{n:D6}" }).ToArray();
+            feed.Explore(["Stock"],candidates);
+            feed.ObserveResearch(candidates.Reverse(),clock.Now.AddMinutes(5));
+            feed.TrackAnalysis(candidates.Skip(10),clock.Now.AddMinutes(5));
+            feed.SyncActiveInstruments(candidates,[candidates[^1].Id]);
+            Check(prices.Subscriptions.Count == 10 && prices.Subscriptions.ContainsKey("000025") &&
+                !prices.Subscriptions.ContainsKey("000010"),"shared real subscription cap and protected replacement");
+            feed.SyncActiveInstruments(candidates,[]);
+            Check(prices.Subscriptions.Count == 10 && prices.Subscriptions.ContainsKey("000010") &&
+                !prices.Subscriptions.ContainsKey("000025"),"reclaim slot after protection ends");
+            var decisions = new MarketFeedCoordinator.FeedDecisions();
+            decisions.Add(new(candidates[0].Id,"watch",null,"",[]),false);
+            decisions.Add(new(candidates[1].Id,"watch",null,"",[]),false);
+            decisions.Add(new(candidates[^1].Id,"buy","test","",[]),false);
+            decisions.Add(new(candidates[^2].Id,"watch",null,"",[]),true);
+            feed.SyncActiveInstruments(candidates,[candidates[1].Id],decisions);
+            feed.TrackAnalysis(candidates,clock.Now.AddMinutes(10));
+            Check(prices.Subscriptions.Count == 10 && !prices.Subscriptions.ContainsKey("000001") &&
+                prices.Subscriptions.ContainsKey("000002") && prices.Subscriptions.ContainsKey("000025") &&
+                prices.Subscriptions.ContainsKey("000024"),"AI rotation excludes watch across all owners except protection and rechecks");
+            var next = new MarketFeedCoordinator.FeedDecisions();
+            next.Add(new(candidates[^1].Id,"watch",null,"",[]),false);
+            next.Add(new(candidates[0].Id,"buy","test","",[]),false);
+            feed.SyncActiveInstruments(candidates,[],next);
+            Check(prices.Subscriptions.Count == 10 && prices.Subscriptions.ContainsKey("000001") &&
+                !prices.Subscriptions.ContainsKey("000025"),"new AI decision can restore a previously skipped candidate");
+            feed.SyncActiveInstruments(candidates,[candidates[^1].Id],next);
+            feed.ClearResearch();
+            feed.RetainProtected();
+            Check(prices.Subscriptions.Count == 1 && prices.Subscriptions.ContainsKey("000025"),
+                "stopping AI analysis keeps the protected holding subscribed");
+        }
+        Check(prices.Subscriptions.Count == 0,"release shared subscriptions");
         proxies.Clear();
         var controls = new RealtimeControls(clock,Create);
         controls.Sync(1,[Stock],true);
@@ -735,6 +791,20 @@ internal static class ScalpingChecks
             imbalance.Evaluate(inputs with { Side=-1,Pressure=1 })==1,"imbalance confirmation and loss");
         using (var feeds = new MarketFeedCoordinator(clock:clock))
         {
+            var pool = new[] { "Stock", "OFuture" }.SelectMany(m => Enumerable.Range(1,15)
+                .Select(n => new SupervisorCandidate(Stock with { Market=m, Symbol=n.ToString(), Id=$"{m}/{n}" },
+                    100, m == "Stock" ? n : -n, n))).ToArray();
+            var ranked = MarketFeedCoordinator.RankCandidates(pool).ToArray();
+            var priorities = ranked.Select((i,n) => (i.Id,n)).ToDictionary(x => x.Id,x => x.n);
+            var selected = MarketFeedCoordinator.SelectTargets([ranked[14]],ranked.Reverse(),ranked,ranked,
+                new HashSet<string> { "OFuture/1" }, priorities);
+            Check(selected.Length == 20 && selected.GroupBy(i => i.Market).All(g => g.Count() == 10 &&
+                g.Any(i => i.Symbol == "1") && g.Any(i => i.Symbol == "15") && !g.Any(i => i.Symbol == "2")),
+                "independent market limits include active and protected items before ranked candidates");
+            var protectedStocks = ranked.Take(11).Select(i => i.Id).ToHashSet();
+            Check(MarketFeedCoordinator.SelectTargets(ranked,[],[],[],protectedStocks,priorities)
+                .Where(i => i.Market == "Stock").Select(i => i.Id).ToHashSet().SetEquals(protectedStocks),
+                "only protected exposure may exceed market capacity");
             feeds.Explore(["Stock"],[]);
             feeds.Scanned(clock.Now);
             var coverage = new MarketFeedCoordinator.Coverage(clock.Now,["a","b","c"],["b","d"]);

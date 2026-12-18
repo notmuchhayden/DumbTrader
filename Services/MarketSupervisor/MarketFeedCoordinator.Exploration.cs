@@ -1,21 +1,16 @@
 using System.Collections.Concurrent;
-using System.Windows;
 
 namespace DumbTrader.Services;
 
 internal sealed partial class MarketFeedCoordinator
 {
-    private const string Scout = "supervisor-scout";
     private readonly ConcurrentDictionary<(string Market,string Symbol),SupervisorInstrument> _exploring = new();
     private readonly ConcurrentDictionary<string,(long? Epoch,DateTimeOffset At,SupervisorCandidate Quote)> _liveMovers = new();
     private volatile string[] _scalpMarkets = [];
     private long _failed;
     private long _fullScanTicks;
     private long _scanEpoch = -1;
-    private long _explorationVersion;
-    private readonly Dictionary<string, DateTimeOffset> _keepUntil = new();
     private readonly Dictionary<string,(int Count,DateTimeOffset Retry)> _failures = new();
-    private long _registered;
     // Compare the same physical scan with the contemporaneous subscribed set, without extra queries.
     internal sealed class Coverage(DateTimeOffset at, HashSet<string> baseline, HashSet<string> subscribed)
     {
@@ -50,70 +45,108 @@ internal sealed partial class MarketFeedCoordinator
         if (ids.Count > 0) _coverage[market] = new(at,ids,Ids(live));
     }
 
-    private const int ScoutCapacity = 24;
-    private const int OptionalCapacity = 48;
+    internal const int MarketCapacity = 10;
+    private SupervisorInstrument[] _scouts = [];
+    private Dictionary<string,int> _rank = new();
+    private HashSet<string> _protectedIds = [];
+    private FeedDecisions _decisions = new();
+
+    // Merge current account decisions. A positive decision on another account wins over watch.
+    internal sealed class FeedDecisions
+    {
+        private readonly HashSet<string> _selected = [], _conditional = [], _watch = [];
+        internal void Add(SupervisorSelection selection, bool recheck)
+        {
+            var id = selection.InstrumentId;
+            if (selection.Direction is "buy" or "short" or "sell" or "hold") _selected.Add(id);
+            else if (recheck) _conditional.Add(id);
+            else if (selection.Direction == "watch") _watch.Add(id);
+        }
+
+        internal int Priority(string id) => _selected.Contains(id) ? 2 : _conditional.Contains(id) ? 1 :
+            _watch.Contains(id) ? -1 : 0;
+    }
+
+    // Rank within each market so contracts and shares never compete on raw volume.
+    internal static IEnumerable<SupervisorInstrument> RankCandidates(IEnumerable<SupervisorCandidate> candidates)
+    {
+        foreach (var market in candidates.GroupBy(c => c.Instrument.Market))
+        {
+            var rows = market.OrderBy(c => c.Instrument.Id, StringComparer.Ordinal).ToArray();
+            var ranks = new Dictionary<string,int>();
+            void AddRank(Func<SupervisorCandidate,decimal?> metric)
+            {
+                int index = 0, rank = 0;
+                decimal? previous = null;
+                foreach (var row in rows.OrderByDescending(metric))
+                {
+                    var value = metric(row);
+                    if (value != previous) rank = index;
+                    previous = value;
+                    index++;
+                    ranks[row.Instrument.Id] = ranks.GetValueOrDefault(row.Instrument.Id) + rank;
+                }
+            }
+            AddRank(c => market.Key == "Stock" ? c.TradingValue ?? c.LastPrice * c.Volume : c.Volume);
+            AddRank(c => c.VolumeSurgePercent);
+            AddRank(c => market.Key == "Stock" ? c.ChangePercent :
+                c.ChangePercent is decimal change ? Math.Abs(change) : null);
+            foreach (var row in rows.OrderBy(c => ranks[c.Instrument.Id])) yield return row.Instrument;
+        }
+    }
+
+    internal static SupervisorInstrument[] SelectTargets(IEnumerable<SupervisorInstrument> active,
+        IEnumerable<SupervisorInstrument> analysis, IEnumerable<SupervisorInstrument> scouts,
+        IEnumerable<SupervisorInstrument> research, IReadOnlySet<string> required, IReadOnlyDictionary<string,int> ranks,
+        FeedDecisions? decisions = null)
+    {
+        IEnumerable<SupervisorInstrument> Ranked(IEnumerable<SupervisorInstrument> items) =>
+            items.OrderBy(i => ranks.GetValueOrDefault(i.Id,int.MaxValue)).ThenBy(i => i.Id,StringComparer.Ordinal);
+        return Ranked(active).Concat(Ranked(analysis)).Concat(scouts).Concat(Ranked(research))
+            .Where(i => required.Contains(i.Id) || (decisions?.Priority(i.Id) ?? 0) >= 0)
+            .OrderByDescending(i => required.Contains(i.Id))
+            .ThenByDescending(i => decisions?.Priority(i.Id) ?? 0)
+            .DistinctBy(i => (i.Market,i.Symbol))
+            .GroupBy(i => i.Market)
+            .SelectMany(group => group.Take(Math.Max(MarketCapacity,group.Count(i => required.Contains(i.Id)))))
+            .ToArray();
+    }
 
     private DateTimeOffset? FullScan => Interlocked.Read(ref _fullScanTicks) is > 0 and var ticks
         ? new DateTimeOffset(ticks, TimeSpan.Zero) : null;
 
-    internal string ExplorationStatus => $"탐색 구독 {_exploring.Count} · 운용·분석 등록 {_registered} · 등록 실패 {_failed} · 전 시장 조회 {FullScan:HH:mm:ss} UTC" +
-        string.Concat(_coverage.Select(p=>$"\n{p.Key} · {p.Value.Description}"));
+    internal string ExplorationStatus
+    {
+        get
+        {
+            lock (_subscriptionGate)
+            {
+                int Count(string market) => _subscribed.Values.Count(i => i.Market == market);
+                return $"AI 실시간 주식 {Count("Stock")}/{MarketCapacity} · 해외선물 {Count("OFuture")}/{MarketCapacity} · 등록 실패 {_failed} · 전 시장 조회 {FullScan:HH:mm:ss} UTC" +
+                    string.Concat(_coverage.Select(p=>$"\n{p.Key} · {p.Value.Description}"));
+            }
+        }
+    }
 
     internal void RestrictExploration(string[] markets)
     {
-        if (_scalpMarkets.Except(markets).Any()) Explore(markets,_exploring.Values);
+        if (!_scalpMarkets.Except(markets).Any()) return;
+        _scalpMarkets = _scalpMarkets.Intersect(markets).ToArray();
+        foreach (var id in _coverage.Keys.Except(markets)) _coverage.TryRemove(id,out _);
+        SyncActiveInstruments(null);
     }
 
     internal void Explore(string[] markets, IEnumerable<SupervisorInstrument> items)
     {
-        _scalpMarkets = markets;
-        foreach (var id in _coverage.Keys.Except(markets)) _coverage.TryRemove(id,out _);
-        var generation = Interlocked.Increment(ref _explorationVersion);
-        var candidates = items.Where(i => markets.Contains(i.Market)).DistinctBy(i=>i.Id).ToArray();
-        void Apply()
+        var ordered = items.DistinctBy(i => i.Id).ToArray();
+        lock (_subscriptionGate)
         {
-            if (generation != Interlocked.Read(ref _explorationVersion)) return;
-            var now = _clock.GetUtcNow();
-            var retained = _exploring.Values.Where(i => markets.Contains(i.Market) &&
-                _keepUntil.GetValueOrDefault(i.Id)>now);
-            var desired = retained.Concat(candidates).Where(Eligible).DistinctBy(i => (i.Market,i.Symbol))
-                .GroupBy(i => i.Market).SelectMany(g => g.Take(ScoutCapacity)).ToDictionary(i => (i.Market,i.Symbol));
-            foreach (var (key,item) in _exploring)
-            {
-                if (desired.GetValueOrDefault(key)?.Id == item.Id) continue;
-                try
-                {
-                    if (item.Market == "Stock") _stockFeed?.UnsubscribeStockRealData(item.Symbol,
-                        item.Exchange == "KOSDAQ" ? MarketType.KOSDAQ : MarketType.KOSPI,Scout);
-                    else _futureFeed?.UnsubscribeTrade(item.Symbol,Scout);
-                }
-                catch { Interlocked.Increment(ref _failed); }
-                _exploring.TryRemove(key,out _);
-                _liveMovers.TryRemove(item.Id,out _);
-                _keepUntil.Remove(item.Id);
-                if (item.Market == "OFuture")
-                    lock (_subscriptionGate)
-                        if (!_subscribed.ContainsKey(item.Id)) _futureExchanges.TryRemove(item.Symbol,out _);
-            }
-            foreach (var (key,item) in desired)
-            {
-                if (_exploring.ContainsKey(key)) continue;
-                try
-                {
-                    if (item.Market == "Stock" && _stockFeed != null)
-                        _stockFeed.Subscribe(item.Symbol,item.Exchange == "KOSDAQ" ? MarketType.KOSDAQ : MarketType.KOSPI,Scout,false);
-                    else if (item.Market == "OFuture" && _futureFeed?.SubscribeTrade(item.Symbol,Scout)==true)
-                        _futureExchanges[item.Symbol] = item.Exchange;
-                    else continue;
-                    _exploring[key]=item;
-                    _keepUntil[item.Id]=now.AddSeconds(45);
-                }
-                catch { Interlocked.Increment(ref _failed); }
-            }
+            _scalpMarkets = markets;
+            _rank = ordered.Select((item,index) => (item.Id,index)).ToDictionary(x => x.Id,x => x.index);
+            _scouts = ordered.Where(i => markets.Contains(i.Market)).ToArray();
         }
-        var dispatcher = Application.Current?.Dispatcher;
-        if (dispatcher == null || dispatcher.CheckAccess()) Apply();
-        else _ = dispatcher.BeginInvoke(Apply);
+        foreach (var id in _coverage.Keys.Except(markets)) _coverage.TryRemove(id,out _);
+        SyncActiveInstruments(null);
     }
 
     private void Capture(string market,string symbol,decimal price,decimal change,long volume,DateTimeOffset at)
