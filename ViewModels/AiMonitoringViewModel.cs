@@ -76,6 +76,7 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
     internal (SupervisorAccount[] Accounts,long Version) ScalpScope => _supervisor.ScalpScope;
     internal Task<ScalpMonitorRow[]> ScalpRowsAsync(SupervisorAccount[] accounts) =>
         Task.Run(() => _store.ReadScalps(accounts).Select(t=>new ScalpMonitorRow(t)).ToArray());
+    internal TradeOrderRow[] ReadTradeOrders(SupervisorAccount[] accounts) => _store.ReadTradeOrders(accounts);
 
     public string DataDiagnostics => _data.Diagnostics + "\n" + _supervisor.RealtimeDiagnostics;
     internal async Task<string> DataReportAsync() =>

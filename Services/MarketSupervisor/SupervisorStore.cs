@@ -9,6 +9,7 @@ internal sealed record SupervisorSubmission(string AccountKey, string Instrument
     SupervisorScriptOrder Order, string? BrokerNumber, string State)
 {
     public string? StrategyId { get; init; }
+    public string? Horizon { get; init; }
     public string? SourceHash { get; init; }
     public DateTimeOffset? PlanIssuedAt { get; init; }
     public string? SignalId { get; init; }

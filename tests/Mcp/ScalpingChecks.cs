@@ -110,7 +110,7 @@ internal static class ScalpingChecks
         internal Action? BeforeDispatch;
         internal Action<ExecutionNotice>? Notify;
         internal int Sent, Quotes, Checks, Rechecks;
-        internal bool RecoverShort, MissingProof;
+        internal bool RecoverShort, MissingProof, Closed;
         internal int DetailReads;
         public Task<SupervisorBrokerOrder[]> ReadPastOrdersAsync(SupervisorAccountState state,DateOnly day,CancellationToken token) =>
             Task.FromResult<SupervisorBrokerOrder[]>([new("OTHER","52",SupervisorOrderSide.Buy,1,999,0,null)
@@ -124,8 +124,12 @@ internal static class ScalpingChecks
         }
         internal long Held;
         public long? Epoch { get; private set; } = 1;
-        public bool CanSubmitScalp(SupervisorAccount account,long epoch) =>
-            XingSupervisorBroker.IsDemoAccount(Host,live ? "live" : "demo",Epoch,account,epoch);
+        internal int EligibilityChecks;
+        public bool CanSubmitScalp(SupervisorAccount account,long epoch)
+        {
+            Interlocked.Increment(ref EligibilityChecks);
+            return XingSupervisorBroker.IsDemoAccount(Host,live ? "live" : "demo",Epoch,account,epoch);
+        }
         internal bool BothMarkets { get; init; }
         public Task<SupervisorAccount[]> ListAccountsAsync(CancellationToken token) =>
             Task.FromResult<SupervisorAccount[]>(BothMarkets
@@ -160,7 +164,7 @@ internal static class ScalpingChecks
             Interlocked.Increment(ref Quotes);
             return Task.FromResult(new SupervisorQuote(Item,clock.Now,1001,1,future ? "USD" : "KRW",700,1300,[])
             {
-                Tradable=true,SessionOpen=clock.Now.AddHours(-1),SessionClose=clock.Now.AddHours(3),
+                Tradable=!Closed,SessionOpen=clock.Now.AddHours(-1),SessionClose=clock.Now.AddHours(3),
                 EntryMargin=1000,TickValue=1,FinalTradeDay=new(2027,3,10),
                 BestBid=future&&!RecoverShort?0:1000,BestAsk=future&&!RecoverShort?0:1001,BookObservedAt=future&&!RecoverShort?null:clock.Now
             });
@@ -336,10 +340,10 @@ internal static class ScalpingChecks
             Check(broker.DetailReads == 1 && broker.Sent == (missing ? 0 : 1), Debug());
         }
         Console.WriteLine("Restart with an unrecorded short: no proof blocks dispatch, verified fills permit one cover.");
-        foreach (var mode in new[]{"stock","future","live","disconnect","manual","delayed","stale","watchStock","watchFuture","recover","noRecovery"})
+        foreach (var mode in new[]{"reconcile","stock","future","live","disconnect","manual","delayed","stale","watchStock","watchFuture","recover","noRecovery"})
         {
             var slow = mode is "delayed" or "stale";
-            var future=mode is "future" or "watchFuture" || slow;
+            var future=mode is "future" or "watchFuture" or "reconcile" || slow;
             var broker = new PaperBroker(clock,catalog,future,mode=="live",mode=="disconnect");
             var account = broker.Selected;
             var db = new SupervisorStore(Path.Combine(folder,"paper-"+mode+".db"));
@@ -353,9 +357,39 @@ internal static class ScalpingChecks
             if (mode == "watchFuture") broker.BeforeDispatch = () => market.SetFutureWatchlist([broker.Item.Symbol]);
             broker.Notify=supervisor.EnqueueNotice;
             supervisor.Configure([account],mode!="manual");
+            const string prior = "OFuture/CME/PRIOR@2027-03";
+            if (mode=="reconcile")
+            {
+                broker.Closed = true;
+                Check(db.Reserve(new(account.Key,prior,1,clock.Now.AddDays(-1),new(SupervisorOrderSide.Buy,1,999),"77","accepted")
+                    { Opening=true,TradingDay="20261214",QuantityBeforeScalpOrder=0 }),"unresolved order on another contract");
+            }
             supervisor.Start();
             string Debug() => mode+" "+supervisor.Message+" "+supervisor.RealtimeDiagnostics+" "+
                 string.Join(",",supervisor.GetStatus().Select(s=>s.State))+" "+string.Join(",",db.ReadSignalChecks().Select(s=>s.Outcome));
+            if (mode=="reconcile")
+            {
+                await Until(()=>supervisor.GetStatus(broker.Item.Id).Any(s=>s.ScalpMonitoring && s.State.Contains("주문 대사 대기")),Debug);
+                Check(broker.Quotes==0,Debug());
+                db.RecordOrder(db.LastOrder(account.Key,prior)! with { State="cancelled" });
+                supervisor.UpdateRiskSettings(supervisor.RiskSettings);
+                await Until(()=>broker.Quotes==1 && supervisor.GetStatus().Any(s=>s.State.StartsWith("단타")),Debug);
+                broker.Closed=false;
+                clock.Now+=TimeSpan.FromSeconds(15);
+                // Starting a second pass ensures the previous preparation finished.
+                for (var pass=0;pass<2;pass++)
+                {
+                    var before = Volatile.Read(ref broker.EligibilityChecks);
+                    supervisor.UpdateRiskSettings(supervisor.RiskSettings);
+                    await Until(()=>Volatile.Read(ref broker.EligibilityChecks)>before,Debug);
+                }
+                Check(broker.Quotes==1 && broker.Sent==0,Debug());
+                clock.Now+=TimeSpan.FromSeconds(16);
+                supervisor.UpdateRiskSettings(supervisor.RiskSettings);
+                await Until(()=>broker.Quotes>=2,Debug);
+                Check(broker.Quotes==2 && broker.Sent==0,Debug());
+                continue;
+            }
             await Until(()=>supervisor.GetStatus().Any(s=>s.State.StartsWith("단타")),Debug);
             var checkingBook = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             if (disturbance)

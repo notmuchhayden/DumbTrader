@@ -329,7 +329,7 @@
                 <local:SupervisorStatusPanel AllInstruments="True"/>
             </DockPanel>
         </TabItem>
-        <TabItem x:Name="ScalpTab" Header="단타 거래">
+        <TabItem x:Name="ScalpTab" Header="거래 모니터링">
             <Grid Margin="10" TextElement.Foreground="{DynamicResource Brush.TextPrimary}" TextElement.FontWeight="Normal">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
@@ -340,6 +340,12 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <WrapPanel Margin="0,0,0,8">
+                    <ComboBox x:Name="TradeHorizon" Width="125" SelectedIndex="0" Margin="0,0,8,0" AutomationProperties.Name="투자 기간">
+                        <ComboBoxItem Content="전체 기간"/>
+                        <ComboBoxItem Content="단타"/>
+                        <ComboBoxItem Content="데이트레이딩" Tag="Day"/>
+                        <ComboBoxItem Content="스윙" Tag="Swing"/>
+                    </ComboBox>
                     <ComboBox x:Name="ScalpStrategy" Width="148" Margin="0,0,8,0" AutomationProperties.Name="단타 전략"/>
                     <ComboBox x:Name="ScalpMarket" Width="112" SelectedIndex="0" Margin="0,0,12,0" AutomationProperties.Name="단타 시장">
                         <ComboBoxItem Content="전체 시장"/>
@@ -368,7 +374,12 @@
                         <TextBlock x:Name="ScalpProfit" Foreground="{DynamicResource Perf.Gold}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                 </Border>
-                <DataGrid x:Name="ScalpGrid" Grid.Row="2" IsReadOnly="True" AutoGenerateColumns="False"
+                <Grid Grid.Row="2">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                <DataGrid x:Name="ScalpGrid" Grid.Row="0" IsReadOnly="True" AutoGenerateColumns="False"
                           SelectionMode="Single" CanUserAddRows="False" CanUserSortColumns="False"
                           RowHeight="48" HeadersVisibility="Column" AutomationProperties.Name="단타 진입 신호와 주문 결과">
                     <DataGrid.Columns>
@@ -386,9 +397,18 @@
                                             ElementStyle="{StaticResource ScalpCell}"/>
                     </DataGrid.Columns>
                 </DataGrid>
+                    <DataGrid x:Name="OtherTradeGrid" Grid.Row="1" IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="시각" Binding="{Binding When}" Width="Auto"/>
+                            <DataGridTextColumn Header="기간" Binding="{Binding Period}" Width="Auto"/>
+                            <DataGridTextColumn Header="전략 · 종목" Binding="{Binding Target}" Width="*"/>
+                            <DataGridTextColumn Header="주문 · 체결" Binding="{Binding Result}" Width="2*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
                 <TextBlock Grid.Row="3" Margin="0,9,0,5" FontWeight="SemiBold" Text="신호별 주문 · 체결 내역"/>
                 <TextBox Grid.Row="4" x:Name="ScalpDetails" IsReadOnly="True" Padding="8" TextWrapping="Wrap"
-                         VerticalScrollBarVisibility="Auto" Text="{Binding SelectedItem.Details, ElementName=ScalpGrid, Mode=OneWay}"/>
+                         VerticalScrollBarVisibility="Auto"/>
                 <TextBlock Grid.Row="5" Margin="0,5,0,0" Foreground="{DynamicResource Brush.TextSecondary}" TextWrapping="Wrap"
                            Text="주문 후보는 방향 불일치를 제외한 신호입니다. 미전송은 주문 생성 후 전송 전 중단된 건입니다. 실현손익은 확인된 체결금액 기준이며 수수료·세금은 제외합니다."/>
             </Grid>

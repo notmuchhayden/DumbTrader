@@ -74,6 +74,7 @@ internal sealed partial class MarketSupervisor
         internal TaskCompletionSource? FrameChanged;
         internal volatile TradingWindow? Session;
         internal volatile SupervisorQuote? Basis;
+        internal DateTimeOffset SpecRetryAt;
         internal volatile string? Invalid;
         internal long Sequence;
         internal int Busy;
@@ -458,18 +459,19 @@ internal sealed partial class MarketSupervisor
 
     // A demo allocation loads only instrument limits and trading hours. Reuse these
     // while the plan is valid so no historical bar request competes with a signal.
-    private async Task<(TradingWindow? Window, SupervisorQuote? Basis)> PrepareScalpAsync(
+    private async Task<(TradingWindow? Window, SupervisorQuote? Basis, DateTimeOffset RetryAt)> PrepareScalpAsync(
         Settings config, SupervisorAccountState account, SupervisorInstrument item, SupervisorPlan plan,
         DateTimeOffset now, CancellationToken token)
     {
-        if (_broker is IRealtimeSimulation simulation) return (simulation.WindowFor(item,now),null);
+        if (_broker is IRealtimeSimulation simulation) return (simulation.WindowFor(item,now),null,default);
         if (!config.Auto || !_broker.CanSubmitScalp(account.Account,account.Epoch))
-            return (await WindowAsync(item,plan.Profile!,now,token),null);
+            return (await WindowAsync(item,plan.Profile!,now,token),null,default);
 
         _watches.TryGetValue((item.Market,item.Symbol),out var old);
-        var basis = old is { Basis: { Tradable: true } cached } && old.Epoch == account.Epoch &&
-            old.Plan.AccountKey == account.Account.Key && old.Plan.IssuedAt == plan.IssuedAt &&
-            old.Item.Id == item.Id && old.Item.MasterTick == item.MasterTick &&
+        if (old != null && (old.Epoch != account.Epoch || old.Plan.AccountKey != account.Account.Key ||
+            old.Plan.IssuedAt != plan.IssuedAt || old.Item != item)) old = null;
+        if (old != null && now < old.SpecRetryAt) return (null,null,old.SpecRetryAt);
+        var basis = old is { Basis: { Tradable: true } cached } &&
             cached.SessionOpen <= now && now < cached.SessionClose
             ? cached : await _broker.ReadScalpQuoteAsync(item,account.Epoch,token).ConfigureAwait(false);
         now = _clock.GetUtcNow();
@@ -478,7 +480,7 @@ internal sealed partial class MarketSupervisor
             now < open || now >= close || close-open > TimeSpan.FromDays(1) ||
             item.Market == "OFuture" && (basis.TickSize != item.MasterTick || basis.EntryMargin <= 0 ||
                 basis.Currency != item.Currency || basis.FinalTradeDay == null))
-            return (null,null);
+            return (null,null,item.Market == "OFuture" ? now.AddSeconds(30) : default);
 
         var sessions = _calendar == null ? Array.Empty<TradingSession>() :
             await _calendar.SessionsAsync(item,now,token).ConfigureAwait(false);
@@ -488,13 +490,13 @@ internal sealed partial class MarketSupervisor
             // Never override a configured closure, break or short session with the default hours.
             var active = calendar.Where(s=>s.Source.StartsWith("calendar/open/") &&
                 s.StartUtc<=now && now<s.EndUtc).ToArray();
-            if (active.Length != 1) return (null,null);
+            if (active.Length != 1) return (null,null,item.Market == "OFuture" ? now.AddSeconds(30) : default);
             if (active[0].StartUtc > open) open = active[0].StartUtc;
             if (active[0].EndUtc < close) close = active[0].EndUtc;
         }
         var day = account.TradeDay == default ? MarketTime.KoreaDay(now) : account.TradeDay;
         var segment = new TradingSession(item.Id,day.ToString("yyyyMMdd"),open,close,"xing-demo",now);
-        return (TradingWindow.Resolve(item,plan.Profile!,[segment],now,Policy),basis);
+        return (TradingWindow.Resolve(item,plan.Profile!,[segment],now,Policy),basis,default);
     }
 
     private async Task<TradingWindow?> WindowAsync(SupervisorInstrument item, TradingProfile profile,

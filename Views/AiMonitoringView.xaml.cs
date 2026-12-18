@@ -60,6 +60,9 @@ public partial class AiMonitoringView : UserControl
         ScalpStrategy.SelectionChanged += (_,_) => FilterScalps();
         ScalpMarket.SelectionChanged += (_,_) => FilterScalps();
         ScalpResult.SelectionChanged += (_,_) => FilterScalps();
+        TradeHorizon.SelectionChanged += (_,_) => FilterScalps();
+        ScalpGrid.SelectionChanged += (_,_) => ShowTradeDetails();
+        OtherTradeGrid.SelectionChanged += (_,_) => ShowTradeDetails();
         _timer.Tick += (_, _) => RefreshSelectedTab();
         MonitoringTabs.SelectionChanged += (_, e) =>
         {
@@ -146,6 +149,31 @@ public partial class AiMonitoringView : UserControl
     private SupervisorAccount[]? _scalpAccounts;
     private long _scalpVersion = -1;
     private bool _loadingScalps;
+    private bool _loadingOther;
+    private TradeOrderRow[] _otherTrades = [];
+
+    private void ShowTradeDetails()
+    {
+        ScalpDetails.Text = OtherTradeGrid.SelectedItem is TradeOrderRow other ? other.Details :
+            ScalpGrid.SelectedItem is ScalpMonitorRow scalp ? scalp.Details : "";
+    }
+
+    private async void RefreshOtherTrades(SupervisorAccount[] accounts)
+    {
+        if (_loadingOther) return;
+        _loadingOther = true;
+        try
+        {
+            var rows = await Task.Run(() => Model.ReadTradeOrders(accounts));
+            if (ReferenceEquals(accounts, Model.ScalpScope.Accounts))
+            {
+                _otherTrades = rows;
+                FilterScalps();
+            }
+        }
+        catch (Exception) { _otherTrades = []; OtherTradeGrid.ItemsSource = null; }
+        finally { _loadingOther = false; }
+    }
 
     private void ClearScalps()
     {
@@ -161,6 +189,7 @@ public partial class AiMonitoringView : UserControl
         var model = Model;
         ScalpCapacity.Text = model.CapacityText;
         var (accounts,version) = model.ScalpScope;
+        RefreshOtherTrades(accounts);
         if (!ReferenceEquals(accounts,_scalpAccounts))
         {
             ClearScalps();
@@ -188,6 +217,12 @@ public partial class AiMonitoringView : UserControl
 
     private void FilterScalps()
     {
+        var horizon = TradeHorizon.SelectedIndex;
+        ScalpGrid.Visibility = horizon is 0 or 1 ? Visibility.Visible : Visibility.Collapsed;
+        OtherTradeGrid.Visibility = horizon != 1 ? Visibility.Visible : Visibility.Collapsed;
+        var period = horizon == 2 ? "Day" : horizon == 3 ? "Swing" : null;
+        OtherTradeGrid.ItemsSource = _otherTrades.Where(r => period == null || r.Horizon == period).ToArray();
+        ShowTradeDetails();
         if (_scalpAccounts is not { Length: > 0 } || _scalpVersion < 0) return;
         var strategy = ScalpStrategy.SelectedIndex > 0 ? RealtimeStrategies.All[ScalpStrategy.SelectedIndex-1].Id : null;
         var market = (ScalpMarket.SelectedItem as ComboBoxItem)?.Tag as string;
@@ -202,7 +237,8 @@ public partial class AiMonitoringView : UserControl
         var selected = (ScalpGrid.SelectedItem as ScalpMonitorRow)?.Signal.Id;
         ScalpGrid.ItemsSource = rows;
         ScalpGrid.SelectedItem = rows.FirstOrDefault(r=>r.Signal.Id == selected) ?? rows.FirstOrDefault();
-        ScalpSummary.Text = rows.Length == 0 ? "조건에 맞는 단타 진입 신호가 없습니다." :
+        ScalpSummary.Text = horizon is 2 or 3 ? "선택 기간의 주문 기록을 표시합니다." :
+            rows.Length == 0 ? "조건에 맞는 단타 진입 신호가 없습니다." :
             $"신호 {rows.Length:N0}건   주문 후보 {rows.Count(r=>r.Candidate):N0}건   진입 체결 {rows.Count(r=>r.HasEntryFill):N0}건   전량 청산 {rows.Count(r=>r.Closed):N0}건" +
             Environment.NewLine + string.Join("   ",rows.GroupBy(r=>r.Category).OrderByDescending(g=>g.Count())
                 .Select(g=>$"{g.Key} {g.Count():N0}건"));

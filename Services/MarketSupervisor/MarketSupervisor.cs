@@ -1300,16 +1300,21 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             pendingWatch.PendingEntry = true;
         }
         else if (!realtime || hasPosition || blocked || plan?.Selection.Direction is not ("buy" or "short") ||
-            !IsFeedTarget(instrument))
+            !IsFeedTarget(instrument) ||
+            // Entry is suspended account-wide during reconciliation. Keep the holding
+            // and pending-fill watches above, but do not fetch entry specifications.
+            instrument.Market == "OFuture" && _store.HasUnresolvedOrder(key.Key))
             _watches.TryRemove(watchKey,out _);
         else if (signal == null)
         {
-            var (window,basis) = await PrepareScalpAsync(config,account,instrument,plan,now,token);
+            var (window,basis,retryAt) = await PrepareScalpAsync(config,account,instrument,plan,now,token);
             if (!IsCurrent(config) || !CurrentProfile(plan,instrument.Market) || !IsFeedTarget(instrument)) return;
             var watch = _watches.AddOrUpdate(watchKey, _ => new(instrument,plan,account.Epoch,_clock),
                 (_,old) => !old.Protecting && !old.PendingEntry && old.Plan.IssuedAt == plan.IssuedAt && old.Plan.PolicyHash == plan.PolicyHash && old.Invalid == null && old.Epoch == account.Epoch &&
-                    old.Session?.Session == window?.Session && old.Plan.AccountKey == key.Key ? old : new(instrument,plan,account.Epoch,_clock));
+                    old.Item == instrument && old.Session?.Session == window?.Session && old.Plan.AccountKey == key.Key
+                    ? old : new(instrument,plan,account.Epoch,_clock));
             watch.Basis = basis;
+            watch.SpecRetryAt = retryAt;
             watch.Session = window;
         }
         if (signal != null && (!realtime || hasPosition || pendingBuy + pendingSell > 0 ||
@@ -1730,7 +1735,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         if (!Current()) return;
 
         storedOrder = new(key.Key, key.Id, barStamp, _clock.GetUtcNow(), order!, null, "pending")
-        { StrategyId = assignment.StrategyId, SourceHash = assignment.SourceHash, PlanIssuedAt = plan?.IssuedAt, Opening = opening, SignalId = signal?.SignalId,
+        { StrategyId = assignment.StrategyId, Horizon = assignment.Profile?.Horizon, SourceHash = assignment.SourceHash, PlanIssuedAt = plan?.IssuedAt, Opening = opening, SignalId = signal?.SignalId,
             ScalpTradeId = signal?.SignalId ?? (scalpOrder && !opening ? assignment.ScalpTradeId : null),
             QuantityBeforeScalpOrder = scalpOrder || instrument.Market == "OFuture" ? Math.Max(position.LongQuantity,position.ShortQuantity) : null,
             TradingDay = account.TradeDay != default ? account.TradeDay.ToString("yyyyMMdd") :
