@@ -8,6 +8,7 @@ namespace DumbTrader.Services;
 internal sealed partial class XingSupervisorBroker
 {
     private int _futurePage;
+    private int _stockPage;
 
     public async Task<SupervisorUniverse> ReadUniverseAsync(IReadOnlySet<string> markets, CancellationToken token)
     {
@@ -92,7 +93,18 @@ internal sealed partial class XingSupervisorBroker
             var stockScanCount = 0;
             if (feeds?.CanUseStockRanking(clock.GetUtcNow(),live.Count(q=>q.Instrument.Market=="Stock")) == true)
             {
-                failures.Add("국내 구독 종목 실시간 순위");
+                // One rotating ranking request between full scans. Never extend the full-scan TTL.
+                var page = (int)((uint)(Interlocked.Increment(ref _stockPage)-1) % 7);
+                var venue = page % 2 == 0 ? "1" : "2";
+                var outside = await TryScanAsync(() => (page / 2) switch
+                {
+                    0 => StockTradingValueMoversAsync(venue,stockMap,epoch,token),
+                    1 => StockChangeRateMoversAsync(venue,stockMap,epoch,token),
+                    2 => StockMoversAsync(venue,stockMap,epoch,token),
+                    _ => StockVolumeSurgeMoversAsync(stockMap,epoch,token)
+                },token).ConfigureAwait(false);
+                if (outside != null) rawReadings.AddRange(RotationCandidates(outside,freshIds));
+                failures.Add(outside == null ? "국내 순환 조회 지연" : $"국내 실시간 + 순환 순위 {page+1}/7");
                 stockScanCount = 1;
             }
             else
@@ -235,6 +247,14 @@ internal sealed partial class XingSupervisorBroker
                 };
             })
             .ToArray();
+
+    internal static IEnumerable<SupervisorCandidate> RotationCandidates(IEnumerable<SupervisorCandidate> rows,
+        IReadOnlySet<string> subscribed)
+    {
+        var candidates = rows.Where(c => !subscribed.Contains(c.Instrument.Id) && IsTradableCandidate(c))
+            .DistinctBy(c => c.Instrument.Id).ToDictionary(c => c.Instrument.Id);
+        return MarketFeedCoordinator.RankCandidates(candidates.Values).Take(4).Select(i => candidates[i.Id]);
+    }
 
     internal static bool IsTradableCandidate(SupervisorCandidate candidate)
     {

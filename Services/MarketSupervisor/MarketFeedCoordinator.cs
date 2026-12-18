@@ -537,7 +537,8 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
             ? MonitoringTape.FutureBookTime(book.Time, _futureTimes.TryGetValue(symbol, out var at) ? at : null, exchange, now)
             : null;
         Sample?.Invoke(new("OFuture", symbol, "OVH", eventAt, now, _clock.GetTimestamp(),
-            Bid: bid, Ask: ask, BidSize: book.BidSizes[0], AskSize: book.AskSizes[0], Invalid: book.InvalidDepth));
+            Bid: bid, Ask: ask, BidSize: book.BidSizes[0], AskSize: book.AskSizes[0], Invalid: book.InvalidDepth)
+            { BookClock = eventAt == null ? book.Time : null, Venue = exchange });
         RecordAnalysisBook("OFuture", symbol, bid, ask, eventAt, now, "해외선물 호가");
         ObserveReviewBook(("OFuture", symbol), bid, ask, eventAt);
     }

@@ -595,6 +595,7 @@ internal static class SupervisorChecks
                 new Dictionary<string, SupervisorCandidate> { [busy.Id] = new(busy, 100, 2, 5000) { TradingValue = 500000 } }, true);
             Check(prioritized[0].SequenceEqual([held.Id, busy.Id]) && prioritized.SelectMany(g => g).Distinct().Count() == 8,
                 "held and most liquid contracts go first with full coverage");
+            Check(prioritized.Select(g => g.Length).SequenceEqual([2,3,3]),"smaller regular batches, fast first pair");
             var streamed = new ConcurrentQueue<int>();
             var all = await planner.PlanAsync(snapshot, universe with
             {
@@ -868,6 +869,15 @@ internal static class SupervisorChecks
         SupervisorSubmission Recover(SupervisorAccountState snapshot, params FutureExecution[] fills) =>
             SupervisorOrderRules.RecoverFutureEntry(local, snapshot, fills, out _);
         var recovered = Recover(exposed, first, first, second);
+        Check(SupervisorOrderRules.RecoverFutureEntry(local,held,[first],out _,[partial]) is
+            { State:"reconciled", BalanceConfirmedFills:1 } &&
+            SupervisorOrderRules.RecoverFutureEntry(local,held,[first],out _,[partial with { Cancelled=0 }])==local &&
+            SupervisorOrderRules.RecoverFutureEntry(local,held,[first],out _,[partial with { Remaining=1 }])==local &&
+            SupervisorOrderRules.RecoverFutureEntry(local,exposed,[first],out _,[partial])==local,
+            "partial entry needs exact execution, terminal remainder and matching balance");
+        var extra = exposed with { Positions = new Dictionary<string,SupervisorPosition>
+            { [row.Symbol] = new(row.Symbol,0,3,0,101) } };
+        Check(Recover(extra,first,second)==local,"unattributed extra short must never be covered automatically");
         var overnight = local with { InstrumentId = "OFuture/HKEX/HSIZ26@2026-12",
             At = new DateTimeOffset(2026,12,16,15,3,47,TimeSpan.Zero) };
         var hk = exposed with { Positions = new Dictionary<string,SupervisorPosition>

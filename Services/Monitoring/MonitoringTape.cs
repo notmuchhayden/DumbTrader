@@ -189,9 +189,11 @@ internal sealed partial class MonitoringTape : IDisposable
     // OVH provides no date or zone. Accept only an unambiguous match to the exchange or
     // Seoul clock of a contemporaneous, independently cross-checked OVC for this contract.
     internal static DateTimeOffset? FutureBookTime(string hotime, DateTimeOffset? pairedTradeUtc,
-        string exchange, DateTimeOffset receivedUtc)
+        string exchange, DateTimeOffset receivedUtc, DateTimeOffset? subsequentTradeReceipt = null)
     {
-        if (pairedTradeUtc is not { } at || at > receivedUtc || at < receivedUtc.AddSeconds(-5) ||
+        var validatedAt = subsequentTradeReceipt ?? receivedUtc;
+        if (validatedAt < receivedUtc || validatedAt-receivedUtc > TimeSpan.FromSeconds(2) ||
+            pairedTradeUtc is not { } at || at > validatedAt || at < validatedAt.AddSeconds(-5) ||
             MarketTime.FutureZone(exchange) is not { } zone) return null;
         // The book changes independently of trades. Resolve its own second across midnight.
         // Never stamp an undated or delayed book with the PC's receipt time.
@@ -202,7 +204,7 @@ internal sealed partial class MonitoringTape : IDisposable
             var local = TimeZoneInfo.ConvertTime(receivedUtc,clock).Date + time.ToTimeSpan();
             if (local > TimeZoneInfo.ConvertTime(receivedUtc,clock).DateTime) local = local.AddDays(-1);
             if (clock.IsAmbiguousTime(local) || !MarketTime.TryUtc(local,clock,out var candidate) ||
-                candidate > receivedUtc || receivedUtc-candidate > TimeSpan.FromSeconds(2) ||
+                candidate > receivedUtc || validatedAt-candidate > TimeSpan.FromSeconds(2) ||
                 (candidate-at).Duration() > TimeSpan.FromSeconds(5)) return null;
             return candidate;
         }

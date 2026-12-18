@@ -92,7 +92,7 @@ internal static class SupervisorOrderRules
     }
 
     internal static SupervisorSubmission RecoverFutureEntry(SupervisorSubmission local, SupervisorAccountState state,
-        FutureExecution[] executions, out string reason)
+        FutureExecution[] executions, out string reason, IReadOnlyList<SupervisorBrokerOrder>? history = null)
     {
         reason = "진입 주문 식별 정보 부족";
         if (!local.Opening || !InFlight(local) || local.QuantityBeforeScalpOrder != 0 ||
@@ -101,14 +101,18 @@ internal static class SupervisorOrderRules
             !DateOnly.TryParseExact(local.TradingDay,"yyyyMMdd",System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.None,out var day)) return local;
         reason = "미체결 또는 주문 내역 충돌";
-        if (state.Orders.Any(o => o.Symbol == symbol && (o.Remaining > 0 ||
-            o.Number.TrimStart('0') == number && (o.Cancelled > 0 || o.Rejected > 0 ||
-            o.Quantity != local.Order.Quantity || o.Side != local.Order.Side || o.Price != local.Order.LimitPrice ||
-            o.Executed > 0 && o.Executed != local.Order.Quantity)))) return local;
+        var orders = state.Orders.Concat(history ?? []).Where(o => o.Symbol == symbol).Distinct().ToArray();
+        var matching = orders.Where(o => o.Number.TrimStart('0') == number).ToArray();
+        if (orders.Any(o => o.Remaining > 0) || matching.Length > 1) return local;
+        var confirmed = matching.SingleOrDefault();
+        if (confirmed != null && (confirmed.Quantity != local.Order.Quantity || confirmed.Side != local.Order.Side ||
+            confirmed.Price != local.Order.LimitPrice || confirmed.Remaining != 0 ||
+            confirmed.Cancelled < 0 || confirmed.Rejected < 0 || confirmed.Executed <= 0 ||
+            (decimal)confirmed.Executed + confirmed.Cancelled + confirmed.Rejected != confirmed.Quantity)) return local;
         // Net balance and average price alone cannot distinguish a manual close and re-entry.
         reason = "동일 계약의 다른 체결 존재 · 보유분 귀속 확인 필요";
         if (executions.Any(e => e.Symbol == symbol && e.OrderNumber != number && !EarlierFill(e, local)) ||
-            state.Orders.Any(o => o.Symbol == symbol && o.Executed > 0 &&
+            orders.Any(o => o.Executed > 0 &&
                 o.Number.TrimStart('0') != number && (o.SubmittedAt == null || o.SubmittedAt >= local.At))) return local;
         var rows = executions.Where(e => e.OrderNumber == number && e.Symbol == symbol).Distinct().ToArray();
         reason = "주문번호와 종목이 일치하는 상세 체결 없음";
@@ -124,11 +128,15 @@ internal static class SupervisorOrderRules
                 e.LimitPrice != local.Order.LimitPrice || e.Quantity <= 0 || e.Price <= 0 ||
                 (e.Side == SupervisorOrderSide.Buy ? e.Price > e.LimitPrice : e.Price < e.LimitPrice))) return local;
         reason = "체결 합계 또는 보유 평균가 불일치";
-        if (rows.Sum(e => (decimal)e.Quantity) != local.Order.Quantity ||
-            !state.Positions.TryGetValue(symbol, out var position) ||
-            rows.Sum(e => e.Price * e.Quantity) / local.Order.Quantity != position.AveragePrice) return local;
-        var proof = new SupervisorBrokerOrder(symbol, number, local.Order.Side, local.Order.Quantity,
-            local.Order.LimitPrice, 0, local.At) { ConfirmedDay = rows[0].Day, Executed = local.Order.Quantity };
+        // A partial fill requires independent confirmation that the entire remainder is terminal.
+        var filled = confirmed?.Executed ?? local.Order.Quantity;
+        if (confirmed != null && confirmed.ConfirmedDay != brokerDay ||
+            rows.Sum(e => (decimal)e.Quantity) != filled || !state.Positions.TryGetValue(symbol, out var position) ||
+            rows.Sum(e => e.Price * e.Quantity) / filled != position.AveragePrice) return local;
+        reason = $"체결 {filled}계약 · 잔고 롱 {position.LongQuantity} 숏 {position.ShortQuantity}계약 · 귀속 확인 필요";
+        if (position.LongQuantity + (decimal)position.ShortQuantity != filled) return local;
+        var proof = confirmed ?? new SupervisorBrokerOrder(symbol, number, local.Order.Side, local.Order.Quantity,
+            local.Order.LimitPrice, 0, local.At) { ConfirmedDay = brokerDay, Executed = filled };
         var candidate = local with { TradingDay = brokerDay.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture) };
         var result = ReconcileFuture(candidate, state, [proof]);
         reason = "보유 방향·수량 또는 계좌 불일치";

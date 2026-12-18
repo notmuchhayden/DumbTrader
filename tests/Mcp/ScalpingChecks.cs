@@ -67,7 +67,7 @@ internal static class ScalpingChecks
         {
             Check(current() && order.Quantity > 0 && (Holding
                 ? order.Side==SupervisorOrderSide.Sell && order.Quantity==2 && order.LimitPrice==1000 && !Pending
-                : order.Side==SupervisorOrderSide.Buy && order.LimitPrice==1001),"invalid dispatch");
+                : order.Side==SupervisorOrderSide.Buy && order.LimitPrice==1001 && order.Quantity<=5),"invalid dispatch or depth exceeded");
             if (Holding) ExitTag=order.Tag;
             Interlocked.Increment(ref Sent);
             return Task.FromResult(new SupervisorDispatch(true,Holding ? "456" : "123"));
@@ -112,6 +112,9 @@ internal static class ScalpingChecks
         internal int Sent, Quotes, Checks, Rechecks;
         internal bool RecoverShort, MissingProof;
         internal int DetailReads;
+        public Task<SupervisorBrokerOrder[]> ReadPastOrdersAsync(SupervisorAccountState state,DateOnly day,CancellationToken token) =>
+            Task.FromResult<SupervisorBrokerOrder[]>([new("OTHER","52",SupervisorOrderSide.Buy,1,999,0,null)
+                { ConfirmedDay=day,Cancelled=1 }]);
         public Task<FutureExecution[]> ReadFutureExecutionsAsync(SupervisorAccountState snapshot,DateOnly start,DateOnly day,CancellationToken token)
         {
             Interlocked.Increment(ref DetailReads);
@@ -319,13 +322,17 @@ internal static class ScalpingChecks
             {
                 Opening=true, SignalId="old", ScalpTradeId="old", TradingDay="20261215", QuantityBeforeScalpOrder=0
             }),"seed unresolved future entry");
+            const string other = "OFuture/CME/OTHER@2027-03";
+            Check(db.Reserve(new(account.Key,other,1,first.AddDays(-1),new(SupervisorOrderSide.Buy,1,999),"52","accepted")
+                { Opening=true,TradingDay="20261214",QuantityBeforeScalpOrder=0 }),"seed cancelled prior-day entry");
             await using var supervisor = new MarketSupervisor(broker,broker,db,catalog,clock,new LoggingService());
             supervisor.Configure([account],true);
             supervisor.Start();
             string Debug() => $"missing={missing}, sent={broker.Sent}, details={broker.DetailReads}, {supervisor.Message} " +
                 string.Join(",",supervisor.GetStatus().Select(s=>s.State));
-            await Until(()=> missing ? supervisor.GetStatus().Any(s=>s.State.StartsWith("보호 청산 보류")) :
-                db.LastOrder(account.Key,item.Id)?.BrokerNumber=="43", Debug);
+            await Until(()=> db.LastOrder(account.Key,other)?.State=="cancelled" && broker.DetailReads>0 &&
+                (missing ? supervisor.GetStatus().Any(s=>s.State.StartsWith("보호 청산 보류")) :
+                db.LastOrder(account.Key,item.Id)?.BrokerNumber=="43"), Debug);
             Check(broker.DetailReads == 1 && broker.Sent == (missing ? 0 : 1), Debug());
         }
         Console.WriteLine("Restart with an unrecorded short: no proof blocks dispatch, verified fills permit one cover.");
@@ -427,7 +434,7 @@ internal static class ScalpingChecks
                 continue;
             }
             await Until(()=>Order()?.State=="reconciled" && db.Assignments(account.Key).SingleOrDefault()?.FirstFill!=null,Debug);
-            Check(broker.Sent==1 && broker.Quotes==1 && Order()!.Filled==broker.Held && broker.Held>0,Debug());
+            Check(broker.Sent==1 && broker.Quotes==1 && Order()!.Filled==broker.Held && broker.Held is >0 and <=5,Debug());
             if (disturbance)
                 await Until(()=>Row().Details.Contains("주문 내역 재조회") && Row().Details.Contains("호가 회복 대기"),Debug);
             var row = Row();
@@ -779,6 +786,26 @@ internal static class ScalpingChecks
         testEngine.Observe(ovcSamples[^3],1);
         testEngine.Observe(ovcSamples[^2],1);
         var signal = testEngine.Observe(ovcSamples[^1],1);
+        var pairing = new RealtimeScalpingEngine(aggressive,testClock,rule);
+        var unpaired = ovcSamples[^3] with { EventAt=null, BookClock="091000", Venue="HKEX" };
+        Check(pairing.Observe(unpaired,1).BookAt==null &&
+            pairing.Observe(ovcSamples[^2],1).BookAt==testClock.Now,"a subsequent dated OVC verifies the original OVH time");
+        pairing.Observe(unpaired with { BookClock="090957" },1);
+        Check(pairing.Observe(ovcSamples[^1],1).BookAt==null,"stale undated book cannot be revived");
+        var delayedClock = new Clock();
+        var delayed = new RealtimeScalpingEngine(aggressive,delayedClock,rule);
+        var ticks = Stream(delayedClock).ToArray();
+        var delayedEdge = ticks.Select(s=>delayed.Observe(s,1)).ToArray()[^1];
+        delayedClock.Now += TimeSpan.FromMilliseconds(2050);
+        var stale = delayed.Observe(ticks[^1] with { Total=63,Buys=63,Received=delayedClock.Now,
+            EventAt=delayedClock.Now,Stamp=delayedClock.GetTimestamp() },1);
+        Check(delayedEdge.Triggered && delayedEdge.EntryDepth==5 && stale.ValidUntil==null && !stale.Triggered &&
+            stale.RecheckUntil==delayedClock.Now.AddMilliseconds(300),"expired stock depth can only wait, never dispatch");
+        delayedClock.Now += TimeSpan.FromMilliseconds(80);
+        var refreshed = delayed.Observe(ticks[^3] with { Received=delayedClock.Now,EventAt=delayedClock.Now,
+            Stamp=delayedClock.GetTimestamp(),AskSize=3 },1);
+        Check(refreshed.EntryDepth==3 && !refreshed.Triggered && refreshed.ValidUntil==delayedEdge.ValidUntil &&
+            refreshed.Transition==delayedEdge.Transition,"fresh depth rechecks the signal without extending lifetime");
         Check(signal.Triggered && signal.Direction==1 && signal.Windows[1].UnknownRatio==0 &&
             MarketSupervisor.EntryPriceCurrent(signal,signal with { Price=1000 },true,1) &&
             !MarketSupervisor.EntryPriceCurrent(signal,signal with { Ask=1002 },true,1) &&
@@ -832,6 +859,11 @@ internal static class ScalpingChecks
                 .Select(n => new SupervisorCandidate(Stock with { Market=m, Symbol=n.ToString(), Id=$"{m}/{n}" },
                     100, m == "Stock" ? n : -n, n))).ToArray();
             var ranked = MarketFeedCoordinator.RankCandidates(pool).ToArray();
+            var rotation = pool.Where(c => c.Instrument.Market=="Stock").Select(c => c with
+                { LastPrice=10000,Volume=50000,ChangePercent=1,TradingValue=c.Instrument.Symbol=="9" ? 999m : null });
+            var freshPicks = XingSupervisorBroker.RotationCandidates(rotation,new HashSet<string>{"Stock/1"}).ToArray();
+            Check(freshPicks.Length==4 && freshPicks[0].Instrument.Symbol=="9" &&
+                freshPicks.All(c=>c.Instrument.Symbol!="1"),"rotate only new eligible stocks with comparable KRW units");
             var priorities = ranked.Select((i,n) => (i.Id,n)).ToDictionary(x => x.Id,x => x.n);
             var custom = MarketFeedCoordinator.SelectTargets(ranked,[],[],[],new HashSet<string>(),priorities,
                 limits:new(null,null) { StockWatchLimit=4,FutureWatchLimit=12 });

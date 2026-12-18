@@ -125,7 +125,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
         var regular = universe.ReviewContext is null;
         var streaming = regular && universe.OnPlansReady is not null;
         var spike = !regular && universe.AnalysisKind == "가격 급변";
-        var deadlineSeconds = spike ? 30 : 90;
+        var deadlineSeconds = spike ? 30 : streaming ? 110 : 90;
         var targetEffort = regular || spike ? "medium" : "high";
         var levels = SupervisorCodexSettings.EffortsFor(preferences.Model ?? "", SupervisorCodexSettings.CachedModels());
         var effort = (preferences.Effort is null or "medium" or "high") && levels.Contains(targetEffort)
@@ -371,8 +371,14 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
             token.ThrowIfCancellationRequested();
             foreach (var message in notices.SelectMany(n => n).Distinct().ToArray())
                 if (!initialWarnings.Contains(message)) initialWarnings.Add(message);
-            if (failures.FirstOrDefault(e => e is not null && (completed.IsEmpty || e is not SelectionValidationException)) is { } failure)
+            // Only streamed, validated responses may survive a sibling batch timing out.
+            // The normal exclusion path keeps still-valid prior decisions for missing IDs.
+            var allowPartialTimeout = streaming && universe.OnSelectionsExcluded != null && StillSameSession();
+            if (failures.FirstOrDefault(e => e is not null && (completed.IsEmpty ||
+                e is not SelectionValidationException && !(allowPartialTimeout && e is TimeoutException))) is { } failure)
                 throw new InvalidOperationException($"분할 분석 {completed.Count}/{claimed.Count}건 완료 · {failure.Message}", failure);
+            if (failures.Any(e => e is TimeoutException))
+                initialWarnings.Add($"시간 초과 분할 {failures.Count(e => e is TimeoutException)}건 · 검증 완료된 판단만 반영");
             var plans = initialWanted.Concat(claimed.Keys.Except(initialWanted)).Where(completed.ContainsKey)
                 .Select(id => completed[id]).ToArray();
             if (plans.Length != claimed.Count)
@@ -433,8 +439,12 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                     HashSet<string> ids, Dictionary<string, SupervisorEvidence> sources)
                 {
                     var runId = Guid.NewGuid();
-                    var callSettings = streaming && index == 0 && round == 0
-                        ? settings with { TimeoutSeconds = Math.Min(23, settings.TimeoutSeconds) } : settings;
+                    var secondsLeft = (int)(began.AddSeconds(deadlineSeconds)-clock.GetUtcNow()).TotalSeconds;
+                    var callLimit = streaming && index == 0 && round == 0 ? 23 : settings.TimeoutSeconds;
+                    var callSettings = settings with
+                    {
+                        TimeoutSeconds = Math.Min(settings.TimeoutSeconds,Math.Min(callLimit,Math.Max(1,secondsLeft-1)))
+                    };
                     var rejected = new HashSet<string>(StringComparer.Ordinal);
                     var diagnostics = new List<string>();
                     SupervisorSelection[] accepted = [];
@@ -487,7 +497,8 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                     var correcting = correctionPending;
                     correctionPending = false;
                     var fastFirst = streaming && index == 0 && (groups.Length > 1 || !universe.CompareResearch);
-                    var finishOnly = spike || retrying || fastFirst || !correcting && (Volatile.Read(ref toolCalls) >= 7 ||
+                    var finishOnly = spike || retrying || fastFirst || streaming && clock.GetUtcNow() >= began.AddSeconds(deadlineSeconds-35) ||
+                        !correcting && (Volatile.Read(ref toolCalls) >= 7 ||
                         streaming && (!universe.CompareResearch && round >= 1 || clock.GetUtcNow() >= began.AddSeconds(45)));
                     if (quoteBroker is not null)
                     {
@@ -650,7 +661,8 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                     {
                         step = await RequestAsync(client, input, round, false, finishOnly, idsForCall, evidence).ConfigureAwait(false);
                     }
-                    catch (TimeoutException) when (!spike && !retrying && idsForCall.Count > 0)
+                    catch (TimeoutException) when (!spike && !retrying && idsForCall.Count > 0 &&
+                        clock.GetUtcNow() < began.AddSeconds(deadlineSeconds-10))
                     {
                         foreach (var part in idsForCall.Chunk(Math.Max(1, (idsForCall.Count + 1) / 2))) retry.Enqueue(part);
                         reasoningSink?.AppendStep(sessionId, new AiReasoningStepLog(round + 1, clock.GetUtcNow(), "retry",

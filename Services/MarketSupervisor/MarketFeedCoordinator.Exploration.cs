@@ -92,7 +92,8 @@ internal sealed partial class MarketFeedCoordinator
                     ranks[row.Instrument.Id] = ranks.GetValueOrDefault(row.Instrument.Id) + rank;
                 }
             }
-            AddRank(c => market.Key == "Stock" ? c.TradingValue ?? c.LastPrice * c.Volume : c.Volume);
+            // t1463/t1441 report millions of KRW. Live price times volume is in KRW.
+            AddRank(c => market.Key == "Stock" ? c.TradingValue ?? c.LastPrice * c.Volume / 1_000_000m : c.Volume);
             AddRank(c => c.VolumeSurgePercent);
             AddRank(c => market.Key == "Stock" ? c.ChangePercent :
                 c.ChangePercent is decimal change ? Math.Abs(change) : null);

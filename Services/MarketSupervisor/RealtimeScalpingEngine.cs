@@ -8,6 +8,8 @@ internal sealed record FeedSample(string Market, string Symbol, string Code, Dat
     long AskSize = 0, bool Invalid = false, string? Status = null, string? Direction = null)
 {
     public bool Trade => Code is "S3_" or "K3_" or "OVC";
+    public string? BookClock { get; init; }
+    public string? Venue { get; init; }
 }
 
 internal sealed record RealtimeHolding(int Side, decimal Entry, decimal Level, DateTimeOffset FirstFill);
@@ -20,6 +22,7 @@ internal sealed record SignalFrame(DateTimeOffset At, string Status, DateTimeOff
     DateTimeOffset? ValidUntil = null)
 {
     internal DateTimeOffset? RecheckUntil { get; init; }
+    internal long EntryDepth { get; init; }
 }
 
 /// <summary>One consumer per feed generation. All decisions use the clock supplied by the caller.</summary>
@@ -55,7 +58,7 @@ internal sealed class RealtimeScalpingEngine
     private readonly Queue<Bucket> _trades = new();
     private Bucket? _tail;
     private int _count;
-    private FeedSample? _last, _book;
+    private FeedSample? _last, _book, _unpairedBook;
     private DateTimeOffset _began, _next, _nextOpposite;
     private DateTimeOffset? _recoverBy;
     internal const string RecheckingBook = "진입 호가 재확인";
@@ -80,7 +83,7 @@ internal sealed class RealtimeScalpingEngine
         _trades.Clear();
         _tail = null;
         _count = 0;
-        _last = _book = null;
+        _last = _book = _unpairedBook = null;
         _latched = 0;
         _expires = null;
         return Frame(reason);
@@ -97,13 +100,15 @@ internal sealed class RealtimeScalpingEngine
                 "Stock" => sample.Code is not ("S3_" or "K3_" or "HA_" or "H1_"),
                 "OFuture" => sample.Code is not ("OVC" or "OVH"),
                 _ => true
-            } || (_last ?? _book) is { } source &&
+            } || (_last ?? _book ?? _unpairedBook) is { } source &&
                 (source.Symbol != sample.Symbol || source.Market != sample.Market ||
                 (source.Code is "K3_" or "HA_") != (sample.Code is "K3_" or "HA_")))
             return Reset("체결·호가 원천 변경");
         // A missing/ambiguous OVH clock invalidates the book, not the separate OVC trade history.
         if (sample.Code == "OVH" && !sample.Invalid && sample.EventAt == null)
         {
+            _unpairedBook = sample.Received <= now && sample.Stamp <= _clock.GetTimestamp() &&
+                sample.Bid > 0 && sample.Ask > sample.Bid && sample.BidSize > 0 && sample.AskSize > 0 ? sample : null;
             _book = null;
             _expires = null;
             _latched = 0;
@@ -113,6 +118,13 @@ internal sealed class RealtimeScalpingEngine
             sample.Stamp > _clock.GetTimestamp()) return Reset("시각·필드 오류");
         if (sample.Trade)
         {
+            // A quote can arrive before the first dated trade. Reconstruct only its original
+            // exchange timestamp, then apply the usual freshness, sequence and spread checks.
+            if (sample.Code == "OVC" && _unpairedBook is { BookClock: { } time, Venue: { } venue } pending &&
+                pending.Stamp <= sample.Stamp &&
+                MonitoringTape.FutureBookTime(time,at,venue,pending.Received,sample.Received) is { } bookTime)
+                _book = pending with { EventAt = bookTime };
+            _unpairedBook = null;
             if (sample.Price <= 0 || sample.Size <= 0 || sample.Total < sample.Size ||
                 sample.Buys < 0 || sample.Sells < 0) return Reset("체결 수량 오류");
             var side = 0;
@@ -139,16 +151,31 @@ internal sealed class RealtimeScalpingEngine
         }
         else
         {
+            _unpairedBook = null;
             if (at < _book?.EventAt || sample.Bid <= 0 || sample.Ask <= sample.Bid ||
                 sample.BidSize <= 0 || sample.AskSize <= 0) return Reset("호가 공백·역전");
             _book = sample;
         }
         if (_last is not { } trade || _book is not { } book) return Frame("체결·호가 대기");
-        if (!Fresh(trade, now, _policy.MaxTradeAge) || !Fresh(book, now, _policy.MaxBookAge) ||
+        var tradeFresh = Fresh(trade, now, _policy.MaxTradeAge);
+        var bookFresh = Fresh(book, now, _policy.MaxBookAge);
+        if (!tradeFresh || !bookFresh ||
             (trade.EventAt!.Value - book.EventAt!.Value).Duration() > _policy.MaxSkew)
         {
+            // Never authorize on stale depth. An already-triggered entry may wait once
+            // for a new book without extending either its TTL or its original price.
+            if (sample.Market == "Stock" && holding == null && tradeFresh && !bookFresh &&
+                _policy.BookRecoveryMs > 0 && _expires > now && _latched != 0 &&
+                trade.Price == _entryPrice && (_recoverBy == null || _recoverBy > now))
+            {
+                _recoverBy ??= now.AddMilliseconds(_policy.BookRecoveryMs);
+                return Frame(RecheckingBook) with
+                {
+                    Transition = _transition, RecheckUntil = _recoverBy < _expires ? _recoverBy : _expires
+                };
+            }
             _expires = null;
-            return Frame("체결·호가 지연");
+            return Frame(!tradeFresh ? "체결 지연" : !bookFresh ? "호가 지연" : "체결·호가 시각 차이");
         }
         if (tick <= 0 || trade.Price % tick != 0 || book.Ask % tick != 0 || book.Bid % tick != 0)
         {
@@ -237,7 +264,8 @@ internal sealed class RealtimeScalpingEngine
         _latched = direction;
         var status = direction == 0 ? "실시간 감시" : direction > 0 ? "상향 돌파" : "하향 돌파";
         return new(now, status, trade.EventAt, book.EventAt, book.Bid, book.Ask, trade.Price,
-            imbalance, windows, direction, fire, _transition, _expires);
+            imbalance, windows, direction, fire, _transition, _expires)
+            { EntryDepth = direction > 0 ? book.AskSize : direction < 0 ? book.BidSize : 0 };
     }
 
     private bool Fresh(FeedSample s, DateTimeOffset now, TimeSpan max) =>

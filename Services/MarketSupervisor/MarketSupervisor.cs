@@ -932,72 +932,73 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
     }
 
     // Called under the account lock, including for contracts no longer in the active universe.
-    private async Task ReconcileFuturesAsync(SupervisorAccountState state, SupervisorSubmission[] pending,
-        bool aged, CancellationToken token)
+    private readonly ConcurrentDictionary<(string Account,DateOnly Day), (string Key,DateTimeOffset Until)> _historyRetry = new();
+
+    // Run bounded history queries only after the live cancellation and protection pass.
+    private async Task RecoverHistoryAsync(SupervisorAccountState state, CancellationToken token)
     {
-        var today = state.TradeDay.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture);
-        foreach (var local in pending.Where(o => o.TradingDay == today))
-            Apply(local, state.Orders);
-
-        // One bounded detail lookup per trade day, only for unmatched, aged openings.
-        // An outstanding cancellation must never wait behind a history request.
-        if (state.Positions.Count > 0 && !state.Orders.Any(o => o.Remaining > 0))
-        {
-            var unmatched = _store.UnresolvedOrders(state.Account.Key).Where(o => o.Opening &&
-                o.BrokerNumber != null && state.ObservedAt - o.At >= TimeSpan.FromSeconds(45) &&
-                SupervisorOrderRules.FutureSymbol(o) is { } symbol && state.Positions.ContainsKey(symbol));
-            using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
-            budget.CancelAfter(TimeSpan.FromSeconds(4));
-            foreach (var group in unmatched.GroupBy(o => o.TradingDay))
-            {
-                if (!DateOnly.TryParseExact(group.Key, "yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture,
-                    System.Globalization.DateTimeStyles.None, out var date) || date > state.TradeDay) continue;
-                try
-                {
-                    var start = group.Min(o => SupervisorOrderRules.ExecutionStart(o, date));
-                    var executions = await _broker.ReadFutureExecutionsAsync(state, start, date, budget.Token).ConfigureAwait(false);
-                    foreach (var local in group)
-                    {
-                        if (!_accounts.IsCurrent(state)) return;
-                        var result = SupervisorOrderRules.RecoverFutureEntry(local, state, executions, out var reason);
-                        if (result != local) _store.RecordOrder(result);
-                        RiskLog(state.Account.Key, local.InstrumentId + " 상세",
-                            $"{start:yyyyMMdd}~{date:yyyyMMdd} · 체결 {executions.Length}건 · 해당 종목 {executions.Count(e => e.Symbol == SupervisorOrderRules.FutureSymbol(local))}건 · {reason}");
-                    }
-                }
-                catch (Exception ex) when (!token.IsCancellationRequested)
-                {
-                    RiskLog(state.Account.Key, "CIDBQ02400", $"상세 대사 보류 · {ex.GetType().Name}");
-                    break;
-                }
-            }
-        }
-
-        // Historic evidence is supplementary. Never delay an exposed account or a live cancellation.
-        if (!aged || state.Positions.Count != 0 || state.Orders.Any(o => o.Remaining > 0)) return;
-        foreach (var group in pending.GroupBy(o => o.TradingDay))
+        if (state.Incomplete || !_accounts.IsCurrent(state) || state.Orders.Any(o => o.Remaining > 0)) return;
+        var account = state.Account.Key;
+        var pending = _store.UnresolvedOrders(account)
+            .Where(o => state.ObservedAt - o.At >= TimeSpan.FromSeconds(45) && o.BrokerNumber != null)
+            .GroupBy(o => o.TradingDay);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        budget.CancelAfter(TimeSpan.FromSeconds(4));
+        var changed = false;
+        foreach (var group in pending)
         {
             if (!DateOnly.TryParseExact(group.Key, "yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture,
-                System.Globalization.DateTimeStyles.None, out var date) || date >= state.TradeDay) continue;
-            var history = await _broker.ReadPastOrdersAsync(state, date, token).ConfigureAwait(false);
-            if (!_accounts.IsCurrent(state)) return;
-            foreach (var local in group) Apply(local, history);
+                System.Globalization.DateTimeStyles.None, out var date) || date > state.TradeDay) continue;
+            var held = group.Where(o => o.Opening && SupervisorOrderRules.FutureSymbol(o) is { } symbol &&
+                state.Positions.ContainsKey(symbol)).ToArray();
+            var key = (account,date);
+            var fingerprint = $"{state.Epoch}/{state.ConnectionGeneration}/" +
+                string.Join(",",group.Select(o => $"{o.Bar}/{o.State}/{o.KnownFilled}/{o.BrokerNumber}")) +
+                string.Join(",",held.Select(o => state.Positions[SupervisorOrderRules.FutureSymbol(o)!]));
+            if (_historyRetry.TryGetValue(key,out var last) && last.Key == fingerprint && last.Until > _clock.GetUtcNow()) continue;
+            _historyRetry[key] = (fingerprint,_clock.GetUtcNow().AddSeconds(30));
+            try
+            {
+                var history = date < state.TradeDay
+                    ? await _broker.ReadPastOrdersAsync(state,date,budget.Token).ConfigureAwait(false) : state.Orders;
+                if (!_accounts.IsCurrent(state)) return;
+                foreach (var local in group.Except(held))
+                {
+                    if (date == state.TradeDay) continue;
+                    var result = SupervisorOrderRules.ReconcileFuture(local,state,history);
+                    if (result != local) Save(result);
+                    else RiskLog(account,local.InstrumentId,"과거 주문 종결 증거 또는 잔고 일치 확인 대기");
+                }
+                if (held.Length == 0) continue;
+                var start = held.Min(o => SupervisorOrderRules.ExecutionStart(o,date));
+                var executions = await _broker.ReadFutureExecutionsAsync(state,start,date,budget.Token).ConfigureAwait(false);
+                foreach (var local in held)
+                {
+                    if (!_accounts.IsCurrent(state)) return;
+                    var result = SupervisorOrderRules.RecoverFutureEntry(local,state,executions,out var reason,history);
+                    if (result != local) Save(result);
+                    RiskLog(account,local.InstrumentId + " 상세",$"{start:yyyyMMdd}~{date:yyyyMMdd} · 체결 {executions.Length}건 · {reason}");
+                }
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested)
+            {
+                RiskLog(account,"해외선물 과거 대사",$"대사 보류 · {ex.GetType().Name}");
+                break;
+            }
         }
 
-        void Apply(SupervisorSubmission local, IReadOnlyList<SupervisorBrokerOrder> history)
+        if (changed)
         {
-            var updated = SupervisorOrderRules.ReconcileFuture(local, state, history);
-            if (updated == local)
-            {
-                var match = SupervisorOrderRules.Match(local, history, SupervisorOrderRules.FutureSymbol(local) ?? "");
-                var reason = match == null ? "일치하는 주문 내역 없음" : match.Remaining > 0 ? "미체결 잔량 존재" :
-                    $"거래일·잔고·수량 검증 대기 · 주문 {match.Quantity} 체결 {match.Executed} 취소 {match.Cancelled} 거부 {match.Rejected}";
-                RiskLog(state.Account.Key, local.InstrumentId, reason);
-            }
-            if (updated == local || !_accounts.IsCurrent(state)) return;
-            _store.RecordOrder(updated);
-            if (!SupervisorOrderRules.InFlight(updated))
-                _log.Log($"[AI 운용 해외선물 대사] {local.InstrumentId} · {updated.State} · 체결 {updated.KnownFilled}");
+            _accounts.Invalidate(account);
+            WakeExecution();
+        }
+
+        void Save(SupervisorSubmission result)
+        {
+            if (!_accounts.IsCurrent(state)) return;
+            _store.RecordOrder(result);
+            changed = true;
+            RiskLog(account,result.InstrumentId,$"과거 주문 확인 · {result.State} · 체결 {result.KnownFilled}");
         }
     }
 
@@ -1034,7 +1035,24 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             if (future && force && newSnapshot)
                 RiskLog(account.Key, "계좌 조회", $"{cause} · 미확정 {unresolved.Length}건 · 보유 {state.Positions.Count}종목 · 미체결 {state.Orders.Count(o => o.Remaining > 0)}건");
             if (unresolved.Length > 0 && !state.Incomplete && newSnapshot)
-                await ReconcileFuturesAsync(state, unresolved, aged, token).ConfigureAwait(false);
+            {
+                var today = state.TradeDay.ToString("yyyyMMdd",System.Globalization.CultureInfo.InvariantCulture);
+                foreach (var local in unresolved.Where(o => o.TradingDay == today))
+                {
+                    var updated = SupervisorOrderRules.ReconcileFuture(local,state,state.Orders);
+                    if (updated != local && _accounts.IsCurrent(state))
+                    {
+                        _store.RecordOrder(updated);
+                        RiskLog(account.Key,local.InstrumentId,$"당일 대사 · {updated.State} · 체결 {updated.KnownFilled}");
+                    }
+                    else if (updated == local)
+                    {
+                        var match = SupervisorOrderRules.Match(local,state.Orders,SupervisorOrderRules.FutureSymbol(local) ?? "");
+                        RiskLog(account.Key,local.InstrumentId,match == null ? "일치하는 주문 내역 없음" :
+                            $"대사 대기 · 주문 {match.Quantity} 체결 {match.Executed} 취소 {match.Cancelled} 거부 {match.Rejected} 잔량 {match.Remaining}");
+                    }
+                }
+            }
             _reconcile.TryRemove(new KeyValuePair<string,long>(account.Key,loss));
             var risk = RiskSettings;
             var killSwitch = _orderManager.IsKillSwitchActive(state, risk);
@@ -1109,6 +1127,8 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 try { _store.SaveScalpAmounts(state); }
                 catch (Microsoft.Data.Sqlite.SqliteException error) { Report("단타 체결금액 기록", error); }
             }
+            if (future && unresolved.Length > 0 && newSnapshot && IsCurrent(config))
+                await RecoverHistoryAsync(state, token).ConfigureAwait(false);
             if (urgent != default)
                 _urgentProtection.TryRemove(new KeyValuePair<string,DateTimeOffset>(account.Key,urgent));
         }
@@ -1381,7 +1401,10 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             var trigger = stop?.Tag ?? (assignment.ExitBy <= now ? "holding-deadline" : null);
             if (trigger != null)
             {
-                var why = pendingBuy + pendingSell > 0 ? "미체결 잔량 확인 필요" : "진입 체결 증거 대기";
+                var why = pendingBuy + pendingSell > 0 ? "미체결 잔량 확인 필요" :
+                    position.LongQuantity + (decimal)position.ShortQuantity > storedOrder.Order.Quantity
+                        ? $"보유 수량이 주문 수량 초과 · 주문 {storedOrder.Order.Quantity}계약 · 롱 {position.LongQuantity} 숏 {position.ShortQuantity}계약 · 계좌 확인 필요"
+                        : "진입 체결 증거 대기";
                 var message = $"보호 청산 보류 · {trigger} · {why}";
                 RiskLog(key.Key, key.Id + " 보호", message);
                 Publish(message, stopPrice);
@@ -1601,6 +1624,13 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 return;
             }
             order = sizedOrder;
+            if (!hasPosition && signal != null)
+            {
+                if (await ConfirmSignalAsync(signal, token).ConfigureAwait(false) is not { } depth) return;
+                var available = Math.Min(signal.Frame.EntryDepth, depth.EntryDepth);
+                if (available <= 0) { Publish("진입 최우선 호가 잔량 확인 대기"); return; }
+                order = order with { Quantity = Math.Min(order.Quantity,available) };
+            }
 
             if (SupervisorOrderRules.Reject(account, quote, input, order, _clock.GetUtcNow()) is { } rejection)
             {
@@ -1685,7 +1715,12 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             if (risk != RiskSettings || killSwitch) return Block("리스크 설정 또는 손실 한도 변경");
             if (plan == null || !CurrentProfile(plan,instrument.Market)) return Block("투자 설정 변경 또는 배정 없음");
             if (_clock.GetUtcNow() >= session?.EntryUntil) return Block("신규 진입 마감");
-            if (signal != null && !SignalCurrent(signal, signal.Watch.Frame)) return false;
+            if (signal != null)
+            {
+                var latest = signal.Watch.Frame;
+                if (!SignalCurrent(signal, latest)) return false;
+                if (latest!.EntryDepth < order!.Quantity) return Block("전송 직전 최우선 호가 잔량 감소");
+            }
             if (plan.ExpiresAt + grace <= _clock.GetUtcNow()) return Block("전략 배정 만료");
             return _store.Plans(key.Key).Any(row => row.Selection.InstrumentId == key.Id && row.IssuedAt == plan.IssuedAt)
                 || Block("전략 재배정");

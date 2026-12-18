@@ -27,7 +27,10 @@ internal sealed partial class CodexSupervisorAnalyst
             .ThenByDescending(id => movers.GetValueOrDefault(id)?.TradingValue ?? 0)
             .ThenByDescending(id => movers.GetValueOrDefault(id)?.Volume ?? 0)
             .ThenByDescending(id => movers.GetValueOrDefault(id)?.VolumeSurgePercent ?? 0).ToArray();
-        return [ordered.Take(2).ToArray(), .. ordered.Skip(2).Chunk(6)];
+        // Keep the first pair fast. Balance the remaining calls across the five workers.
+        var remaining = Math.Max(0,ordered.Length-2);
+        var size = Math.Clamp((remaining+4)/5, 3, 5);
+        return [ordered.Take(2).ToArray(), .. ordered.Skip(2).Chunk(size)];
     }
 
     private sealed record BarSnapshot(int Minutes, int Count, DateTimeOffset ClosedAt, decimal? High,
