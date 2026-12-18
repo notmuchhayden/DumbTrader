@@ -16,6 +16,11 @@ internal sealed record SupervisorCodexSettings(string? Model, string? Effort)
     };
     public string StockHorizon { get; init; } = "Auto";
     public string FutureHorizon { get; init; } = "Auto";
+    internal const int DefaultWatchLimit = 10;
+    public int StockWatchLimit { get; init; } = DefaultWatchLimit;
+    public int FutureWatchLimit { get; init; } = DefaultWatchLimit;
+    internal int WatchLimit(string market) =>
+        (market == "Stock" ? StockWatchLimit : FutureWatchLimit) is > 0 and var limit ? limit : DefaultWatchLimit;
     public Guid StockRevision { get; init; }
     public Guid FutureRevision { get; init; }
 

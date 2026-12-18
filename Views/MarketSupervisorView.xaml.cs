@@ -39,6 +39,8 @@ public partial class MarketSupervisorView : UserControl
             FutureStyle.SelectedItem = preferences.StyleFor("OFuture");
             StockHorizon.SelectedValue = preferences.StockHorizon;
             FutureHorizon.SelectedValue = preferences.FutureHorizon;
+            StockWatchLimit.Text = preferences.WatchLimit("Stock").ToString();
+            FutureWatchLimit.Text = preferences.WatchLimit("OFuture").ToString();
             SetEfforts(preferences.Effort);
         }
         catch (Exception ex)
@@ -90,14 +92,19 @@ public partial class MarketSupervisorView : UserControl
     {
         try
         {
+            if (!int.TryParse(StockWatchLimit.Text, out var stocks) || stocks < 1 ||
+                !int.TryParse(FutureWatchLimit.Text, out var futures) || futures < 1)
+                throw new ArgumentException("최대 감시 개수는 시장별로 1 이상의 정수를 입력하세요.");
             var preferences = SupervisorCodexSettings.FromInput(CodexModel.Text, CodexEffort.SelectedValue as string,
                 StockStyle.SelectedItem as string ?? "", FutureStyle.SelectedItem as string ?? "",
-                StockHorizon.SelectedValue as string ?? "", FutureHorizon.SelectedValue as string ?? "");
+                StockHorizon.SelectedValue as string ?? "", FutureHorizon.SelectedValue as string ?? "") with
+                { StockWatchLimit = stocks, FutureWatchLimit = futures };
             if (preferences is { Model: { } model, Effort: { } effort } && _codexModels.TryGetValue(model, out var valid) &&
                 !valid.Contains(effort, StringComparer.Ordinal))
                 throw new ArgumentException("선택한 모델이 지원하는 추론 강도를 선택하세요.");
             _supervisor.UpdatePreferences(preferences);
-            CodexSettingsStatus.Text = "저장했습니다. 다음 AI 분석부터 적용됩니다.";
+            WatchCounts.Text = _supervisor.WatchCounts;
+            CodexSettingsStatus.Text = "감시 한도를 적용했습니다. 나머지 설정은 다음 AI 분석부터 적용됩니다.";
         }
         catch (Exception ex) { CodexSettingsStatus.Text = ex.Message; }
     }
@@ -297,6 +304,7 @@ public partial class MarketSupervisorView : UserControl
     {
         ScalpMode.Text = _supervisor.ScalpMode;
         AppliedProfiles.Text = _supervisor.ProfileStatus;
+        WatchCounts.Text = _supervisor.WatchCounts;
         var running = _supervisor.AnalysisEnabled;
         string State(string market) => !running || !_supervisor.Accounts.Any(a => a.Market == market)
             ? "꺼짐" : _supervisor.Automatic ? "자동매매 중" : "분석 중";

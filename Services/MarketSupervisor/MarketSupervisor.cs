@@ -149,7 +149,12 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             _preferences = new(null,null) { StockHorizon = "", FutureHorizon = "" };
             _message = "매매 성향·기간 설정 오류 · 다시 저장할 때까지 신규 진입 보류";
         }
+        _feedCoordinator?.ApplyLimits(_preferences);
     }
+
+    internal string WatchCounts => _feedCoordinator?.WatchCounts ?? "";
+    private bool IsFeedTarget(SupervisorInstrument item) =>
+        _feedCoordinator?.HasFeed(item.Market) != true || _feedCoordinator.IsSelected(item);
 
     private SupervisorCodexSettings _preferences;
     private readonly ConcurrentDictionary<string, TradingProfile> _appliedProfiles = new();
@@ -169,10 +174,12 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             var revised = next.Revise(_preferences);
             _store.SaveCodexSettings(revised);
             Volatile.Write(ref _preferences, revised);
+            _feedCoordinator?.ApplyLimits(revised);
             _feedCoordinator?.RestrictExploration(Accounts.Where(a=>Profile(a.Market).Horizon=="Scalp")
                 .Select(a=>a.Market).ToArray());
             foreach (var (key,w) in _watches)
-                if (!w.Protecting && !CurrentProfile(w.Plan,key.Market)) _watches.TryRemove(key,out _);
+                if (!w.Protecting && !w.PendingEntry && (!CurrentProfile(w.Plan,key.Market) || !IsFeedTarget(w.Item)))
+                    _watches.TryRemove(key,out _);
         }
         WakeExecution();
     }
@@ -222,12 +229,19 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
     internal SupervisorStatus[] GetStatus(string? instrumentId = null)
     {
         var keys = Accounts.Select(row => row.Key).ToHashSet(StringComparer.Ordinal);
+        var registered = _feedCoordinator?.RegisteredIds("Stock");
+        registered?.UnionWith(_feedCoordinator!.RegisteredIds("OFuture"));
         return _rows.Where(row => keys.Contains(row.Key.Account) && (instrumentId is null || row.Key.Instrument == instrumentId))
-            .Select(row => row.Value).OrderBy(row => row.AccountLabel).ThenBy(row => row.InstrumentId).ToArray();
+            .Select(row => row.Value with { Subscribed = registered?.Contains(row.Key.Instrument) == true })
+            .OrderByDescending(row => row.Subscribed).ThenBy(row => row.AccountLabel).ThenBy(row => row.InstrumentId).ToArray();
     }
 
-    internal SupervisorInstrument[] PendingFutureItems() =>
-        AnalysisEnabled && Accounts.Any(a => a.Market == "OFuture") ? _feedCoordinator?.AnalysisTargets("OFuture") ?? [] : [];
+    internal SupervisorInstrument[] PendingFutureItems()
+    {
+        if (!AnalysisEnabled || !Accounts.Any(a => a.Market == "OFuture") || _feedCoordinator == null) return [];
+        var registered = _feedCoordinator.RegisteredIds("OFuture");
+        return _feedCoordinator.AnalysisTargets("OFuture").Where(i => registered.Contains(i.Id)).ToArray();
+    }
 
     internal (SupervisorInstrument Instrument, SupervisorStatus Status)[] GetActiveMarketItems(string market)
     {
@@ -235,9 +249,10 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         if (keys.Count == 0) return [];
 
         var list = new List<(SupervisorInstrument, SupervisorStatus)>();
+        var registered = _feedCoordinator?.RegisteredIds(market);
         foreach (var (key, status) in _rows)
         {
-            if (!keys.Contains(key.Account)) continue;
+            if (!keys.Contains(key.Account) || registered?.Contains(key.Instrument) == false) continue;
             if (!_activeInstruments.TryGetValue(key, out var inst) || inst.Market != market || IsManual(inst)) continue;
             if (status.Direction == "watch" && status.Strategy is null && status.Holding == "보유 없음" &&
                 !(market == "OFuture" && AnalysisEnabled && status.ExpiresAt > _clock.GetUtcNow())) continue;
@@ -440,6 +455,13 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
 
     private void RequestAnalysis() => Interlocked.Exchange(ref _runAnalysis, 1);
 
+    private void OnRegistrationsChanged(bool addedActive)
+    {
+        _log.Log($"[AI 운용] {WatchCounts}");
+        if (addedActive) WakeExecution();
+        NotifyStateChanged();
+    }
+
     private void WakeExecution()
     {
         try
@@ -464,6 +486,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             _feedCoordinator.BarCompleted += OnCompletedBar;
             _feedCoordinator.LiveTickObserved += OnLiveTick;
             _feedCoordinator.Sample += OnSample;
+            _feedCoordinator.RegistrationsChanged += OnRegistrationsChanged;
         }
         if (_accountService is not null)
         {
@@ -1256,12 +1279,13 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             // Preserve the warm window for a possible first fill, but issue no new entry signals.
             pendingWatch.PendingEntry = true;
         }
-        else if (!realtime || hasPosition || blocked || plan?.Selection.Direction is not ("buy" or "short"))
+        else if (!realtime || hasPosition || blocked || plan?.Selection.Direction is not ("buy" or "short") ||
+            !IsFeedTarget(instrument))
             _watches.TryRemove(watchKey,out _);
         else if (signal == null)
         {
             var (window,basis) = await PrepareScalpAsync(config,account,instrument,plan,now,token);
-            if (!IsCurrent(config) || !CurrentProfile(plan,instrument.Market)) return;
+            if (!IsCurrent(config) || !CurrentProfile(plan,instrument.Market) || !IsFeedTarget(instrument)) return;
             var watch = _watches.AddOrUpdate(watchKey, _ => new(instrument,plan,account.Epoch,_clock),
                 (_,old) => !old.Protecting && !old.PendingEntry && old.Plan.IssuedAt == plan.IssuedAt && old.Plan.PolicyHash == plan.PolicyHash && old.Invalid == null && old.Epoch == account.Epoch &&
                     old.Session?.Session == window?.Session && old.Plan.AccountKey == key.Key ? old : new(instrument,plan,account.Epoch,_clock));
@@ -1884,6 +1908,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             _feedCoordinator.BarCompleted -= OnCompletedBar;
             _feedCoordinator.LiveTickObserved -= OnLiveTick;
             _feedCoordinator.Sample -= OnSample;
+            _feedCoordinator.RegistrationsChanged -= OnRegistrationsChanged;
         }
         if (_accountService is not null)
         {

@@ -12,14 +12,16 @@ internal sealed partial class MonitoringTape : IDisposable
     private readonly OFutureRealDataService? _futures;
     private readonly IXASessionService? _session;
     private readonly TimeProvider _clock;
+    private readonly MarketFeedCoordinator? _coordinator;
     private readonly object _gate = new();
     private readonly Dictionary<(string Market, string Symbol), Series> _series = [];
     private bool _connected;
     private bool _disposed;
 
     public MonitoringTape(StockRealDataService? stocks = null, OFutureRealDataService? futures = null,
-        IXASessionService? session = null, TimeProvider? clock = null)
+        IXASessionService? session = null, TimeProvider? clock = null, MarketFeedCoordinator? coordinator = null)
     {
+        _coordinator = coordinator;
         _stocks = stocks;
         _futures = futures;
         _session = session;
@@ -47,6 +49,7 @@ internal sealed partial class MonitoringTape : IDisposable
             if (_disposed) return;
             var wanted = selected.Where(i => i.Market is "Stock" or "OFuture" && !string.IsNullOrWhiteSpace(i.Symbol))
                 .DistinctBy(Key).ToDictionary(Key);
+            _coordinator?.SyncPreviews(wanted.Values.ToArray());
             foreach (var (key, previous) in _series.ToArray())
             {
                 if (wanted.TryGetValue(key, out var next) && previous.Matches(next)) continue;
@@ -74,6 +77,13 @@ internal sealed partial class MonitoringTape : IDisposable
         var item = series.Item;
         try
         {
+            if (_coordinator?.HasFeed(item.Market) == true)
+            {
+                // Listen to the shared feed without retaining a separate registration after rotation.
+                series.Active = true;
+                series.Reconnecting = false;
+                return;
+            }
             if (item.Market == "Stock")
                 _stocks?.SubscribeStockRealData(item.Symbol, Board(item), Owner, series.Reconnecting);
             else if (_futures != null)
@@ -95,6 +105,7 @@ internal sealed partial class MonitoringTape : IDisposable
 
     private void Release(SupervisorInstrument item)
     {
+        if (_coordinator?.HasFeed(item.Market) == true) return;
         // Each feed has its own owner set. Always attempt both releases.
         static void TryRelease(Action action)
         {

@@ -45,7 +45,12 @@ internal sealed partial class MarketFeedCoordinator
         if (ids.Count > 0) _coverage[market] = new(at,ids,Ids(live));
     }
 
-    internal const int MarketCapacity = 10;
+    private SupervisorCodexSettings _limits = new(null,null);
+    internal void ApplyLimits(SupervisorCodexSettings settings)
+    {
+        lock (_subscriptionGate) _limits = settings;
+        SyncActiveInstruments(null);
+    }
     private SupervisorInstrument[] _scouts = [];
     private Dictionary<string,int> _rank = new();
     private HashSet<string> _protectedIds = [];
@@ -98,7 +103,7 @@ internal sealed partial class MarketFeedCoordinator
     internal static SupervisorInstrument[] SelectTargets(IEnumerable<SupervisorInstrument> active,
         IEnumerable<SupervisorInstrument> analysis, IEnumerable<SupervisorInstrument> scouts,
         IEnumerable<SupervisorInstrument> research, IReadOnlySet<string> required, IReadOnlyDictionary<string,int> ranks,
-        FeedDecisions? decisions = null)
+        FeedDecisions? decisions = null, SupervisorCodexSettings? limits = null)
     {
         IEnumerable<SupervisorInstrument> Ranked(IEnumerable<SupervisorInstrument> items) =>
             items.OrderBy(i => ranks.GetValueOrDefault(i.Id,int.MaxValue)).ThenBy(i => i.Id,StringComparer.Ordinal);
@@ -108,25 +113,32 @@ internal sealed partial class MarketFeedCoordinator
             .ThenByDescending(i => decisions?.Priority(i.Id) ?? 0)
             .DistinctBy(i => (i.Market,i.Symbol))
             .GroupBy(i => i.Market)
-            .SelectMany(group => group.Take(Math.Max(MarketCapacity,group.Count(i => required.Contains(i.Id)))))
+            .SelectMany(group => group.Take(Math.Max(limits?.WatchLimit(group.Key) ?? SupervisorCodexSettings.DefaultWatchLimit,
+                group.Count(i => required.Contains(i.Id)))))
             .ToArray();
     }
 
     private DateTimeOffset? FullScan => Interlocked.Read(ref _fullScanTicks) is > 0 and var ticks
         ? new DateTimeOffset(ticks, TimeSpan.Zero) : null;
 
-    internal string ExplorationStatus
+    internal string WatchCounts
     {
         get
         {
             lock (_subscriptionGate)
             {
-                int Count(string market) => _subscribed.Values.Count(i => i.Market == market);
-                return $"AI 실시간 주식 {Count("Stock")}/{MarketCapacity} · 해외선물 {Count("OFuture")}/{MarketCapacity} · 등록 실패 {_failed} · 전 시장 조회 {FullScan:HH:mm:ss} UTC" +
-                    string.Concat(_coverage.Select(p=>$"\n{p.Key} · {p.Value.Description}"));
+                string Count(string market)
+                {
+                    var items = _registered.Values.Where(i => i.Market == market).ToArray();
+                    return $"{items.Length}/{_limits.WatchLimit(market)} (보호 {items.Count(i => _protectedIds.Contains(i.Id))})";
+                }
+                return $"AI 실시간 주식 {Count("Stock")} · 해외선물 {Count("OFuture")}";
             }
         }
     }
+
+    internal string ExplorationStatus => $"{WatchCounts} · 등록 실패 {_failed} · 전 시장 조회 {FullScan:HH:mm:ss} UTC" +
+        string.Concat(_coverage.Select(p=>$"\n{p.Key} · {p.Value.Description}"));
 
     internal void RestrictExploration(string[] markets)
     {

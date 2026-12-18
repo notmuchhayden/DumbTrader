@@ -10,6 +10,7 @@
                   SelectionChanged="Selection_Changed" MouseDoubleClick="Rows_MouseDoubleClick"
                   ToolTip="종목 행을 더블클릭하면 해당 시장 모니터 차트로 바로 이동합니다.">
             <DataGrid.Columns>
+                <DataGridTextColumn Header="AI 실시간" Binding="{Binding SubscriptionLabel}" Width="Auto"/>
                 <DataGridTextColumn Header="종목·계약" Binding="{Binding InstrumentId}" Width="*"/>
                 <DataGridTextColumn Header="종목명·계약명" Binding="{Binding InstrumentName}" Width="*" MinWidth="100"/>
                 <DataGridTextColumn Header="계좌" Binding="{Binding AccountLabel}" Width="*"/>

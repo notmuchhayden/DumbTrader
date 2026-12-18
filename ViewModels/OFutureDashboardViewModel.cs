@@ -78,7 +78,7 @@ namespace DumbTrader.ViewModels
         public string ConnectionStatus => _sessionService.IsConnected ? "Xing 연결" : "Xing 연결 끊김";
         public bool IsReceivingOFutureData => _isReceivingOFutureData;
         public string ReceivingStatus => !_isActive ? "화면 비활성" : !_isReceivingOFutureData ? "수신 정지"
-            : _dashboardSubscriptions.Count > 0 || _temporarySymbol != null ? "OVC 구독 중" : "OVC 구독 대기";
+            : _dashboardSubscriptions.Count > 0 || SelectedOFutureCard?.IsTemporary == true ? "OVC 구독 중" : "OVC 구독 대기";
         public string LastTradeReceivedText => _lastLiveTradeReceivedAtUtc?.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture) ?? "없음";
         public string LastTradeStoredText => _lastStoredTradeAtUtc?.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture) ?? "없음";
         public bool IsTradeStale => !_isActive || !_isReceivingOFutureData || !_sessionService.IsConnected
@@ -196,7 +196,6 @@ namespace DumbTrader.ViewModels
             if (!_isActive) return;
             foreach (var symbol in _dashboardSubscriptions.Keys.ToArray())
                 _oFutureRealDataService.UnsubscribeTrade(symbol);
-            ReleaseTemporary();
             _dashboardSubscriptions.Clear();
             _isActive = false;
             _tradeFlushTimer.Stop();
@@ -407,7 +406,6 @@ namespace DumbTrader.ViewModels
                 ?? OFutureCards.FirstOrDefault();
             if (!ReferenceEquals(SelectedOFutureCard, nextSelection))
                 SelectedOFutureCard = nextSelection;
-            SyncTemporary();
             if (SelectedOFutureCard is null) LoadSelectedOFutureChartData();
         }
 
@@ -448,7 +446,6 @@ namespace DumbTrader.ViewModels
                 _oFutureRealDataService.UnsubscribeTrade(symbol);
                 _dashboardSubscriptions.TryRemove(symbol, out _);
             }
-            ReleaseTemporary();
             _isReceivingOFutureData = false;
             _tickWork.ClearPending();
             _completedBarStrategies.Clear();
@@ -459,37 +456,9 @@ namespace DumbTrader.ViewModels
             _loggingService.Log("해외선물 실시간 데이터 수신 중지");
         }
 
-        // A display-only owner keeps temporary contracts out of manual strategies and reconciliation.
-        private const string TemporaryOwner = "dashboard-ai-selection";
-        private string? _temporarySymbol;
-        private void ReleaseTemporary()
-        {
-            if (_temporarySymbol is not { } symbol) return;
-            _oFutureRealDataService.UnsubscribeTrade(symbol, TemporaryOwner);
-            _oFutureRealDataService.UnsubscribeOrderBook(symbol, TemporaryOwner);
-            _temporarySymbol = null;
-        }
-
-        private void SyncTemporary()
-        {
-            var symbol = _isActive && _isReceivingOFutureData && SelectedOFutureCard is { IsTemporary: true } card
-                ? card.Symbol : null;
-            if (_temporarySymbol == symbol) return;
-            ReleaseTemporary();
-            if (symbol is null) return;
-            _temporarySymbol = symbol;
-            if (!_oFutureRealDataService.SubscribeTrade(symbol, TemporaryOwner) |
-                !_oFutureRealDataService.SubscribeOrderBook(symbol, TemporaryOwner))
-            {
-                ReleaseTemporary();
-                _loggingService.Log($"해외선물 AI 임시 계약 실시간 구독 실패 · {symbol}");
-            }
-        }
-
         private void SyncOFutureSubscriptions()
         {
             if (!_isActive || !_isReceivingOFutureData) return;
-            SyncTemporary();
             var watchlistSymbols = OFutureWatchlist.Select(contract => contract.Symbol)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 

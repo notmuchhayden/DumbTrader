@@ -34,6 +34,7 @@ internal static class ScalpingChecks
         internal string? ExitTag;
         internal long HeldUnits = 3;
         internal Action? WhilePlanning;
+        internal SupervisorInstrument[] Instruments = [Stock];
         public TradingWindow WindowFor(SupervisorInstrument item, DateTimeOffset now) =>
             new("session",now.AddHours(-1),now.AddMinutes(30),now.AddMinutes(40),now.AddMinutes(45));
         public Task<SupervisorAccount[]> ListAccountsAsync(CancellationToken token) => Task.FromResult(new[] { Account });
@@ -54,7 +55,7 @@ internal static class ScalpingChecks
             return Task.FromResult(recent);
         }
         public Task<SupervisorUniverse> ReadUniverseAsync(IReadOnlySet<string> markets, CancellationToken token) => Task.FromResult(new SupervisorUniverse(
-            new Dictionary<string,SupervisorInstrument>{{Stock.Id,Stock}},[new(Stock,1000,1,1000000)],"test"));
+            Instruments.ToDictionary(i => i.Id),Instruments.Select(i => new SupervisorCandidate(i,1000,1,1000000)).ToArray(),"test"));
         public Task<SupervisorQuote> ReadQuoteAsync(SupervisorInstrument instrument,int interval,CancellationToken token)
         {
             Interlocked.Increment(ref Quotes);
@@ -86,7 +87,8 @@ internal static class ScalpingChecks
             WhilePlanning?.Invoke();
             var plan = new SupervisorPlan(Account.Key,new(Stock.Id,"buy",StrategyId,"test",[]),
                 clock.Now,clock.Now.AddMinutes(5),[]) { Profile = Scalp, RealtimeSource = rule.Source, PolicyHash = catalog.PolicyHash(RealtimeStrategies.Find(StrategyId)!,Scalp,rule.Source) };
-            return Task.FromResult(new[]{plan});
+            return Task.FromResult(Instruments.Select(i => plan with
+                { Selection = plan.Selection with { InstrumentId = i.Id } }).ToArray());
         }
     }
 
@@ -504,6 +506,20 @@ internal static class ScalpingChecks
             var candidates = Enumerable.Range(1,25).Select(n => Stock with
                 { Id = $"Stock/KOSPI/{n:D6}", Symbol = $"{n:D6}" }).ToArray();
             feed.Explore(["Stock"],candidates);
+            using (var previews = new MonitoringTape(prices,clock:clock,coordinator:feed))
+            {
+                previews.Sync(candidates.TakeLast(3));
+                Check(prices.Subscriptions.Count == 10 && !prices.Subscriptions.ContainsKey("000025"),
+                    "monitor previews cannot add subscriptions outside the AI budget");
+                feed.ApplyLimits(new(null,null) { StockWatchLimit=3,FutureWatchLimit=12 });
+                Check(prices.Subscriptions.Count == 3 && feed.RegisteredIds("Stock").Count == 3,
+                    "saved limit immediately shrinks physical and dashboard subscriptions");
+                feed.SyncActiveInstruments(candidates,candidates.TakeLast(4).Select(i => i.Id).ToHashSet());
+                Check(prices.Subscriptions.Keys.ToHashSet().SetEquals(candidates.TakeLast(4).Select(i => i.Symbol)),
+                    "only protected items can exceed a lowered limit");
+                feed.SyncActiveInstruments([]);
+                feed.ApplyLimits(new(null,null));
+            }
             feed.ObserveResearch(candidates.Reverse(),clock.Now.AddMinutes(5));
             feed.TrackAnalysis(candidates.Skip(10),clock.Now.AddMinutes(5));
             feed.SyncActiveInstruments(candidates,[candidates[^1].Id]);
@@ -691,6 +707,27 @@ internal static class ScalpingChecks
 
         var clock = new Clock();
         CheckSubscriptions(clock);
+        {
+            var limitStore = new SupervisorStore(Path.Combine(folder,"dashboard-limit.db"));
+            var settings = old with { StockHorizon="Scalp", StockWatchLimit=3 };
+            limitStore.SaveCodexSettings(settings);
+            var fake = new Simulation(clock,catalog) { Instruments = Enumerable.Range(1,12)
+                .Select(n => Stock with { Id=$"Stock/KOSPI/{n:D6}",Symbol=$"{n:D6}" }).ToArray() };
+            var prices = new StockRealDataService(() =>
+                System.Reflection.DispatchProxy.Create<IXARealService,MonitoringViewChecks.StockFeedProxy>());
+            using var feed = new MarketFeedCoordinator(prices,clock:clock);
+            await using var runtime = new MarketSupervisor(fake,fake,limitStore,catalog,clock,new LoggingService(),feedCoordinator:feed);
+            runtime.Configure([Account],false);
+            runtime.Start();
+            string DescribeLimit() => runtime.Message + runtime.RealtimeDiagnostics;
+            await Until(() => runtime.GetStatus().Length == 12 && runtime.RealtimeDiagnostics.Contains("관찰 3종목"),DescribeLimit);
+            Check(runtime.GetActiveMarketItems("Stock").Length == 3 && runtime.GetStatus().Count(s => s.Subscribed) == 3 &&
+                prices.Subscriptions.Count == 3,"dashboard and watchers share the saved limit even with 12 AI plans");
+            runtime.UpdatePreferences(settings with { StockWatchLimit=1 });
+            await Until(() => runtime.RealtimeDiagnostics.Contains("관찰 1종목") &&
+                runtime.GetActiveMarketItems("Stock").Length == 1,DescribeLimit);
+            Check(prices.Subscriptions.Count == 1 && fake.Sent == 0,"live limit update without sending orders");
+        }
         Check(XingSupervisorBroker.IsDemoLogin("demo.ebestsec.co.kr","demo") &&
             !XingSupervisorBroker.IsDemoLogin("hts.ebestsec.co.kr","demo") &&
             !XingSupervisorBroker.IsDemoLogin("demo.ebestsec.co.kr","live") &&
@@ -796,6 +833,10 @@ internal static class ScalpingChecks
                     100, m == "Stock" ? n : -n, n))).ToArray();
             var ranked = MarketFeedCoordinator.RankCandidates(pool).ToArray();
             var priorities = ranked.Select((i,n) => (i.Id,n)).ToDictionary(x => x.Id,x => x.n);
+            var custom = MarketFeedCoordinator.SelectTargets(ranked,[],[],[],new HashSet<string>(),priorities,
+                limits:new(null,null) { StockWatchLimit=4,FutureWatchLimit=12 });
+            Check(custom.Count(i => i.Market=="Stock") == 4 && custom.Count(i => i.Market=="OFuture") == 12,
+                "independent custom limits");
             var selected = MarketFeedCoordinator.SelectTargets([ranked[14]],ranked.Reverse(),ranked,ranked,
                 new HashSet<string> { "OFuture/1" }, priorities);
             Check(selected.Length == 20 && selected.GroupBy(i => i.Market).All(g => g.Count() == 10 &&

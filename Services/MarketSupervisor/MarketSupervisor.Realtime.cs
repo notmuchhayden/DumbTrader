@@ -206,7 +206,8 @@ internal sealed partial class MarketSupervisor
     }
 
     private bool Attached(Watch w) => !IsManual(w.Item) && _watches.GetValueOrDefault((w.Item.Market,w.Item.Symbol)) == w &&
-        w.Epoch == _broker.Epoch && (w.Protecting || CurrentProfile(w.Plan,w.Item.Market) && w.Plan.ExpiresAt > _clock.GetUtcNow());
+        w.Epoch == _broker.Epoch && (w.Protecting || (w.PendingEntry || IsFeedTarget(w.Item)) &&
+            CurrentProfile(w.Plan,w.Item.Market) && w.Plan.ExpiresAt > _clock.GetUtcNow());
 
     private async Task ConsumeSamplesAsync(CancellationToken token)
     {

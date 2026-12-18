@@ -466,7 +466,9 @@ internal static class SupervisorChecks
             var legacy = JsonSerializer.Deserialize<SupervisorCodexSettings>("""{"Model":"old","Effort":"medium"}""")!;
             Check(legacy.StockStyle == "균형형" && legacy.FutureStyle == "균형형" &&
                 legacy.StyleInstructions("Stock") == "", "legacy settings retain original selection rules");
-            var saved = SupervisorCodexSettings.FromInput(" supervisor-fixture ", "high", "공격적", "보수적");
+            Check(legacy.WatchLimit("Stock") == 10 && legacy.WatchLimit("OFuture") == 10, "legacy watch limits");
+            var saved = SupervisorCodexSettings.FromInput(" supervisor-fixture ", "high", "공격적", "보수적") with
+                { StockWatchLimit = 4, FutureWatchLimit = 12 };
             store.SaveCodexSettings(saved);
             var reopened = new SupervisorStore(storePath);
             Check(reopened.LoadCodexSettings() == saved && saved.StyleInstructions("OFuture").Contains("보수적"),

@@ -193,6 +193,8 @@ internal sealed record SupervisorStatus(string InstrumentId, string InstrumentNa
     SupervisorEvidence[] Evidence)
 {
     public bool ScalpMonitoring { get; init; }
+    public bool Subscribed { get; init; }
+    public string SubscriptionLabel => Subscribed ? "구독 중" : "미구독";
     public string DirectionLabel => Direction switch
     {
         "buy" when ScalpMonitoring => "롱 감시",

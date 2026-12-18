@@ -102,7 +102,17 @@
                                     <Label Content="해외선물 투자 기간" Target="{Binding ElementName=FutureHorizon}" Padding="0,0,0,5"/>
                                     <ComboBox x:Name="FutureHorizon" DisplayMemberPath="Value" SelectedValuePath="Key" AutomationProperties.Name="해외선물 투자 기간"/>
                                 </StackPanel>
+                                <StackPanel Margin="0,8,6,0">
+                                    <Label Content="주식 최대 감시 종목 수" Target="{Binding ElementName=StockWatchLimit}" Padding="0,0,0,5"/>
+                                    <TextBox x:Name="StockWatchLimit" Text="10" AutomationProperties.Name="주식 최대 감시 종목 수"/>
+                                </StackPanel>
+                                <StackPanel Margin="6,8,0,0">
+                                    <Label Content="해외선물 최대 감시 계약 수" Target="{Binding ElementName=FutureWatchLimit}" Padding="0,0,0,5"/>
+                                    <TextBox x:Name="FutureWatchLimit" Text="10" AutomationProperties.Name="해외선물 최대 감시 계약 수"/>
+                                </StackPanel>
                             </UniformGrid>
+                            <TextBlock Text="보유·미체결·주문 확인 중인 종목은 한도에 포함하며, 한도를 넘어도 감시를 유지합니다." TextWrapping="Wrap" Margin="0,6,0,0"/>
+                            <TextBlock x:Name="WatchCounts" TextWrapping="Wrap" Margin="0,6,0,0" FontWeight="SemiBold"/>
                             <TextBlock x:Name="ScalpMode" TextWrapping="Wrap" Margin="0,8,0,0" FontWeight="SemiBold" Foreground="{DynamicResource Brush.TextPrimary}"/>
                             <TextBlock x:Name="AppliedProfiles" TextWrapping="Wrap" Margin="0,8,0,0" Foreground="{DynamicResource Brush.TextPrimary}"/>
                             <TextBlock Text="자동은 기존 봉 전략을 유지합니다. 단타는 AI가 돌파·눌림목·호가 불균형 중 전략을 고르고 실시간 스크립트가 신호를 판단합니다. 데이트레이딩은 세션 내 종료, 스윙은 이월 가능 여부를 확인합니다." TextWrapping="Wrap" Margin="0,6,0,0"/>

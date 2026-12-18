@@ -125,6 +125,25 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
     }
     private readonly object _subscriptionGate = new();
     private readonly Dictionary<string, SupervisorInstrument> _subscribed = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, SupervisorInstrument> _registered = new(StringComparer.Ordinal);
+    private SupervisorInstrument[] _previews = [];
+    internal void SyncPreviews(SupervisorInstrument[] items)
+    {
+        lock (_subscriptionGate)
+        {
+            if (_previews.SequenceEqual(items)) return;
+            _previews = items;
+        }
+        SyncActiveInstruments(null);
+    }
+
+    internal HashSet<string> RegisteredIds(string market)
+    {
+        lock (_subscriptionGate) return _registered.Values.Where(i => i.Market == market)
+            .Select(i => i.Id).ToHashSet();
+    }
+
+    internal bool HasFeed(string market) => market == "Stock" ? _stockFeed != null : _futureFeed != null;
     private readonly ConcurrentDictionary<(string Market, string Symbol), LiveTick> _latestTicks = new();
     private readonly ConcurrentDictionary<(string InstrumentId, int Interval), SeededSeries> _series = new();
     private readonly ConcurrentDictionary<(string Market, string Symbol), Book> _books = new();
@@ -139,6 +158,7 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
     private bool _disposed;
 
     internal event Action<FeedSample>? Sample;
+    internal event Action<bool>? RegistrationsChanged;
     public event Action<string, string, decimal, DateTimeOffset>? LiveTickObserved;
     public event Action<string, string, int, SupervisorBar>? BarCompleted;
 
@@ -185,8 +205,6 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
     {
         if (_disposed) return;
 
-        SupervisorInstrument[] toAdd;
-        SupervisorInstrument[] toRemove;
         lock (_subscriptionGate)
         {
             foreach(var row in _interest.Where(p=>p.Value.Until <= _clock.GetUtcNow() || !Eligible(p.Value.Item)))_interest.TryRemove(row);
@@ -200,7 +218,8 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
             if (protectedIds != null) _protectedIds = protectedIds;
             else if (activeInstruments != null) _protectedIds.IntersectWith(_active.Select(i => i.Id));
             var desired = SelectTargets(_active, _analysisInterest.Values.Select(v => v.Item),
-                _scouts.Where(i => _scalpMarkets.Contains(i.Market) && Eligible(i)), targets, _protectedIds, _rank, _decisions)
+                _scouts.Where(i => _scalpMarkets.Contains(i.Market) && Eligible(i)), targets.Concat(_previews.Where(Eligible)),
+                _protectedIds, _rank, _decisions, _limits).Where(i => HasFeed(i.Market))
                 .ToDictionary(i => i.Id,StringComparer.Ordinal);
             foreach (var (key,item) in _exploring)
                 if (!_scalpMarkets.Contains(item.Market) || !desired.ContainsKey(item.Id))
@@ -211,18 +230,22 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
             foreach (var item in desired.Values.Where(i => _scalpMarkets.Contains(i.Market)))
                 _exploring[(item.Market,item.Symbol)] = item;
             var now = _clock.GetUtcNow();
-            toAdd = desired.Values.Where(i => !_subscribed.ContainsKey(i.Id) &&
-                _failures.GetValueOrDefault(i.Id).Retry <= now).ToArray();
-            toRemove = _subscribed.Values.Where(i => !desired.ContainsKey(i.Id)).ToArray();
-
-            foreach (var item in toRemove) _subscribed.Remove(item.Id);
-            foreach (var item in toAdd) _subscribed[item.Id] = item;
+            _subscribed.Clear();
+            foreach (var item in desired.Values)
+                if (_failures.GetValueOrDefault(item.Id).Retry <= now) _subscribed[item.Id] = item;
+            if (_registered.Count == _subscribed.Count && _registered.Keys.All(_subscribed.ContainsKey)) return;
         }
-
-        if (toAdd.Length == 0 && toRemove.Length == 0) return;
 
         void ApplyOnUi()
         {
+            // A settings save on the UI thread can overtake queued background changes.
+            // Always reconcile the latest selection against registrations actually made.
+            SupervisorInstrument[] toRemove, toAdd;
+            lock (_subscriptionGate)
+            {
+                toRemove = _registered.Values.Where(i => !_subscribed.ContainsKey(i.Id)).ToArray();
+                toAdd = _subscribed.Values.Where(i => !_registered.ContainsKey(i.Id)).ToArray();
+            }
             foreach (var item in toRemove)
             {
                 _books.TryRemove((item.Market, item.Symbol), out _);
@@ -253,7 +276,8 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
                         _futureFeed.UnsubscribeOrderBook(item.Symbol, OwnerName);
                     }
                 }
-                catch { }
+                catch { Interlocked.Increment(ref _failed); }
+                lock (_subscriptionGate) _registered.Remove(item.Id);
             }
 
             foreach (var item in toAdd)
@@ -297,7 +321,18 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
                     Interlocked.Increment(ref _failed);
                     continue;
                 }
-                lock (_subscriptionGate) _failures.Remove(item.Id);
+                lock (_subscriptionGate)
+                {
+                    _registered[item.Id] = item;
+                    _failures.Remove(item.Id);
+                }
+            }
+            if (toRemove.Length != 0 || toAdd.Length != 0)
+            {
+                bool addedActive;
+                lock (_subscriptionGate)
+                    addedActive = toAdd.Any(i => _registered.ContainsKey(i.Id) && _active.Any(a => a.Id == i.Id));
+                RegistrationsChanged?.Invoke(addedActive);
             }
         }
 
@@ -619,6 +654,7 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
+        lock (_subscriptionGate) _previews = [];
         ClearResearch();
         SyncActiveInstruments([]);
         _analysisBooks.Clear();
