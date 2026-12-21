@@ -97,6 +97,35 @@ namespace DumbTrader.Services
                 request.Generation, Mode.ToString(), request.RejectionCode, request.WaitReasons, request.Owner?.Id);
         }
 
+        // Isolate a stalled AI chart queue without delaying order, account or interactive traffic.
+        private const int ChartQueueLimit = 4;
+        private static readonly TimeSpan ChartQueueAge = TimeSpan.FromSeconds(6);
+        private long? _chartStall;
+        private long _chartGeneration;
+        private static bool Chart(ScheduledRequest request) => request.TrCode == "t8412" &&
+            request.Priority == XingRequestPriority.Research;
+        internal bool ChartPaused
+        {
+            get
+            {
+                lock (_stateLock) return _chartStall is long at && _chartGeneration == (Guard?.Generation ?? 0)
+                    && _clock.GetElapsedTime(at) < TimeSpan.FromSeconds(20);
+            }
+        }
+
+        private void ObserveChartDelay(ScheduledRequest request, bool timedOut = false)
+        {
+            if (!Chart(request) || !timedOut && _clock.GetElapsedTime(request.EnqueuedAt) < ChartQueueAge) return;
+            lock (_stateLock)
+            {
+                if (ChartPaused || request.Generation != (Guard?.Generation ?? 0)) return;
+                _chartStall = _clock.GetTimestamp();
+                _chartGeneration = request.Generation;
+            }
+            XingDiagnostics.Write($"chart_paused code=t8412 seconds=20 request={request.Id:N} cause={(timedOut ? "timeout" : "queue")}");
+            Wake();
+        }
+
         private long _transmissions;
         private readonly Dictionary<string,long> _marketReads = new();
         private readonly Dictionary<string,(long Total,Queue<double> Delays)> _traffic = new();
@@ -109,6 +138,7 @@ namespace DumbTrader.Services
                 {
                     var lines = new List<string> { $"\n전송 대기열 거절 {Interlocked.Read(ref _refused)} · 최근 256건 대기 시간" };
                     if (Guard != null) lines.Add(Guard.Status);
+                    if (ChartPaused) lines.Add("국내주식 분석 분봉 지연 · 추가 수집 일시 정지");
                     lines.Add(PolicySummary());
                     if (_marketReads.Count > 0)
                         lines.Add("시세·순위 실제 전송  " + string.Join(" · ",_marketReads.OrderBy(p=>p.Key).Select(p=>$"{p.Key} {p.Value}회")));
@@ -186,6 +216,13 @@ namespace DumbTrader.Services
             }
             lock (_stateLock)
             {
+                if (Chart(request) && (ChartPaused || _queue.Count(row => Chart(row) &&
+                    !row.CancellationToken.IsCancellationRequested) >= ChartQueueLimit))
+                {
+                    Interlocked.Increment(ref _refused);
+                    Record(request, ChartPaused ? "chart_paused" : "chart_queue_full");
+                    return false;
+                }
                 var capacity = priority != XingRequestPriority.Order ? PendingLimit - OrderReserve :
                     request.IsOrder ? PendingLimit : PendingLimit - OrderOnlyReserve;
                 if (_queue.Count >= capacity
@@ -195,7 +232,12 @@ namespace DumbTrader.Services
                     Record(request, "refused");
                     return false;
                 }
-                request.WakeOnCancel = cancellationToken.Register(() => { Record(request, "cancelled_before_send"); Wake(); });
+                request.WakeOnCancel = cancellationToken.Register(() =>
+                {
+                    ObserveChartDelay(request);
+                    Record(request, "cancelled_before_send");
+                    Wake();
+                });
                 _queue.Add(request);
                 _queueRevision++;
             }
@@ -287,6 +329,9 @@ namespace DumbTrader.Services
                     result = InvokeOnOwnerContext(() =>
                     {
                         if (request.CancellationToken.IsCancellationRequested) return -1;
+                        ObserveChartDelay(request);
+                        if (Chart(request) && ChartPaused)
+                            throw new InvalidOperationException("분봉 조회 대기 기한 초과");
                         if (Guard != null && Guard.Generation != request.Generation)
                             throw new InvalidOperationException("Xing 연결 상태가 변경되었습니다.");
                         void RecordAttempt()
@@ -373,6 +418,21 @@ namespace DumbTrader.Services
                     Reject(request, "Xing 연결 복구 중이거나 이전 세션의 요청입니다.");
                     continue;
                 }
+                if (Chart(request))
+                {
+                    ObserveChartDelay(request);
+                    if (ChartPaused)
+                    {
+                        RemovePending(request);
+                        request.WakeOnCancel.Dispose();
+                        Record(request, "chart_paused");
+                        Reject(request, "분봉 지연으로 추가 조회 보류");
+                        continue;
+                    }
+                    var remaining = ChartQueueAge - _clock.GetElapsedTime(request.EnqueuedAt);
+                    if (remaining < TimeSpan.Zero) remaining = TimeSpan.Zero;
+                    if (wait == Timeout.InfiniteTimeSpan || remaining < wait) wait = remaining;
+                }
                 if (ActiveWait(request) is { } activeWait)
                 {
                     NotifyWaiting(request, activeWait);
@@ -403,7 +463,12 @@ namespace DumbTrader.Services
                     continue;
                 }
 
-                var counters = InvokeOnOwnerContext(() => ReadServerRateCounters(request));
+                var counters = InvokeOnOwnerContext(() => request.CancellationToken.IsCancellationRequested ||
+                    Chart(request) && (ChartPaused || _clock.GetElapsedTime(request.EnqueuedAt) >= ChartQueueAge)
+                    ? null : ReadServerRateCounters(request));
+                if (request.CancellationToken.IsCancellationRequested) return (null, null, TimeSpan.Zero);
+                ObserveChartDelay(request);
+                if (Chart(request) && ChartPaused) return (null, null, TimeSpan.Zero);
                 request.Counters = counters;
                 var eligible = counters?.CanSchedule(mode) == true;
                 var common = !eligible ? conservativeDelay :
@@ -476,6 +541,7 @@ namespace DumbTrader.Services
                 if (expectedRequest is not null && !ReferenceEquals(active, expectedRequest))
                     return false;
                 _inFlight.Remove(trCode);
+                if (expectedRequest != null) ObserveChartDelay(active,true);
                 Guard?.Finish(active.Generation, active.Id, expectedRequest != null, false);
                 if (resetQuery && !_retiredQueries.TryGetValue(queryIdentity, out _))
                     _retiredQueries.Add(queryIdentity, new RetiredMarker());

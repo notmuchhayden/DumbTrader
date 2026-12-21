@@ -118,6 +118,7 @@ public sealed partial class XingTrQuerySchedulerService
     // One second is reserved for the response. Planned 1/5-minute reads share a TR.
     internal TimeSpan BarPreparationBudget(string code, int plannedAhead, TimeSpan elapsed)
     {
+        if (code == "t8412" && ChartPaused) return TimeSpan.Zero;
         var baseline = TimeSpan.FromSeconds(3);
         if (Mode != RateMode.Independent)
             return CanQueueResearch(TimeSpan.FromSeconds(2), out _, code: code) ? baseline : TimeSpan.Zero;

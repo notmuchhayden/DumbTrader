@@ -79,16 +79,21 @@ internal sealed partial class XingSupervisorBroker
             .GroupBy(row => row.Id, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
 
+        var scanAt = clock.GetUtcNow();
+        var stockScan = stocksEnabled && (marketData == null ||
+            StockAnalysisPolicy.ScanAllowed(scanAt,marketData.StockCalendar(scanAt)));
+        if (stocksEnabled && !stockScan && !futuresEnabled)
+            return new(market,[], "국내주식 장외 · 잔고 및 미체결 관리") { ScannedAt = scanAt };
         var rawReadings = new List<SupervisorCandidate>();
         var failures = new List<string>();
-        var live = (feeds?.FreshMovers(epoch,clock.GetUtcNow()) ?? []).Where(q => market.ContainsKey(q.Instrument.Id)).ToArray();
+        var live = (feeds?.FreshMovers(epoch,clock.GetUtcNow()) ?? []).Where(q => market.ContainsKey(q.Instrument.Id) && (stockScan || q.Instrument.Market!="Stock")).ToArray();
         rawReadings.AddRange(live);
         var freshIds = live.Select(q=>q.Instrument.Id).ToHashSet();
 
         var fullRanking = false;
         var stockMap = market.Values.Where(item => item.Market == "Stock")
             .ToDictionary(item => item.Symbol, StringComparer.OrdinalIgnoreCase);
-        if (stockMap.Count > 0)
+        if (stockScan && stockMap.Count > 0)
         {
             var stockScanCount = 0;
             if (feeds?.CanUseStockRanking(clock.GetUtcNow(),live.Count(q=>q.Instrument.Market=="Stock")) == true)
@@ -193,7 +198,7 @@ internal sealed partial class XingSupervisorBroker
             // Batch queries can take longer than a scout quote's lifetime.
             var finished = clock.GetUtcNow();
             rawReadings.RemoveRange(0,live.Length);
-            var fresh = feeds.FreshMovers(epoch,finished).Where(q=>market.ContainsKey(q.Instrument.Id)).ToArray();
+            var fresh = feeds.FreshMovers(epoch,finished).Where(q=>market.ContainsKey(q.Instrument.Id) && (stockScan || q.Instrument.Market!="Stock")).ToArray();
             if (fullRanking)
             {
                 feeds.Scanned(finished);

@@ -65,11 +65,18 @@ internal sealed partial class CodexSupervisorAnalyst
         {
             var (item, minutes) = target;
             var now = clock.GetUtcNow();
+            bool Allowed()
+            {
+                if (!current()) return false;
+                var at = clock.GetUtcNow();
+                return item.Market != "Stock" || StockAnalysisPolicy.ScanAllowed(at,service.StockCalendar(at));
+            }
+            if (remote && !Allowed()) return;
             try
             {
                 var result = await service.GetBarsAsync(new(item, minutes, 21) { MinutePairId = pairId },
                     new(remote ? MarketUse.LiveAnalysis : MarketUse.LocalOnly, now, Reserve: sends.Reserve,
-                        Authorized: current, Lifetime: ct), ct).ConfigureAwait(false);
+                        Authorized: remote ? Allowed : current, Lifetime: ct), ct).ConfigureAwait(false);
                 var live = feed?.AnalysisBars(item, minutes, epoch, now) ?? [];
                 var bars = result.Items.Where(b => b.Valid && !b.DateOnly && b.ClosedUtc <= now &&
                     b.ReceivedUtc <= clock.GetUtcNow())

@@ -42,6 +42,13 @@ internal sealed partial class BrokerQueryCatalog
         lock (_cacheGate)
         {
             foreach (var old in _cache.Keys.Where(old => old.Epoch != key.Epoch).ToArray()) _cache.Remove(old);
+            // A 110-row preload also satisfies an identical ordinary 1m query.
+            if (MarketRequestTrace.Current?.Purpose == MarketUse.LiveAnalysis && !key.PreloadFive && key.Id == "stock.minute_bars" && key.Input.Category == "1")
+            {
+                var pair = key with { PreloadFive = true };
+                if (_pending.ContainsKey(pair) || _cache.TryGetValue(pair,out var prior) &&
+                    Age(prior.ReceivedAtUtc) <= freshSeconds) key = pair;
+            }
             _cache.TryGetValue(key, out var existing);
             if (existing is not null && Age(existing.ReceivedAtUtc) <= freshSeconds)
             {
@@ -83,7 +90,7 @@ internal sealed partial class BrokerQueryCatalog
         {
             var result = await fetch(Reserve, Authorized, pending.Stop.Token).ConfigureAwait(false);
             if (executor.SessionEpoch != key.Epoch) throw Disconnected();
-            if (result.ReceivedAtUtc is not null && result.Status is "ok" or "no_data")
+            if (result.ReceivedAtUtc is not null && (result.Status is "ok" or "no_data" || result.MoreHistoryOnly))
             {
                 lock (_cacheGate)
                 {
@@ -109,7 +116,7 @@ internal sealed partial class BrokerQueryCatalog
             {
                 if (_pending.TryGetValue(key, out var current) && current == pending) _pending.Remove(key);
                 pending.Finished = true;
-                pending.Stop.Dispose();
+                if (pending.Consumers.Count != 0) pending.Stop.Dispose();
             }
         }
     }
@@ -124,13 +131,24 @@ internal sealed partial class BrokerQueryCatalog
         }
         finally
         {
+            bool cancel = false;
             lock (_cacheGate)
             {
                 pending.Consumers.Remove(consumer);
                 if (!pending.Finished && pending.Consumers.Count == 0)
                 {
                     if (_pending.TryGetValue(key, out var current) && current == pending) _pending.Remove(key);
-                    pending.Stop.Cancel();
+                    cancel = true;
+                }
+            }
+            // Cancellation can synchronously call back into authorization and the dispatcher.
+            if (cancel)
+            {
+                try { await pending.Stop.CancelAsync().ConfigureAwait(false); }
+                finally
+                {
+                    _ = pending.Task.ContinueWith(_ => pending.Stop.Dispose(), CancellationToken.None,
+                        TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                 }
             }
         }

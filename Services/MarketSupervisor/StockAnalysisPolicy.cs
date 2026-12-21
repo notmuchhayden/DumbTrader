@@ -42,6 +42,23 @@ internal static class StockAnalysisPolicy
             .Select(p => p.Selection.InstrumentId).Take(4).ToHashSet(StringComparer.Ordinal);
     }
 
+    // Only candidate discovery and new orders stop at the closing auction.
+    // Positions, cancellations and risk checks run on their independent execution loop.
+    internal static bool ScanAllowed(DateTimeOffset now,TradingSession[] calendar,bool warm = true)
+    {
+        var day = MarketTime.KoreaDay(now);
+        var today = calendar.Where(s=>MarketTime.KoreaDay(s.StartUtc)==day && s.ReceivedUtc<=now)
+            .OrderBy(s=>s.StartUtc).ToArray();
+        if (today.Length == 0)
+        {
+            if (day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) return false;
+            var start = MarketTime.KoreaStart(day).AddHours(9);
+            return now >= start.AddMinutes(warm ? -30 : 0) && now < start.AddMinutes(380);
+        }
+        if (warm && PreOpen(now,today) != null) return true;
+        return today.Any(s=>s.StartUtc<=now && now < (s == today[^1] ? s.EndUtc.AddMinutes(-10) : s.EndUtc));
+    }
+
     internal static DateTimeOffset? PreOpen(DateTimeOffset now, TradingSession[] sessions)
     {
         var day = MarketTime.KoreaDay(now);

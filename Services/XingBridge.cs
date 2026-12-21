@@ -46,7 +46,9 @@ internal sealed class XingBridge : IDisposable
             RedirectStandardInput = true, RedirectStandardOutput = true,
             StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = new UTF8Encoding(false)
         }) ?? throw new IOException("Xing 프로세스를 시작할 수 없습니다.");
-        _ = Task.Run(ReadLoop);
+        // A synchronous COM caller can occupy the dispatcher or a pool thread.
+        // Reading its reply must never need either of those resources.
+        new Thread(ReadLoop) { IsBackground=true, Name="Xing IPC replies" }.Start();
         if (Call(0, "ping").GetInt32() != _worker.Id) throw new IOException("Xing 프로세스 확인 실패");
         XingDiagnostics.Write($"worker_ready pid={_worker.Id}");
     }
@@ -66,7 +68,7 @@ internal sealed class XingBridge : IDisposable
     {
         if (!_objects.TryRemove(id, out _) || Closed) return;
         try { Call(id, "release"); }
-        catch (Exception) { Fail(); }
+        catch (Exception) { Fail("release"); }
     }
 
     internal JsonElement Call(int id, string method, params object?[] args)
@@ -74,6 +76,8 @@ internal sealed class XingBridge : IDisposable
         lock (_send)
         {
             if (Closed) throw new XingTransportException("Xing 통신 프로세스의 연결이 끊겼습니다.");
+            var started = Stopwatch.GetTimestamp();
+            var phase = "write";
             var waiting = new TaskCompletionSource<XingPacket>(TaskCreationOptions.RunContinuationsAsynchronously);
             _waiting = waiting;
             XingPacket response;
@@ -82,34 +86,40 @@ internal sealed class XingBridge : IDisposable
                 var line = JsonSerializer.Serialize(new { Id = id, Method = method, Args = args });
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(method == "Login" ? 60 : 10));
                 _worker.StandardInput.WriteLineAsync(line).WaitAsync(timeout.Token).GetAwaiter().GetResult();
+                phase = "reply";
                 response = waiting.Task.WaitAsync(timeout.Token).GetAwaiter().GetResult();
                 if (response.Id != id) throw new InvalidDataException();
             }
             catch (Exception error)
             {
-                Fail();
+                XingDiagnostics.Write($"ipc_failure id={id} method={method} phase={phase} elapsed_ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0} error={error.GetType().Name}");
+                Fail(error is OperationCanceledException ? "ipc_timeout" : "ipc_error");
                 throw new XingTransportException("Xing 응답이 중단되었습니다. 주문 결과를 확인하세요.", error);
             }
             finally { _waiting = null; }
+            var elapsed = Stopwatch.GetElapsedTime(started);
+            if (elapsed >= TimeSpan.FromSeconds(2))
+                XingDiagnostics.Write($"ipc_slow id={id} method={method} elapsed_ms={elapsed.TotalMilliseconds:F0}");
             if (response.Kind == "error") throw new InvalidOperationException($"Xing {method} 처리 실패 ({response.Value})");
             return response.Value is JsonElement value ? value : default;
         }
     }
 
-    private async Task ReadLoop()
+    private void ReadLoop()
     {
+        var reason = "eof";
         try
         {
-            while (await _worker.StandardOutput.ReadLineAsync().ConfigureAwait(false) is { } line)
+            while (_worker.StandardOutput.ReadLine() is { } line)
             {
                 var packet = JsonSerializer.Deserialize<XingPacket>(line)!;
                 if (packet.Kind is "reply" or "error")
                 {
-                    if (_waiting?.TrySetResult(packet) != true) break;
+                    if (_waiting?.TrySetResult(packet) != true) { reason = "unexpected_reply"; break; }
                     continue;
                 }
                 // Losing a trade/fill silently would leave the strategy with inconsistent state.
-                if (Interlocked.Increment(ref _queued) > 8192) break;
+                if (Interlocked.Increment(ref _queued) > 8192) { reason = "event_overflow"; break; }
                 _ = _owner.BeginInvoke(() =>
                 {
                     Interlocked.Decrement(ref _queued);
@@ -117,26 +127,29 @@ internal sealed class XingBridge : IDisposable
                 });
             }
         }
-        catch (Exception ex) { if (!Closed) XingDiagnostics.Write($"pipe_failure {ex.GetType().Name}"); }
-        finally { Fail(); }
+        catch (Exception ex) { reason = "pipe_" + ex.GetType().Name; }
+        finally { Fail(reason); }
     }
 
-    private void Fail()
+    private void Fail(string reason)
     {
         if (Interlocked.Exchange(ref _closed, 1) != 0) return;
         _waiting?.TrySetException(new IOException("Xing worker disconnected"));
         try
         {
             var exit = _worker.HasExited ? $"0x{_worker.ExitCode:X8}" : "pipe_closed";
-            XingDiagnostics.Write($"worker_lost pid={_worker.Id} exit={exit} queued={Volatile.Read(ref _queued)}");
+            XingDiagnostics.Write($"worker_lost pid={_worker.Id} exit={exit} reason={reason} queued={Volatile.Read(ref _queued)}");
         }
         catch (Exception) { XingDiagnostics.Write("worker_lost"); }
         StopWorker();
         _owner.BeginInvoke(DispatcherPriority.Send, new Action(() =>
         {
-            foreach (var proxy in _objects.Values.Where(p => p is IXASessionService))
-                proxy.Notify(new(proxy.Id, "Disconnect"));
-            _lost();
+            try
+            {
+                foreach (var proxy in _objects.Values.Where(p => p is IXASessionService))
+                    proxy.Notify(new(proxy.Id, "Disconnect"));
+            }
+            finally { _lost(); }
         }));
     }
 

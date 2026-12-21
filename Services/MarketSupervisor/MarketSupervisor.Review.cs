@@ -105,6 +105,7 @@ internal sealed partial class MarketSupervisor
 
     private void QueueReview(Settings config, SupervisorAccount account, SupervisorInstrument item, SupervisorPlan? p, DateTimeOffset at, string cause)
     {
+        if (item.Market=="Stock" && !StockScanAllowed(_clock.GetUtcNow(),false)) return;
         var key = (account.Key, item.Id);
         if (p is null && at - _reviewTimes.GetValueOrDefault(key) < TimeSpan.FromMinutes(2))
             return;
@@ -139,6 +140,7 @@ internal sealed partial class MarketSupervisor
                     {
                         if (!_reviewQueue.TryRemove(pair)) continue;
                         var item = pair.Value;
+                        if (item.Instrument.Market=="Stock" && !StockScanAllowed(_clock.GetUtcNow(),false)) continue;
                         if (!ReferenceEquals(config.Analysis, item.Settings.Analysis) ||
                             !universe.Instruments.ContainsKey(item.Instrument.Id)) continue;
                         if (!item.Conditional && item.EventAt - _reviewTimes.GetValueOrDefault(pair.Key) < TimeSpan.FromMinutes(2))

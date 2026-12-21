@@ -90,6 +90,17 @@ internal static class CoveragePlanner
         var at = ctx.AsOfUtc;
         var expected = MarketSessionResolver.LastClose(q, at, sessions);
         var last = bars.LastOrDefault()?.ClosedUtc;
+        // In a confirmed regular KRX session the final ten minutes are a call auction.
+        // Do not invent continuous bars there, or discard an actual closing print.
+        bool Auction(TradingSession row) => q.Item.Market=="Stock" && q.Minutes is 1 or 5 or 10 &&
+            row.Source.StartsWith("calendar/open/",StringComparison.Ordinal) &&
+            row.EndUtc == MarketTime.KoreaStart(MarketTime.KoreaDay(row.StartUtc)).AddMinutes(930) &&
+            row.StartUtc < row.EndUtc.AddMinutes(-10);
+        if (expected is { } close && sessions.Any(s=>Auction(s) && close>s.EndUtc.AddMinutes(-10) && close<=s.EndUtc))
+        {
+            var continuous = MarketTime.KoreaStart(MarketTime.KoreaDay(close)).AddMinutes(920);
+            expected = last > continuous && last <= close ? last : continuous;
+        }
         var covered = Merge(bars.Select(b => new MarketRange(b.OpenUtc, b.ClosedUtc)));
         List<MarketRange> gaps = [];
         var count = q.LastSessions ?? q.Count;
@@ -101,7 +112,7 @@ internal static class CoveragePlanner
         {
             // Only test within sessions. Breaks and overnight boundaries are not missing bars.
             var windows = sessions.Where(s => s.EndUtc > from && s.StartUtc < to)
-                .Select(s => new MarketRange(s.StartUtc, s.EndUtc)).ToList();
+                .Select(s => new MarketRange(s.StartUtc, Auction(s) ? s.EndUtc.AddMinutes(-10) : s.EndUtc)).ToList();
             if (q.Item.Market == "Stock")
             {
                 for (var day = MarketTime.KoreaDay(from); day <= MarketTime.KoreaDay(to); day = day.AddDays(1))

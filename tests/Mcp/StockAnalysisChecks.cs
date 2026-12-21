@@ -18,6 +18,33 @@ internal static class StockAnalysisChecks
         Check(StockAnalysisPolicy.PreOpen(start.AddHours(1),
             [new("KRX","20261221",open.AddHours(1),open.AddHours(7),"special",start)]) == open.AddHours(1),
             "delayed session");
+        var day = new TradingSession("calendar/KRX","20261221",open,open.AddMinutes(390),"calendar/open/fixture",start);
+        Check(StockAnalysisPolicy.ScanAllowed(start,[day]) && !StockAnalysisPolicy.ScanAllowed(start,[day],false) &&
+            StockAnalysisPolicy.ScanAllowed(open.AddMinutes(379),[day]) &&
+            !StockAnalysisPolicy.ScanAllowed(open.AddMinutes(380),[day]) &&
+            !StockAnalysisPolicy.ScanAllowed(open.AddHours(7),[day]) &&
+            !StockAnalysisPolicy.ScanAllowed(open,[day with { EndUtc=open }]) &&
+            !StockAnalysisPolicy.ScanAllowed(open.AddMinutes(171),[day with { EndUtc=open.AddHours(3) }]),
+            "preparation, close, holiday and short session boundaries");
+        var stock = new SupervisorInstrument("Stock/KOSPI/000001","Stock","000001","fixture","KOSPI",null);
+        foreach (var minutes in new[] { 1,5,10 })
+        {
+            var cutoff = open.AddMinutes(380);
+            var bars = Enumerable.Range(0,21).Select(i => {
+                var end = cutoff.AddMinutes((i-20)*minutes);
+                return new MarketBar(end.AddMinutes(-minutes),end,100,101,99,100,20,"fixture",day.EndUtc);
+            }).ToArray();
+            var context = new MarketReadContext(MarketUse.LocalOnly,day.EndUtc.AddHours(1));
+            var query = new BarQuery(stock,minutes,21);
+            var ok = CoveragePlanner.Assess(query,context,bars,[day],"test");
+            Check(ok.Status==MarketStatus.Complete && ok.Items.Length==21 &&
+                ok.LastEventUtc==cutoff && ok.MissingRanges?.Length==0,"no artificial auction bars");
+            var missing = CoveragePlanner.Assess(query,context,bars.Where((_,i)=>i!=18).ToArray(),[day],"test");
+            Check(missing.Status==MarketStatus.Partial && missing.MissingRanges?.Length==1,"real trading gap retained");
+            var final = bars[^1] with { OpenUtc=day.EndUtc.AddMinutes(-minutes), ClosedUtc=day.EndUtc };
+            Check(CoveragePlanner.Assess(query,context,[..bars[1..],final],[day],"test").LastEventUtc==day.EndUtc,
+                "keep actual closing bar");
+        }
         static SupervisorCandidate Candidate(int n, decimal change, decimal price, bool etf = false) =>
             new(new($"Stock/KOSPI/{n:D6}", "Stock", $"{n:D6}", "테스트", "KOSPI", null) { IsEtf = etf },
                 price, change, 1000) { TradingValue = 10000 - n, DayHigh = 110, DayLow = 100, VolumeSurgePercent = n };

@@ -32,19 +32,20 @@ internal sealed class XingWorker(Dispatcher owner, StreamWriter output)
         var output = new StreamWriter(Console.OpenStandardOutput(), encoding) { AutoFlush = true };
         Console.SetOut(TextWriter.Null);
         var worker = new XingWorker(dispatcher, output);
-        _ = Task.Run(async () =>
+        var reader = new Thread(() =>
         {
             try
             {
-                while (await input.ReadLineAsync() is { } line)
+                while (input.ReadLine() is { } line)
                 {
                     var command = JsonSerializer.Deserialize<XingCall>(line)!;
-                    await dispatcher.InvokeAsync(() => worker.Execute(command));
+                    dispatcher.Invoke(() => worker.Execute(command),DispatcherPriority.Normal);
                 }
             }
             catch (Exception ex) { XingDiagnostics.Write($"worker_pipe_closed {ex.GetType().Name}"); }
             finally { Environment.Exit(0); } // Parent closed the pipe. Do not release pending COM calls in-process.
-        });
+        }) { IsBackground=true, Name="Xing IPC commands" };
+        reader.Start();
     }
 
     private void Emit(XingPacket packet) => output.WriteLine(JsonSerializer.Serialize(packet));

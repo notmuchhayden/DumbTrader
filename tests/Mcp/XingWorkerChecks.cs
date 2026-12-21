@@ -46,6 +46,30 @@ internal static class XingWorkerChecks
         Check(!guard.Allow(guard.Generation, false), "offline");
         Console.WriteLine("Xing pause, single probe, backoff and generation checks passed.");
 
+        var queue = new XingTrQuerySchedulerService(clock);
+        var owner = new object();
+        using var started = new ManualResetEventSlim();
+        Check(queue.Enqueue("t8412",owner,()=> { started.Set(); return 0; },priority:XingRequestPriority.Research)
+            && started.Wait(TimeSpan.FromSeconds(4)), "initial chart request");
+        using var cancel = new CancellationTokenSource();
+        for (int i=0;i<4;i++)
+            Check(queue.Enqueue("t8412",new object(),()=>0,priority:XingRequestPriority.Research,
+                cancellationToken:cancel.Token), "bounded pending research");
+        Check(!queue.Enqueue("t8412",new object(),()=>0,priority:XingRequestPriority.Research), "chart backlog cap");
+        clock.Seconds+=7;
+        cancel.Cancel();
+        Check(queue.ChartPaused && queue.BarPreparationBudget("t8412",0,TimeSpan.Zero)==TimeSpan.Zero &&
+            !queue.Enqueue("t8412",new object(),()=>0,priority:XingRequestPriority.Research),"chart-only cooldown");
+        queue.Complete("t8412",owner);
+        using var urgent = new ManualResetEventSlim();
+        var account = new object();
+        Check(queue.Enqueue("t0425",account,()=> { urgent.Set(); return 0; },priority:XingRequestPriority.Account)
+            && urgent.Wait(TimeSpan.FromSeconds(4)), "account query during chart cooldown");
+        queue.Complete("t0425",account);
+        clock.Seconds+=20;
+        Check(!queue.ChartPaused,"resume after chart cooldown");
+        Console.WriteLine("Chart queue cap, stall isolation, account priority and cooldown passed.");
+
         var dispatcher = Dispatcher.CurrentDispatcher;
         var lost = false;
         var frame = new DispatcherFrame();
