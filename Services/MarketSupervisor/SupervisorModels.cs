@@ -165,6 +165,9 @@ internal sealed record SupervisorPlan(string AccountKey, SupervisorSelection Sel
     internal Guid? AnalysisSessionId { get; init; }
     internal DateTimeOffset? DataCutoffUtc { get; init; }
     internal bool Omitted { get; init; }
+    public bool NeedsBarRefresh { get; init; }
+    internal bool Armed => Profile?.Horizon != "Scalp" && Selection.Direction is "buy" or "short" &&
+        Selection.StrategyId != null;
 }
 
 internal sealed record SupervisorAssignment(string AccountKey, string InstrumentId, string StrategyId,
@@ -199,7 +202,7 @@ internal sealed record SupervisorStatus(string InstrumentId, string InstrumentNa
     {
         "buy" when ScalpMonitoring => "롱 감시",
         "short" when ScalpMonitoring => "숏 감시",
-        "buy" => "매수 우선", "sell" => "축소·청산 우선", "short" => "신규 매도 우선",
+        "buy" => "매수 조건 감시", "sell" => "축소·청산 우선", "short" => "매도 조건 감시",
         "hold" => "보유 유지", _ => "관망"
     };
     public decimal? StopLossPrice { get; init; }

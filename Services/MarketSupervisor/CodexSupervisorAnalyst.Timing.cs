@@ -33,11 +33,15 @@ internal sealed partial class CodexSupervisorAnalyst
         return [ordered.Take(2).ToArray(), .. ordered.Skip(2).Chunk(size)];
     }
 
-    private sealed record BarSnapshot(int Minutes, int Count, DateTimeOffset ClosedAt, decimal? High,
-        decimal? Low, decimal Close, long Volume, decimal? Average20, bool Complete, int LiveCount);
+    internal sealed record BarSnapshot(int Minutes, int Count, DateTimeOffset ClosedAt, decimal? High,
+        decimal? Low, decimal Close, long Volume, decimal? Average20, bool Complete, int LiveCount)
+    {
+        internal bool UsableAt(DateTimeOffset at) =>
+            Complete && ClosedAt <= at && at - ClosedAt <= TimeSpan.FromMinutes(Minutes + 1);
+    }
 
-    private async Task<Dictionary<string, BarSnapshot[]>> PrepareBarsAsync(SupervisorInstrument[] items, long epoch,
-        Func<bool> current, Func<bool> reserve, CancellationToken token)
+    internal async Task<Dictionary<string, BarSnapshot[]>> PrepareBarsAsync(SupervisorInstrument[] items, long epoch,
+        Func<bool> current, Func<bool> reserve, CancellationToken token, DateTimeOffset? warmUntil = null)
     {
         if (_tools.Service is not { } service || items.Length == 0) return [];
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -87,7 +91,8 @@ internal sealed partial class CodexSupervisorAnalyst
                 var missing = new List<(SupervisorInstrument Item, int Minutes)>(ResearchQueryBudget.PrefetchLimit);
                 foreach (var target in targets)
                 {
-                    if (snapshots.ContainsKey((target.Item.Id, target.Minutes))) continue;
+                    if (snapshots.TryGetValue((target.Item.Id, target.Minutes), out var snapshot) &&
+                        (warmUntil.HasValue ? snapshot.Complete : snapshot.UsableAt(clock.GetUtcNow()))) continue;
                     var code = BarCode(target.Item);
                     var ahead = missing.Count(p => BarCode(p.Item) == code);
                     var estimate = scheduler.BarPreparationBudget(code, ahead, timer.Elapsed);
@@ -107,7 +112,10 @@ internal sealed partial class CodexSupervisorAnalyst
                     // Targets are ordered 1m then 5m so each symbol can reuse its first page.
                     Guid? pairId = group.Count() > 1 ? Guid.NewGuid() : null;
                     foreach (var target in group)
+                    {
+                        if (warmUntil is { } open && clock.GetUtcNow() >= open) break;
                         await Read(target, true, ct, pairId).ConfigureAwait(false);
+                    }
                 }).ConfigureAwait(false);
             }
         }

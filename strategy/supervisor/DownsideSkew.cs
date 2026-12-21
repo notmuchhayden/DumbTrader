@@ -12,13 +12,13 @@
  *          Condition(진입 및 청산 가격과 근거).
  * ============================================================================ */
 if (Bars.Length < 22 || PendingBuy > 0 || PendingSell > 0)
-    return null;
+    return WaitForEntry(PendingBuy > 0 || PendingSell > 0 ? "미체결 주문" : $"완성봉 부족 {Bars.Length}/22");
 
 var latest = Bars[^1];
 var close = latest.Close;
-if (close <= 0) return null;
+if (close <= 0) return WaitForEntry("유효하지 않은 종가");
 var window = Bars.TakeLast(22).ToArray();
-if (window.Any(b => b.Close <= 0)) return null;
+if (window.Any(b => b.Close <= 0)) return WaitForEntry("유효하지 않은 종가");
 var atr = Enumerable.Range(window.Length - 14, 14).Average(i =>
     Math.Max(window[i].High, window[i - 1].Close) - Math.Min(window[i].Low, window[i - 1].Close));
 
@@ -48,13 +48,13 @@ if (LongQuantity > 0 && SellableQuantity > 0 && exit)
     return ExitLong(tag: "downside-skew-exit");
 }
 
-if (!CanEnterLong || LongQuantity != 0 || ShortQuantity != 0 || !trigger || IsStock)
-    return null;
+if (!CanEnterLong || LongQuantity != 0 || ShortQuantity != 0 || !EntryCheck(trigger) || IsStock)
+    return WaitForEntry("진입 필터 미충족");
 if (SpreadPercent is > 0.5m || TickSize <= 0 || atr <= 0 || 2m * TickSize > close * 0.035m)
-    return null;
+    return WaitForEntry("스프레드·호가 단위·변동성 기준 미충족");
 
 var distance = Math.Clamp(1.6m * atr, 2m * TickSize, close * 0.035m);
 var stop = close - distance;
-if (Math.Abs(LastPrice - close) > distance / 2m || BuyLimit <= stop) return null;
+if (Math.Abs(LastPrice - close) > distance / 2m || BuyLimit <= stop) return WaitForEntry("현재가 이격 또는 손절가 부적합");
 Trace("선물 음의 왜도 정상화 진입", StrategyTraceKind.Condition, close, $"{detail} · 손절 {stop:G8}");
 return EnterLong(stopLossPrice: stop, trailingStopPercent: 1.6m, allocationHint: 0.75m, tag: "downside-skew-entry");

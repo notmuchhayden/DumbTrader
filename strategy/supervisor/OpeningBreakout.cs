@@ -21,12 +21,12 @@
  * ============================================================================ */
 
 if (Bars.Length < 10 || PendingBuy > 0 || PendingSell > 0)
-    return null;
+    return WaitForEntry(PendingBuy > 0 || PendingSell > 0 ? "미체결 주문" : $"완성봉 부족 {Bars.Length}/10");
 
 var latest = Bars[^1];
 var close = latest.Close;
 if (close <= 0)
-    return null;
+    return WaitForEntry("유효하지 않은 종가");
 
 var recentWindow = Bars.Skip(Bars.Length - 9).Take(8).ToArray();
 var rangeHigh = recentWindow.Max(bar => bar.High);
@@ -53,12 +53,12 @@ var entryGuardOk = (SpreadPercent is null or <= 0.5m) && openingWindow;
 var volumeOk = avgVol > 0 && latest.Volume >= avgVol * 1.1m;
 var notOverextended = close <= rangeHigh * 1.06m;
 
-if (CanEnterLong && LongQuantity == 0 && ShortQuantity == 0 &&
-    entryGuardOk && close > rangeHigh && confirmed && volumeOk && notOverextended)
+if (EntryCheck(CanEnterLong) && EntryCheck(LongQuantity == 0) && EntryCheck(ShortQuantity == 0) &&
+    EntryCheck(entryGuardOk, !openingWindow ? "장초반 진입 시간 경과" : "스프레드 0.5% 초과") && EntryCheck(close > rangeHigh) && EntryCheck(confirmed, "양봉·윗꼬리 조건") && EntryCheck(volumeOk, $"거래량 {relVol:F2}배 / 기준 1.10배") && EntryCheck(notOverextended, "돌파선 대비 6% 초과"))
 {
     var safeStop = recentLow;
     if (safeStop <= 0 || safeStop >= Math.Min(close, BuyLimit))
-        return null;
+        return WaitForEntry("손절가·지정가 부적합");
     Trace("장초반 돌파 진입", StrategyTraceKind.Condition, close, $"거래량 {relVol:F2}x · 손절 {safeStop:G8}");
     return EnterLong(stopLossPrice: safeStop, trailingStopPercent: 1.8m, allocationHint: 1.0m, tag: "opening-breakout-entry");
 }

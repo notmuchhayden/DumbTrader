@@ -33,7 +33,11 @@ internal sealed partial class LocalMarketReader(IDbContextFactory<DumbTraderDbCo
             {
                 var start = bar.OpenUtc.UtcTicks;
                 var segment = sessions.FirstOrDefault(s=>s.StartUtc<=bar.OpenUtc && s.EndUtc>=bar.ClosedUtc);
-                if (segment!=null) return start - (start-segment.StartUtc.UtcTicks)%width;
+                if (segment != null)
+                {
+                    var aligned = start - (start - segment.StartUtc.UtcTicks) % width;
+                    return aligned + width <= segment.EndUtc.UtcTicks ? aligned : null;
+                }
                 if (sessions.Length>0 && (q.Item.Market=="Stock"
                     ? sessions.Any(s=>MarketTime.KoreaDay(s.StartUtc)==MarketTime.KoreaDay(bar.OpenUtc))
                     : sessions.Any(s=>s.StartUtc<=bar.OpenUtc) && sessions.Any(s=>s.EndUtc>=bar.ClosedUtc)))
@@ -44,7 +48,7 @@ internal sealed partial class LocalMarketReader(IDbContextFactory<DumbTraderDbCo
             {
                 var start = bucket.First();
                 var end = bucket.Last();
-                if (bucket.Count()!=q.Minutes || start.OpenUtc.UtcTicks!=bucket.Key ||
+                if (bucket.Key == null || bucket.Count()!=q.Minutes || start.OpenUtc.UtcTicks!=bucket.Key ||
                     bucket.Where((b,i)=>b.DateOnly || b.OpenUtc!=start.OpenUtc.AddMinutes(i) ||
                         b.ClosedUtc!=start.OpenUtc.AddMinutes(i+1)).Any()) continue;
                 var volume = bucket.Sum(b=>(decimal)b.Volume);

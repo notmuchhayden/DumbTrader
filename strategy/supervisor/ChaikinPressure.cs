@@ -19,13 +19,13 @@
  * ============================================================================ */
 
 if (Bars.Length < 21 || PendingBuy > 0 || PendingSell > 0)
-    return null;
+    return WaitForEntry(PendingBuy > 0 || PendingSell > 0 ? "미체결 주문" : $"완성봉 부족 {Bars.Length}/21");
 
 var latest = Bars[^1];
 var prev = Bars[^2];
 var close = latest.Close;
 if (close <= 0)
-    return null;
+    return WaitForEntry("유효하지 않은 종가");
 
 // 종가의 봉 내 위치를 거래량으로 가중한다. 고저가가 같은 봉의 기여도는 0이다.
 decimal MoneyFlow(int end)
@@ -71,13 +71,13 @@ var isIntraday = latest.ClosedAt - prev.ClosedAt <= TimeSpan.FromHours(1);
 var kst = latest.ClosedAt.ToOffset(TimeSpan.FromHours(9)).TimeOfDay;
 var closingWindow = IsStock && isIntraday && kst >= new TimeSpan(15, 10, 0) && kst <= new TimeSpan(15, 35, 0);
 var spreadOk = SpreadPercent is null or <= 0.5m;
-if (!CanEnterLong || LongQuantity != 0 || ShortQuantity != 0 || !spreadOk || closingWindow ||
+if (!CanEnterLong || LongQuantity != 0 || ShortQuantity != 0 || !EntryCheck(spreadOk) || !EntryCheck(!closingWindow) ||
     latest.Volume <= 0 || TickSize <= 0 || 2m * TickSize > close * 0.04m || atr <= 0)
-    return null;
+    return WaitForEntry("진입 필터 미충족");
 
 var stop = close - Math.Clamp(2m * atr, 2m * TickSize, close * 0.04m);
-if (setup && close > latest.Open && previousFlow <= 0.05m && close > mean
-    && stop > 0 && stop < BuyLimit)
+if (EntryCheck(setup) && EntryCheck(close > latest.Open) && EntryCheck(previousFlow <= 0.05m) && EntryCheck(close > mean)
+    && EntryCheck(stop > 0) && EntryCheck(stop < BuyLimit))
 {
     Trace("차이킨 매집 전환 진입", StrategyTraceKind.Condition, close, $"CMF {flow:F3} · 직전 {previousFlow:F3} · 손절 {stop:G8}");
     return EnterLong(stopLossPrice: stop, trailingStopPercent: 2.0m, allocationHint: 0.9m, tag: "chaikin-pressure-entry");

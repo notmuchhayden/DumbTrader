@@ -13,12 +13,12 @@
  * ============================================================================ */
 
 if (Bars.Length < 22 || PendingBuy > 0 || PendingSell > 0)
-    return null;
+    return WaitForEntry(PendingBuy > 0 || PendingSell > 0 ? "미체결 주문" : $"완성봉 부족 {Bars.Length}/22");
 
 var latest = Bars[^1];
 var close = latest.Close;
 if (close <= 0)
-    return null;
+    return WaitForEntry("유효하지 않은 종가");
 
 // 동률이면 더 최근의 극값을 사용한다. Aroon(20)의 경과 봉 수는 0~20이다.
 (decimal Up, decimal Down) Aroon(int offset)
@@ -50,13 +50,13 @@ if (ShortQuantity > 0 && (now.Down <= now.Up || close > mean))
 }
 
 var spreadOk = SpreadPercent is null or <= 0.5m;
-if (!IsStock && CanEnterShort && LongQuantity == 0 && ShortQuantity == 0 && spreadOk &&
-    TickSize > 0 && SellLimit > 0 && transition && close < Bars[^11].Close &&
-    close < mean && close >= mean * 0.95m && close < latest.Open)
+if (EntryCheck(!IsStock) && EntryCheck(CanEnterShort) && EntryCheck(LongQuantity == 0) && EntryCheck(ShortQuantity == 0) && EntryCheck(spreadOk) &&
+    EntryCheck(TickSize > 0) && EntryCheck(SellLimit > 0) && EntryCheck(transition) && EntryCheck(close < Bars[^11].Close) &&
+    EntryCheck(close < mean) && EntryCheck(close >= mean * 0.95m) && EntryCheck(close < latest.Open))
 {
     var stop = Math.Min(close * 1.03m, Math.Max(resistance, close + TickSize));
     if (stop < Math.Max(close, SellLimit) + TickSize)
-        return null;
+        return WaitForEntry("손절가·지정가 부적합");
     Trace("아룬 하락 전환 매도 진입", StrategyTraceKind.Condition, close, $"{detail} · 손절 {stop:G8}");
     return EnterShort(stopLossPrice: stop, trailingStopPercent: 2.3m, allocationHint: 0.9m, tag: "aroon-transition-entry");
 }

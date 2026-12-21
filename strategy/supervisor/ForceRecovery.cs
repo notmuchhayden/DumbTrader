@@ -19,13 +19,13 @@
  * ============================================================================ */
 
 if (Bars.Length < 25 || PendingBuy > 0 || PendingSell > 0)
-    return null;
+    return WaitForEntry(PendingBuy > 0 || PendingSell > 0 ? "미체결 주문" : $"완성봉 부족 {Bars.Length}/25");
 
 var latest = Bars[^1];
 var prev = Bars[^2];
 var close = latest.Close;
 if (close <= 0)
-    return null;
+    return WaitForEntry("유효하지 않은 종가");
 
 // 과거 25봉으로 24개의 강도지수를 만들고 첫 관측값으로 두 EMA를 초기화한다.
 decimal fast = 0m, slow = 0m, before = 0m;
@@ -67,13 +67,13 @@ var isIntraday = latest.ClosedAt - prev.ClosedAt <= TimeSpan.FromHours(1);
 var kst = latest.ClosedAt.ToOffset(TimeSpan.FromHours(9)).TimeOfDay;
 var closingWindow = IsStock && isIntraday && kst >= new TimeSpan(15, 10, 0) && kst <= new TimeSpan(15, 35, 0);
 var spreadOk = SpreadPercent is null or <= 0.5m;
-if (!CanEnterLong || LongQuantity != 0 || ShortQuantity != 0 || !spreadOk || closingWindow ||
+if (!CanEnterLong || LongQuantity != 0 || ShortQuantity != 0 || !EntryCheck(spreadOk) || !EntryCheck(!closingWindow) ||
     latest.Volume <= 0 || TickSize <= 0 || 2m * TickSize > close * 0.04m || atr <= 0)
-    return null;
+    return WaitForEntry("진입 필터 미충족");
 
 var stop = close - Math.Clamp(2m * atr, 2m * TickSize, close * 0.04m);
-if (setup && close > latest.Open && before <= 0m && fast > 0m && close > prev.Close
-    && stop > 0 && stop < BuyLimit)
+if (EntryCheck(setup) && EntryCheck(close > latest.Open) && EntryCheck(before <= 0m) && EntryCheck(fast > 0m) && EntryCheck(close > prev.Close)
+    && EntryCheck(stop > 0) && EntryCheck(stop < BuyLimit))
 {
     Trace("엘더 강도지수 재가속 진입", StrategyTraceKind.Condition, close, $"FI(2) {fast:G5} · FI(13) {slow:G5} · 손절 {stop:G8}");
     return EnterLong(stopLossPrice: stop, trailingStopPercent: 1.9m, allocationHint: 0.95m, tag: "force-recovery-entry");

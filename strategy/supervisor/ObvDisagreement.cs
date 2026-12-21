@@ -19,13 +19,13 @@
  * ============================================================================ */
 
 if (Bars.Length < 15 || PendingBuy > 0 || PendingSell > 0)
-    return null;
+    return WaitForEntry(PendingBuy > 0 || PendingSell > 0 ? "미체결 주문" : $"완성봉 부족 {Bars.Length}/15");
 
 var latest = Bars[^1];
 var prev = Bars[^2];
 var close = latest.Close;
 if (close <= 0)
-    return null;
+    return WaitForEntry("유효하지 않은 종가");
 
 // 최신 봉을 제외한 직전 12개의 종가 변화에 부호를 붙인다.
 decimal net = 0m, total = 0m;
@@ -64,13 +64,13 @@ var isIntraday = latest.ClosedAt - prev.ClosedAt <= TimeSpan.FromHours(1);
 var kst = latest.ClosedAt.ToOffset(TimeSpan.FromHours(9)).TimeOfDay;
 var closingWindow = IsStock && isIntraday && kst >= new TimeSpan(15, 10, 0) && kst <= new TimeSpan(15, 35, 0);
 var spreadOk = SpreadPercent is null or <= 0.5m;
-if (!CanEnterLong || LongQuantity != 0 || ShortQuantity != 0 || !spreadOk || closingWindow ||
+if (!CanEnterLong || LongQuantity != 0 || ShortQuantity != 0 || !EntryCheck(spreadOk) || !EntryCheck(!closingWindow) ||
     latest.Volume <= 0 || TickSize <= 0 || 2m * TickSize > close * 0.04m || atr <= 0)
-    return null;
+    return WaitForEntry("진입 필터 미충족");
 
 var stop = close - Math.Clamp(2m * atr, 2m * TickSize, close * 0.04m);
-if (setup && close > latest.Open && close > prev.High && close < target
-    && stop > 0 && stop < BuyLimit)
+if (EntryCheck(setup) && EntryCheck(close > latest.Open) && EntryCheck(close > prev.High) && EntryCheck(close < target)
+    && EntryCheck(stop > 0) && EntryCheck(stop < BuyLimit))
 {
     Trace("OBV 강세 괴리 반전 진입", StrategyTraceKind.Condition, close, $"12봉 OBV 순변화율 {ratio:P1} · 직전 고가 {prev.High:G8} · 손절 {stop:G8}");
     return EnterLong(stopLossPrice: stop, trailingStopPercent: 1.8m, allocationHint: 0.8m, tag: "obv-disagreement-entry");

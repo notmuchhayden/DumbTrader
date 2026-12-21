@@ -153,6 +153,11 @@ internal static class MarketDataChecks
                 db.Stocks.Add(new StockInfo { shcode=stock.Symbol,gubun="1" });
                 await db.SaveChangesAsync();
             }
+            var snapshot = new CodexSupervisorAnalyst.BarSnapshot(5,21,friday,105,90,100,50,99,true,0);
+            Check(snapshot.UsableAt(friday) && !(snapshot with { Complete=false, Count=7 }).UsableAt(friday) &&
+                !(snapshot with { Complete=false, LiveCount=1 }).UsableAt(friday) &&
+                !snapshot.UsableAt(friday.AddMinutes(7)) && !snapshot.UsableAt(friday.AddSeconds(-1)),
+                "AI partial, live-only, stale and future snapshots require repair");
             var minute = new StockMinuteBarStore(factory);
             await minute.SaveAsync([new(stock.Symbol,"20261101","0900",1,2,1,2,1,true)],clock.Now.Date,true);
             using (var db = factory.CreateDbContext()) Check(await db.StockMinuteBars.CountAsync()==1,"retention");
@@ -164,7 +169,9 @@ internal static class MarketDataChecks
             var partial = await service.GetBarsAsync(query,ctx with { Purpose=MarketUse.Preview },token);
             Check(partial.Status == MarketStatus.Partial && partial.MissingRanges?.Length == 1,"interior missing minute");
             var gap = await service.GetBarsAsync(new(stock,5,18),ctx,token);
-            Check(gap.Items.Length == 17 && gap.Items.All(b => b.OpenUtc != rows[30].OpenUtc),
+            Check(gap.Status == MarketStatus.Partial && gap.MissingRanges is [var missing] &&
+                missing == new MarketRange(rows[30].OpenUtc,rows[34].ClosedUtc) &&
+                gap.Items.Length == 17 && gap.Items.All(b => b.OpenUtc != rows[30].OpenUtc),
                 "missing minute must not produce a five minute bar");
             await store.SaveAsync(rows.Select(b=>MarketDataStore.Bar(key,b)),clock.Now,token);
             var full = await service.GetBarsAsync(query,ctx,token);
@@ -174,6 +181,11 @@ internal static class MarketDataChecks
                 "stock dashboard history");
             var five = await service.GetBarsAsync(new(stock,5,18),ctx,token);
             Check(five.Items.Length==18 && five.Items.All(b=>b.Volume==165),"archived 1m to 5m");
+            var split = rows[0].OpenUtc.AddMinutes(3);
+            var segmented = await new LocalMarketReader(factory).LoadAsync(store,key with { Minutes=5 },
+                new(stock,5,18),ctx,[new(stock.Id,"20261211",rows[0].OpenUtc,split,"fixture",friday),
+                    new(stock.Id,"20261211",split,friday,"fixture",friday)],token);
+            Check(segmented.All(b=>b.OpenUtc>=split) && segmented.Length==17, "never aggregate across segments");
             var trailing = await service.GetBarsAsync(new(stock,5,17),ctx with { AsOfUtc=friday.AddMinutes(-1) },token);
             Check(trailing.Status==MarketStatus.Complete && trailing.Items.Length==17 &&
                 trailing.Items[^1].ClosedUtc==friday.AddMinutes(-5),"four trailing minutes preserve full closed history");
@@ -555,6 +567,17 @@ internal static class MarketDataChecks
             var live = new MarketReadContext(MarketUse.LiveAnalysis,clock.Now.AddDays(-2).AddMinutes(-1),
                 Reserve:()=>++sends==1,Authorized:()=>true);
             var pairId = Guid.NewGuid();
+            // Existing, non-empty, gapped local history must not suppress the paired remote repair.
+            var partialKey = MarketDataService.BarsKey(service.EnvironmentId,new(paired,1,21));
+            var seed = Enumerable.Range(0,15).Where(i=>i!=7).Select(i=>
+            {
+                var end = live.AsOfUtc.AddMinutes(-i);
+                return MarketDataStore.Bar(partialKey,new(end.AddMinutes(-1),end,100,103,99,101,4,"t8412",end));
+            });
+            await service.Store.SaveAsync(seed,clock.Now,token);
+            var initial = await service.GetBarsAsync(new(paired,1,21),live with { Purpose=MarketUse.LocalOnly },token);
+            if (initial.Items.Length != 14 || initial.Status != MarketStatus.Partial || initial.MissingRanges?.Length != 1)
+                throw new Exception("partial history fixture");
             var minute = service.GetBarsAsync(new(paired,1,21) { MinutePairId=pairId },live,token);
             var page1 = await fake.NextAsync(token);
             if (page1.Code!="t8412" || page1.Input["ncnt"]!="1" || page1.Input["qrycnt"]!="110")
@@ -593,11 +616,16 @@ internal static class MarketDataChecks
             if (narrow.Items.Length!=1 || wide.Items.Length!=2 || narrow.Items[0].OpenUtc!=wide.Items[1].OpenUtc ||
                 scheduler.Transmissions!=7 || fake.TryTake())
                 throw new Exception($"daily history scope {narrow.Items.Length} {wide.Items.Length} {wide.Reason}");
+            await VerifyPreOpenAsync(factory,stock,catalog,session,scheduler,dispatcher,fake,epoch,token);
             await CaptureAndReconnectAsync(factory,clock,target,catalog,session,coordinator,dispatcher,fake,epoch,token);
             journal.Dispose();
             var lines = logs.GetFiles("chart-*.jsonl").SelectMany(f=>File.ReadLines(f.FullName)).ToArray();
             var events = lines.Select(line=>System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(line)).ToArray();
-            var pairEvents = events.Where(e=>e.GetProperty("groupId").GetString()==pairId.ToString()).ToArray();
+            var pairEvents = events.Where(e=>e.GetProperty("groupId").GetString()==pairId.ToString() &&
+                e.GetProperty("action").GetString()!="analysis_result").ToArray();
+            if (!events.Any(e=>e.GetProperty("groupId").GetString()==pairId.ToString() &&
+                e.GetProperty("action").GetString()=="analysis_result" && e.GetProperty("coverage").GetString()=="Complete"))
+                throw new Exception("missing final analysis coverage");
             if (pairEvents.Length!=2 || pairEvents[0].GetProperty("action").GetString()!="preload" ||
                 pairEvents[0].GetProperty("rows").GetInt32()!=109 || pairEvents[1].GetProperty("action").GetString()!="local_5m" ||
                 pairEvents[1].GetProperty("aggregated").GetInt32()!=21 ||
@@ -609,6 +637,56 @@ internal static class MarketDataChecks
             Console.WriteLine("Overlapping windows, page budget recovery, DB investor flow, live checks and rollback passed.");
         }
         finally { dispatcher.BeginInvokeShutdown(DispatcherPriority.Background); }
+    }
+
+    private static async Task VerifyPreOpenAsync(Factory factory, SupervisorInstrument stock,
+        BrokerQueryCatalog catalog, IXASessionService session, XingTrQuerySchedulerService scheduler,
+        Dispatcher dispatcher, XingQueryChecks.FakeBroker fake, long epoch, CancellationToken token)
+    {
+        var root = Directory.CreateTempSubdirectory("preopen-");
+        var open = MarketTime.KoreaStart(new DateOnly(2026,12,14)).AddHours(9);
+        var clock = new Clock(open.AddMinutes(-15));
+        using var service = new MarketDataService(new(factory),new(factory),clock,catalog,session,scheduler:scheduler);
+        using var news = new SupervisorNews(clock);
+        var options = new StrategyCandidateRepository(root.FullName);
+        var analyst = new CodexSupervisorAnalyst(new(options),options,new(catalog,service),
+            new(Path.Combine(AppContext.BaseDirectory,"strategy","supervisor")),news,clock,
+            new(Path.Combine(root.FullName,"warm.db")),scheduler:scheduler);
+        var full = stock with { Id="Stock/KOSPI/991100", Symbol="991100" };
+        var partial = stock with { Id="Stock/KOSPI/991101", Symbol="991101" };
+        var close = open.AddDays(-3).AddHours(6.5);
+        foreach (var item in new[]{full,partial})
+        {
+            var key = MarketDataService.BarsKey(service.EnvironmentId,new(item,1,21));
+            var seed = Enumerable.Range(0,item == full ? 105 : 10).Select(i =>
+            {
+                var end = close.AddMinutes(-i);
+                return MarketDataStore.Bar(key,new(end.AddMinutes(-1),end,100,103,99,101,4,"t8412",end));
+            });
+            await service.Store.SaveAsync(seed,clock.Now,token);
+        }
+        var sends = 0;
+        var warming = analyst.PrepareBarsAsync([full,partial],epoch,()=>true,
+            ()=>Interlocked.Increment(ref sends)==1,token,open);
+        var request = await fake.NextAsync(token);
+        if (request.Code!="t8412" || request.Input["shcode"]!=partial.Symbol ||
+            request.Input["ncnt"]!="1" || request.Input["qrycnt"]!="110")
+            throw new Exception("pre-open must repair the partial pair only");
+        await dispatcher.InvokeAsync(() =>
+        {
+            request.Query.Output["t8412OutBlock"]=[new(){ ["shcode"]=partial.Symbol }];
+            request.Query.RespondRows("t8412OutBlock1",Enumerable.Range(0,110).Select(i=>new Dictionary<string,string>
+            {
+                ["date"]="20261211",["time"]=new TimeOnly(15,29).AddMinutes(-i).ToString("HHmmss"),
+                ["open"]="100",["high"]="103",["low"]="99",["close"]="101",["jdiff_vol"]="4"
+            }).ToArray());
+        }).Task;
+        var prepared = await warming;
+        var repaired = await service.GetBarsAsync(new(partial,5,21),new(MarketUse.LocalOnly,clock.Now),token);
+        if (prepared[full.Id].Length!=2 || prepared[full.Id].Any(b=>!b.Complete || b.UsableAt(clock.Now)) ||
+            repaired.Status!=MarketStatus.Complete || repaired.Items.Length!=21 || sends!=1 || fake.TryTake())
+            throw new Exception("pre-open repair or stale history safety");
+        Console.WriteLine("Pre-open partial pair repaired in one TR, prior session reference-only.");
     }
 
     private static async Task CaptureAndReconnectAsync(Factory factory,Clock clock,SupervisorInstrument stock,

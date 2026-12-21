@@ -22,11 +22,11 @@
  * ============================================================================ */
 
 if (Bars.Length < 21 || PendingBuy > 0 || PendingSell > 0)
-    return null;
+    return WaitForEntry(PendingBuy > 0 || PendingSell > 0 ? "미체결 주문" : $"완성봉 부족 {Bars.Length}/21");
 
 var close = Bars[^1].Close;
 if (close <= 0)
-    return null;
+    return WaitForEntry("유효하지 않은 종가");
 
 var previous = Bars.Skip(Bars.Length - 21).Take(20).ToArray();
 var lower = previous.Min(bar => bar.Low);
@@ -51,15 +51,15 @@ if (ShortQuantity > 0 && (close > upper || close <= buyTarget))
 }
 
 var spreadOk = SpreadPercent is null or <= 0.5m;
-if (!IsStock && CanEnterShort && LongQuantity == 0 && ShortQuantity == 0 && spreadOk &&
-    width > TickSize * 4 && inSellZone && SellLimit <= upper && SellLimit >= sellFloor &&
-    close < Bars[^1].Open && close < Bars[^2].Close)
+if (EntryCheck(!IsStock) && EntryCheck(CanEnterShort) && EntryCheck(LongQuantity == 0) && EntryCheck(ShortQuantity == 0) && EntryCheck(spreadOk) &&
+    EntryCheck(width > TickSize * 4) && EntryCheck(inSellZone) && EntryCheck(SellLimit <= upper) && EntryCheck(SellLimit >= sellFloor) &&
+    EntryCheck(close < Bars[^1].Open) && EntryCheck(close < Bars[^2].Close))
 {
     var safeStop = upper + width * 0.15m;
     if (SellLimit <= 0 || safeStop <= Math.Max(close, SellLimit))
-        return null;
+        return WaitForEntry("손절가·지정가 부적합");
     if (SellLimit - buyTarget < Math.Max(4m * TickSize, safeStop - SellLimit))
-        return null;
+        return WaitForEntry("최소 기대폭·손익비 미충족");
     Trace("박스 상단 숏 진입", StrategyTraceKind.Condition, close, $"박스폭 {widthPct:F2}% · 손절 {safeStop:G8}");
     return EnterShort(stopLossPrice: safeStop, trailingStopPercent: 1.8m, allocationHint: 0.85m, tag: "range-short-sell");
 }

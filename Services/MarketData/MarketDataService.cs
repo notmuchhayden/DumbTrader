@@ -115,6 +115,11 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
             context.Check();
             token.ThrowIfCancellationRequested();
             _metrics[context.Purpose].Record(result);
+            if (context.Purpose == MarketUse.LiveAnalysis && query.Minutes is 1 or 5 &&
+                (result.Source != "DB" || result.Status != MarketStatus.Complete))
+                scheduler?.TrafficLog?.Chart(query.Item.Market == "Stock" ? "t8412" : "o3103",
+                    "analysis_result", query.MinutePairId, query.Minutes, rows: result.Items.Length,
+                    coverage: result.Reason ?? result.Status.ToString(), gaps: result.MissingRanges);
             if (context.AllowsRemote)
                 System.Diagnostics.Trace.TraceInformation("Market {0:N} {1} {2} {3} {4}",trace.Id,trace.Purpose,
                     result.Status,result.Source,result.Reason);
@@ -160,6 +165,10 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
                 _preview[(key,count)] = (version,ctx.AsOfUtc,bars);
             }
         }
+        // AI preparation discards bars without a reliable receipt time. Do not let
+        // legacy rows satisfy the local check and suppress its remote repair.
+        if (ctx.Purpose == MarketUse.LiveAnalysis && q.Minutes is 1 or 5)
+            bars = bars.Where(b => !b.DateOnly && b.ReceivedUtc.HasValue).ToArray();
         var result = CoveragePlanner.Assess(q,ctx,bars,sessions,source);
         ctx.Check();
         if (!Current()) throw new OperationCanceledException("시장 조회 세션 변경", token);
@@ -167,10 +176,10 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
             (ctx.AllowsRemote || ctx.Purpose == MarketUse.LocalOnly))
         {
             var aggregated = bars.Count(b => b.Source == "aggregate/1m");
-            if (aggregated > 0 || q.MinutePairId != null)
+            if (aggregated > 0 || q.MinutePairId != null || ctx.Purpose == MarketUse.LiveAnalysis)
                 log.Chart(q.Item.Market == "Stock" ? "t8412" : "o3103",
                     result.Status == MarketStatus.Complete ? "local_5m" : "partial_5m",
-                    q.MinutePairId, 5, aggregated, bars.Length, result.Reason ?? result.Status.ToString());
+                    q.MinutePairId, 5, aggregated, bars.Length, result.Reason ?? result.Status.ToString(), result.MissingRanges);
         }
         if (result.Status == MarketStatus.Complete)
         {

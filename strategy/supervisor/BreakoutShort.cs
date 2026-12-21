@@ -21,12 +21,12 @@
  * ============================================================================ */
 
 if (Bars.Length < 21 || PendingBuy > 0 || PendingSell > 0)
-    return null;
+    return WaitForEntry(PendingBuy > 0 || PendingSell > 0 ? "미체결 주문" : $"완성봉 부족 {Bars.Length}/21");
 
 var latest = Bars[^1];
 var close = latest.Close;
 if (close <= 0)
-    return null;
+    return WaitForEntry("유효하지 않은 종가");
 
 var previous = Bars.Skip(Bars.Length - 21).Take(20).ToArray();
 var lower = previous.Min(bar => bar.Low);
@@ -50,13 +50,13 @@ if (ShortQuantity > 0 && close > resistance)
 var spreadOk = SpreadPercent is null or <= 0.5m;
 var notOverextended = close >= lower * 0.94m;
 
-if (!IsStock && CanEnterShort && LongQuantity == 0 && ShortQuantity == 0 &&
-    spreadOk && close < lower && confirmed && notOverextended &&
-    avgVol > 0 && latest.Volume >= avgVol)
+if (EntryCheck(!IsStock) && EntryCheck(CanEnterShort) && EntryCheck(LongQuantity == 0) && EntryCheck(ShortQuantity == 0) &&
+    EntryCheck(spreadOk) && EntryCheck(close < lower) && EntryCheck(confirmed) && EntryCheck(notOverextended) &&
+    EntryCheck(avgVol > 0) && EntryCheck(latest.Volume >= avgVol))
 {
     var safeStop = resistance;
     if (SellLimit <= 0 || safeStop <= Math.Max(close, SellLimit))
-        return null;
+        return WaitForEntry("손절가·지정가 부적합");
     Trace("하단 이탈 숏 진입", StrategyTraceKind.Condition, close, $"거래량 {relVol:F2}x · 손절 {safeStop:G8}");
     return EnterShort(stopLossPrice: safeStop, trailingStopPercent: 2.2m, allocationHint: 1.0m, tag: "breakout-short-entry");
 }

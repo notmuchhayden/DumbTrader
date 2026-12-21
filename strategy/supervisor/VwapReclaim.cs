@@ -23,13 +23,13 @@
  * ============================================================================ */
 
 if (Bars.Length < 12 || PendingBuy > 0 || PendingSell > 0)
-    return null;
+    return WaitForEntry(PendingBuy > 0 || PendingSell > 0 ? "미체결 주문" : $"완성봉 부족 {Bars.Length}/12");
 
 var latest = Bars[^1];
 var prev = Bars[^2];
 var close = latest.Close;
 if (close <= 0)
-    return null;
+    return WaitForEntry("유효하지 않은 종가");
 
 var latestDate = latest.ClosedAt.ToOffset(TimeSpan.FromHours(9)).Date;
 var sessionBars = Bars.Where(bar => bar.ClosedAt.ToOffset(TimeSpan.FromHours(9)).Date == latestDate).ToArray();
@@ -71,14 +71,14 @@ var kst = latest.ClosedAt.ToOffset(TimeSpan.FromHours(9)).TimeOfDay;
 var closingWindow = IsStock && isIntraday && kst >= new TimeSpan(15, 10, 0) && kst <= new TimeSpan(15, 35, 0);
 var entryGuardOk = (SpreadPercent is null or <= 0.5m) && !closingWindow;
 
-if (CanEnterLong && LongQuantity == 0 && ShortQuantity == 0 &&
-    entryGuardOk &&
-    priorVwap > 0 && prev.Low <= priorVwap * 1.003m && close > vwap && close > latest.Open &&
-    avgVol > 0 && latest.Volume >= avgVol)
+if (EntryCheck(CanEnterLong) && EntryCheck(LongQuantity == 0) && EntryCheck(ShortQuantity == 0) &&
+    EntryCheck(entryGuardOk, closingWindow ? "장 마감 진입 제한" : "스프레드 0.5% 초과") &&
+    EntryCheck(priorVwap > 0) && EntryCheck(prev.Low <= priorVwap * 1.003m) && EntryCheck(close > vwap, "종가 VWAP 회복 대기") && EntryCheck(close > latest.Open) &&
+    EntryCheck(avgVol > 0) && EntryCheck(latest.Volume >= avgVol, $"거래량 {relVol:F2}배 / 기준 1.00배"))
 {
     var safeStop = Math.Max(vwap * 0.995m, recentLow);
     if (safeStop <= 0 || safeStop >= Math.Min(close, BuyLimit))
-        return null;
+        return WaitForEntry("손절가·지정가 부적합");
     Trace("VWAP 지지 반등 진입", StrategyTraceKind.Condition, close, $"거래량 {relVol:F2}x · 손절 {safeStop:G8}");
     return EnterLong(stopLossPrice: safeStop, trailingStopPercent: 1.8m, allocationHint: 0.95m, tag: "vwap-reclaim-entry");
 }

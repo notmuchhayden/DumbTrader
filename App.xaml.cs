@@ -110,6 +110,7 @@ namespace DumbTrader
             services.AddSingleton<SupervisorResearchData>();
             services.AddSingleton<SupervisorLab>();
             services.AddSingleton<ISupervisorAnalyst, CodexSupervisorAnalyst>();
+            services.AddSingleton<SupervisorEntryLog>();
             services.AddSingleton<MarketSupervisor>();
             services.AddSingleton<MonitoringTape>();
             services.AddSingleton<MonitoringData>();

@@ -60,6 +60,7 @@ public partial class AiMonitoringView : UserControl
         ScalpStrategy.SelectionChanged += (_,_) => FilterScalps();
         ScalpMarket.SelectionChanged += (_,_) => FilterScalps();
         ScalpResult.SelectionChanged += (_,_) => FilterScalps();
+        TradeDate.SelectionChanged += (_,_) => FilterScalps();
         TradeHorizon.SelectionChanged += (_,_) => FilterScalps();
         ScalpGrid.SelectionChanged += (_,_) => ShowTradeDetails();
         OtherTradeGrid.SelectionChanged += (_,_) => ShowTradeDetails();
@@ -151,11 +152,14 @@ public partial class AiMonitoringView : UserControl
     private bool _loadingScalps;
     private bool _loadingOther;
     private TradeOrderRow[] _otherTrades = [];
+    private DateTimeOffset _tradeNow;
+    private bool _ordersFailed;
+    private DateTimeOffset _nextOrderRead;
 
     private void ShowTradeDetails()
     {
-        ScalpDetails.Text = OtherTradeGrid.SelectedItem is TradeOrderRow other ? other.Details :
-            ScalpGrid.SelectedItem is ScalpMonitorRow scalp ? scalp.Details : "";
+        ScalpDetails.Text = OtherTradeGrid.Visibility == Visibility.Visible && OtherTradeGrid.SelectedItem is TradeOrderRow other ? other.Details :
+            ScalpGrid.Visibility == Visibility.Visible && ScalpGrid.SelectedItem is ScalpMonitorRow scalp ? scalp.Details : "";
     }
 
     private async void RefreshOtherTrades(SupervisorAccount[] accounts)
@@ -164,14 +168,24 @@ public partial class AiMonitoringView : UserControl
         _loadingOther = true;
         try
         {
-            var rows = await Task.Run(() => Model.ReadTradeOrders(accounts));
-            if (ReferenceEquals(accounts, Model.ScalpScope.Accounts))
+            var model = Model;
+            var rows = await Task.Run(() => model.ReadTradeOrders(accounts));
+            if (DataContext == model && ReferenceEquals(accounts, _scalpAccounts) &&
+                ReferenceEquals(accounts, model.ScalpScope.Accounts))
             {
+                if (!_ordersFailed && rows.Length == 0 && _otherTrades.Length == 0) return;
+                _ordersFailed = false;
                 _otherTrades = rows;
                 FilterScalps();
             }
         }
-        catch (Exception) { _otherTrades = []; OtherTradeGrid.ItemsSource = null; }
+        catch (Exception)
+        {
+            if (!ReferenceEquals(accounts, _scalpAccounts)) return;
+            _ordersFailed = true;
+            _otherTrades = [];
+            FilterScalps();
+        }
         finally { _loadingOther = false; }
     }
 
@@ -180,7 +194,12 @@ public partial class AiMonitoringView : UserControl
         _scalpAccounts = null;
         _scalpVersion = -1;
         _scalps = [];
+        _otherTrades = [];
+        _ordersFailed = false;
+        _nextOrderRead = default;
+        OtherTradeGrid.ItemsSource = null;
         ScalpGrid.ItemsSource = null;
+        ScalpDetails.Text = "";
         ScalpSummary.Text = ScalpProfit.Text = "";
     }
 
@@ -189,14 +208,24 @@ public partial class AiMonitoringView : UserControl
         var model = Model;
         ScalpCapacity.Text = model.CapacityText;
         var (accounts,version) = model.ScalpScope;
-        RefreshOtherTrades(accounts);
+        var now = model.TradeNow;
+        var newDay = now.Date != _tradeNow.Date;
+        _tradeNow = now;
+        TradeClock.Text = $"현재 한국 시각 {now:yyyy-MM-dd HH:mm:ss} KST";
         if (!ReferenceEquals(accounts,_scalpAccounts))
         {
             ClearScalps();
             _scalpAccounts = accounts;
             ScalpSummary.Text = accounts.Length == 0 ? "AI 운용에서 계좌를 적용하세요." : "단타 기록 조회 중…";
         }
-        if (_loadingScalps || accounts.Length == 0 || _scalpVersion == version) return;
+        if (accounts.Length == 0) return;
+        if (newDay) FilterScalps();
+        if (!_loadingOther && (newDay || now >= _nextOrderRead))
+        {
+            _nextOrderRead = now.AddSeconds(2);
+            RefreshOtherTrades(accounts);
+        }
+        if (_loadingScalps || _scalpVersion == version) return;
         _loadingScalps = true;
         try
         {
@@ -221,13 +250,16 @@ public partial class AiMonitoringView : UserControl
         ScalpGrid.Visibility = horizon is 0 or 1 ? Visibility.Visible : Visibility.Collapsed;
         OtherTradeGrid.Visibility = horizon != 1 ? Visibility.Visible : Visibility.Collapsed;
         var period = horizon == 2 ? "Day" : horizon == 3 ? "Swing" : null;
-        OtherTradeGrid.ItemsSource = _otherTrades.Where(r => period == null || r.Horizon == period).ToArray();
+        var today = TradeDate.SelectedIndex == 0;
+        bool Include(DateTimeOffset at) => !today || TimeZoneInfo.ConvertTime(at, MarketTime.Seoul).Date == _tradeNow.Date;
+        var orders = _otherTrades.Where(r => Include(r.Order.At) && (period == null || r.Horizon == period)).ToArray();
+        OtherTradeGrid.ItemsSource = orders;
         ShowTradeDetails();
         if (_scalpAccounts is not { Length: > 0 } || _scalpVersion < 0) return;
         var strategy = ScalpStrategy.SelectedIndex > 0 ? RealtimeStrategies.All[ScalpStrategy.SelectedIndex-1].Id : null;
         var market = (ScalpMarket.SelectedItem as ComboBoxItem)?.Tag as string;
         var category = (ScalpResult.SelectedItem as ComboBoxItem)?.Content as string;
-        var rows = _scalps.Where(r => (strategy == null || r.Signal.Strategy == strategy) &&
+        var rows = _scalps.Where(r => Include(r.Signal.At) && (strategy == null || r.Signal.Strategy == strategy) &&
             (market == null || r.Signal.Market == market) && (category switch
             {
                 null or "전체 결과" => true,
@@ -237,15 +269,21 @@ public partial class AiMonitoringView : UserControl
         var selected = (ScalpGrid.SelectedItem as ScalpMonitorRow)?.Signal.Id;
         ScalpGrid.ItemsSource = rows;
         ScalpGrid.SelectedItem = rows.FirstOrDefault(r=>r.Signal.Id == selected) ?? rows.FirstOrDefault();
-        ScalpSummary.Text = horizon is 2 or 3 ? "선택 기간의 주문 기록을 표시합니다." :
-            rows.Length == 0 ? "조건에 맞는 단타 진입 신호가 없습니다." :
+        var scope = today ? "오늘" : "최근 기록";
+        var orderSummary = _ordersFailed ? "주문 기록 조회 실패" : $"일반 주문 {orders.Length:N0}건";
+        var previous = today && rows.Length == 0 && _scalps.Length > 0 && !Include(_scalps[0].Signal.At)
+            ? $" · 마지막 단타 신호 {TimeZoneInfo.ConvertTime(_scalps[0].Signal.At, MarketTime.Seoul):MM-dd HH:mm:ss}" : "";
+        ScalpSummary.Text = $"{scope} · " + (horizon is 2 or 3 ? orderSummary :
+            (horizon == 0 ? orderSummary + " · " : "") +
+            (rows.Length == 0 ? $"조건에 맞는 단타 신호 없음{previous}" :
             $"신호 {rows.Length:N0}건   주문 후보 {rows.Count(r=>r.Candidate):N0}건   진입 체결 {rows.Count(r=>r.HasEntryFill):N0}건   전량 청산 {rows.Count(r=>r.Closed):N0}건" +
             Environment.NewLine + string.Join("   ",rows.GroupBy(r=>r.Category).OrderByDescending(g=>g.Count())
-                .Select(g=>$"{g.Key} {g.Count():N0}건"));
+                .Select(g=>$"{g.Key} {g.Count():N0}건"))));
+        ScalpProfit.Visibility = horizon is 2 or 3 ? Visibility.Collapsed : Visibility.Visible;
         var totals = rows.Where(r=>r.Realized.HasValue).GroupBy(r=>r.Signal.Currency)
             .Select(g=>ScalpMonitorRow.Money(g.Sum(r=>r.Realized!.Value),g.Key)).ToArray();
         var missing = rows.Count(r=>r.Closed && r.Realized == null);
-        ScalpProfit.Text = "실현손익    " + (totals.Length == 0 ? "—" : string.Join("    ·    ",totals)) +
+        ScalpProfit.Text = "단타 실현손익    " + (totals.Length == 0 ? "—" : string.Join("    ·    ",totals)) +
             (missing > 0 ? $"    ·    금액 미확인 {missing}건 제외" : "");
     }
 

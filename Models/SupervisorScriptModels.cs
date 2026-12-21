@@ -20,6 +20,23 @@ public sealed record SupervisorScriptInput(SupervisorBar[] Bars, decimal LastPri
     public decimal BuyLimit => TickSize > 0 ? decimal.Floor(LastPrice / TickSize) * TickSize : 0;
     public decimal SellLimit => TickSize > 0 ? decimal.Ceiling(LastPrice / TickSize) * TickSize : 0;
 
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? EntryWaitReason { get; private set; }
+
+    // Preserve short-circuit evaluation. Only the first failed entry gate is relevant.
+    public bool EntryCheck(bool passed, [System.Runtime.CompilerServices.CallerArgumentExpression("passed")] string? condition = null)
+    {
+        if (!passed && LongQuantity == 0 && ShortQuantity == 0)
+            EntryWaitReason ??= $"진입 조건 미충족 · {condition}";
+        return passed;
+    }
+
+    public SupervisorScriptOrder? WaitForEntry(string reason)
+    {
+        if (LongQuantity == 0 && ShortQuantity == 0) EntryWaitReason ??= reason;
+        return null;
+    }
+
     public List<StrategyTraceValue> RecordedTraces { get; } = new();
 
     public void Trace(string series, StrategyTraceKind kind, decimal? value, string? detail = null) =>

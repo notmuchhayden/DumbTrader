@@ -13,12 +13,12 @@
  * ============================================================================ */
 
 if (Bars.Length < 30 || PendingBuy > 0 || PendingSell > 0)
-    return null;
+    return WaitForEntry(PendingBuy > 0 || PendingSell > 0 ? "미체결 주문" : $"완성봉 부족 {Bars.Length}/30");
 
 var latest = Bars[^1];
 var close = latest.Close;
 if (close <= 0)
-    return null;
+    return WaitForEntry("유효하지 않은 종가");
 
 // 가장 오래된 10봉 평균을 시작점으로 매번 같은 길이의 이력에서 재구성한다.
 var window = Bars.TakeLast(30).ToArray();
@@ -52,13 +52,13 @@ var isIntraday = latest.ClosedAt - Bars[^2].ClosedAt <= TimeSpan.FromHours(1);
 var kst = latest.ClosedAt.ToOffset(TimeSpan.FromHours(9)).TimeOfDay;
 var closingWindow = IsStock && isIntraday && kst >= new TimeSpan(15, 10, 0) && kst <= new TimeSpan(15, 35, 0);
 var spreadOk = SpreadPercent is null or <= 0.5m;
-if (!closingWindow && CanEnterLong && LongQuantity == 0 && ShortQuantity == 0 && spreadOk &&
-    TickSize > 0 && BuyLimit > 0 && efficient && previousEr <= 0.45m &&
-    close > kama && close <= kama * 1.04m && close > latest.Open)
+if (EntryCheck(!closingWindow) && EntryCheck(CanEnterLong) && EntryCheck(LongQuantity == 0) && EntryCheck(ShortQuantity == 0) && EntryCheck(spreadOk) &&
+    EntryCheck(TickSize > 0) && EntryCheck(BuyLimit > 0) && EntryCheck(efficient) && EntryCheck(previousEr <= 0.45m) &&
+    EntryCheck(close > kama) && EntryCheck(close <= kama * 1.04m) && EntryCheck(close > latest.Open))
 {
     var stop = Math.Max(close * 0.97m, Math.Min(support, close - TickSize));
     if (stop > Math.Min(close, BuyLimit) - TickSize)
-        return null;
+        return WaitForEntry("손절가·지정가 부적합");
     Trace("경로 효율 전환 매수 진입", StrategyTraceKind.Condition, close, $"{detail} · 손절 {stop:G8}");
     return EnterLong(stopLossPrice: stop, trailingStopPercent: 2.2m, allocationHint: 0.95m, tag: "path-efficiency-entry");
 }

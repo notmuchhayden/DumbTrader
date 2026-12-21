@@ -15,13 +15,13 @@
  * ============================================================================ */
 
 if (Bars.Length < 11 || PendingBuy > 0 || PendingSell > 0)
-    return null;
+    return WaitForEntry(PendingBuy > 0 || PendingSell > 0 ? "미체결 주문" : $"완성봉 부족 {Bars.Length}/11");
 
 var latest = Bars[^1];
 var prev = Bars[^2];
 var close = latest.Close;
 if (close <= 0)
-    return null;
+    return WaitForEntry("유효하지 않은 종가");
 
 var mean = Bars.Skip(Bars.Length - 11).Take(10).Average(b => b.Close);
 var floor = Math.Min(prev.Low, Bars[^3].Low);
@@ -45,12 +45,12 @@ var intraday = latest.ClosedAt - prev.ClosedAt <= TimeSpan.FromHours(1);
 var kst = latest.ClosedAt.ToOffset(TimeSpan.FromHours(9)).TimeOfDay;
 var closingWindow = IsStock && intraday && kst >= new TimeSpan(15, 10, 0) && kst <= new TimeSpan(15, 35, 0);
 var spreadOk = SpreadPercent is null or <= 0.5m;
-if (CanEnterLong && LongQuantity == 0 && ShortQuantity == 0 && !closingWindow && spreadOk &&
-    decline && engulf && close < mean)
+if (EntryCheck(CanEnterLong) && EntryCheck(LongQuantity == 0) && EntryCheck(ShortQuantity == 0) && EntryCheck(!closingWindow) && EntryCheck(spreadOk) &&
+    EntryCheck(decline) && EntryCheck(engulf) && EntryCheck(close < mean))
 {
     var stop = Math.Max(Math.Min(prev.Low, latest.Low) - TickSize, close * 0.96m);
     if (stop <= 0 || stop >= Math.Min(close, BuyLimit))
-        return null;
+        return WaitForEntry("손절가·지정가 부적합");
 
     Trace("롱 진입", StrategyTraceKind.Condition, close, $"약세 뒤 강세 장악형 · 손절 {stop:G8}");
     return EnterLong(stopLossPrice: stop, trailingStopPercent: 1.5m,

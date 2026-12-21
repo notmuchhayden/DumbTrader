@@ -22,13 +22,13 @@
  * ============================================================================ */
 
 if (Bars.Length < 20 || PendingBuy > 0 || PendingSell > 0)
-    return null;
+    return WaitForEntry(PendingBuy > 0 || PendingSell > 0 ? "미체결 주문" : $"완성봉 부족 {Bars.Length}/20");
 
 var latest = Bars[^1];
 var prev = Bars[^2];
 var close = latest.Close;
 if (close <= 0)
-    return null;
+    return WaitForEntry("유효하지 않은 종가");
 
 var fast = Bars.TakeLast(5).Average(bar => bar.Close);
 var slow = Bars.TakeLast(20).Average(bar => bar.Close);
@@ -49,19 +49,19 @@ if (ShortQuantity > 0 && (close > slow * 1.008m || close > swingHigh))
 
 // 직전 봉의 눌림 구간에 현재 돌파 가격이 섞이지 않게 한다.
 if (Bars.Length < 21)
-    return null;
+    return WaitForEntry(PendingBuy > 0 || PendingSell > 0 ? "미체결 주문" : $"완성봉 부족 {Bars.Length}/21");
 var prevFast = Bars.Skip(Bars.Length - 6).Take(5).Average(bar => bar.Close);
 var prevSlow = Bars.Skip(Bars.Length - 21).Take(20).Average(bar => bar.Close);
 
 var spreadOk = SpreadPercent is null or <= 0.5m;
-if (!IsStock && CanEnterShort && LongQuantity == 0 && ShortQuantity == 0 &&
-    spreadOk && trendOk &&
-    prevFast <= prevSlow && prev.High >= prevFast * 0.997m && prev.High <= prevSlow * 1.01m &&
-    close < prev.Low && close < slow && close < latest.Open)
+if (EntryCheck(!IsStock) && EntryCheck(CanEnterShort) && EntryCheck(LongQuantity == 0) && EntryCheck(ShortQuantity == 0) &&
+    EntryCheck(spreadOk) && EntryCheck(trendOk) &&
+    EntryCheck(prevFast <= prevSlow) && EntryCheck(prev.High >= prevFast * 0.997m) && EntryCheck(prev.High <= prevSlow * 1.01m) &&
+    EntryCheck(close < prev.Low) && EntryCheck(close < slow) && EntryCheck(close < latest.Open))
 {
     var safeStop = Math.Min(swingHigh, slow * 1.008m);
     if (SellLimit <= 0 || safeStop <= Math.Max(close, SellLimit))
-        return null;
+        return WaitForEntry("손절가·지정가 부적합");
     Trace("하락 되돌림 숏 진입", StrategyTraceKind.Condition, close, $"직전저가 {prev.Low:G8} 이탈 · 손절 {safeStop:G8}");
     return EnterShort(stopLossPrice: safeStop, trailingStopPercent: 2.0m, allocationHint: 0.95m, tag: "pullback-short-entry");
 }

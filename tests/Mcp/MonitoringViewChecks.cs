@@ -134,7 +134,7 @@ internal static class MonitoringViewChecks
             model.OverviewHeading.Contains("후보 대기"), "empty candidates leave the manual cards alone");
         model.AutoRoll = false;
         Require(view.MarketTab.IsSelected && view.MonitoringTabs.Items.Cast<TabItem>().Select(t => t.Header?.ToString())
-            .SequenceEqual(["시장별 판단", "운용 현황", "단타 거래", "시장 조사", "모의 비교", "AI 추론 로그", "전략 카탈로그"]),
+            .SequenceEqual(["시장별 판단", "운용 현황", "거래 모니터링", "시장 조사", "모의 비교", "AI 추론 로그", "전략 카탈로그"]),
             "monitoring owns the operational results and analysis tabs");
         view.StatusTab.IsSelected = true;
         Render(view, "status");
@@ -483,6 +483,8 @@ internal static class MonitoringViewChecks
             "424","","8",3,1017,"1",false,exit.At)), "fixture scalp exit");
         store.SaveSignalCheck(new(Guid.NewGuid(),2,null,null,now,"신호 만료"),signal with
             { Id="expired", At=now.AddSeconds(5), Strategy=RealtimeStrategies.PullbackId, Outcome="신호 만료" });
+        store.SaveSignalCheck(new(Guid.NewGuid(),3,null,null,now,"신호 만료"),signal with
+            { Id="yesterday", At=MarketTime.KoreaStart(MarketTime.KoreaDay(now)).AddSeconds(-1), Outcome="신호 만료" });
         supervisor.Configure([account],false,false);
         var context = SynchronizationContext.Current;
         try
@@ -498,6 +500,12 @@ internal static class MonitoringViewChecks
             Require(view.ScalpGrid.Items.Count==2 && view.ScalpDetails.Text.Contains("신호 만료") &&
                 view.ScalpSummary.Text.Contains("신호 만료 1건") && view.ScalpCapacity.Text.Contains("최근 10분 TR 0회") &&
                 view.ScalpCapacity.Text.Contains("전체 잔여 200회"), "display order and expiry");
+            Require(view.TradeClock.Text.Contains($"{TimeZoneInfo.ConvertTime(now,MarketTime.Seoul):yyyy-MM-dd HH:mm:ss} KST"),
+                "current KST separate from event times");
+            view.TradeDate.SelectedIndex=1;
+            Require(view.ScalpGrid.Items.Count==3, "previous day in recent history");
+            view.TradeDate.SelectedIndex=0;
+            Require(view.ScalpGrid.Items.Count==2, "today excludes 23:59:59 KST yesterday");
             view.ScalpStrategy.SelectedIndex=1;
             Render(view,"scalp-fill");
             Require(view.ScalpGrid.Items.Count==1 && view.ScalpDetails.Text.Contains("체결 #7") &&

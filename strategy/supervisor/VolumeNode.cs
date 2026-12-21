@@ -19,13 +19,13 @@
  * ============================================================================ */
 
 if (Bars.Length < 25 || PendingBuy > 0 || PendingSell > 0)
-    return null;
+    return WaitForEntry(PendingBuy > 0 || PendingSell > 0 ? "미체결 주문" : $"완성봉 부족 {Bars.Length}/25");
 
 var latest = Bars[^1];
 var prev = Bars[^2];
 var close = latest.Close;
 if (close <= 0)
-    return null;
+    return WaitForEntry("유효하지 않은 종가");
 
 var history = Bars.Skip(Bars.Length - 25).Take(24);
 var floor = history.Min(b => b.Close);
@@ -71,14 +71,14 @@ var isIntraday = latest.ClosedAt - prev.ClosedAt <= TimeSpan.FromHours(1);
 var kst = latest.ClosedAt.ToOffset(TimeSpan.FromHours(9)).TimeOfDay;
 var closingWindow = IsStock && isIntraday && kst >= new TimeSpan(15, 10, 0) && kst <= new TimeSpan(15, 35, 0);
 var spreadOk = SpreadPercent is null or <= 0.5m;
-if (!CanEnterLong || LongQuantity != 0 || ShortQuantity != 0 || !spreadOk || closingWindow ||
+if (!CanEnterLong || LongQuantity != 0 || ShortQuantity != 0 || !EntryCheck(spreadOk) || !EntryCheck(!closingWindow) ||
     latest.Volume <= 0 || TickSize <= 0 || 2m * TickSize > close * 0.04m || atr <= 0)
-    return null;
+    return WaitForEntry("진입 필터 미충족");
 
 var stop = close - Math.Clamp(2m * atr, 2m * TickSize, close * 0.04m);
-if (setup && close > latest.Open && prev.Close >= lower && prev.Close <= upper && close > upper
-    && latest.Volume >= total / 24m && latest.High - close <= 0.3m * (latest.High - latest.Low)
-    && stop > 0 && stop < BuyLimit)
+if (EntryCheck(setup) && EntryCheck(close > latest.Open) && EntryCheck(prev.Close >= lower) && EntryCheck(prev.Close <= upper) && EntryCheck(close > upper)
+    && EntryCheck(latest.Volume >= total / 24m) && EntryCheck(latest.High - close <= 0.3m * (latest.High - latest.Low))
+    && EntryCheck(stop > 0) && EntryCheck(stop < BuyLimit))
 {
     Trace("최대 거래 가격대 상향 이탈 진입", StrategyTraceKind.Condition, close, $"최대 거래 비중 {share:P1} · 폭 {width:G8} · 손절 {stop:G8}");
     return EnterLong(stopLossPrice: stop, trailingStopPercent: 2.2m, allocationHint: 1.0m, tag: "volume-node-entry");

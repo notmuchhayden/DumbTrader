@@ -57,6 +57,9 @@ internal static class SupervisorEntryChecks
                     };
                 Task<SupervisorScriptOrder?> Evaluate(SupervisorScriptInput input) =>
                     catalog.EvaluateAsync(assignment, input, default);
+                var insufficient = Input(bars[..2]);
+                Check(await Evaluate(insufficient) == null && insufficient.EntryWaitReason?.Contains("완성봉 부족") == true,
+                    "incomplete bars logged");
                 var candidate = Input(bars);
                 var entry = await Evaluate(candidate);
                 if (!supported)

@@ -340,8 +340,12 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <WrapPanel Margin="0,0,0,8">
+                    <ComboBox x:Name="TradeDate" Width="110" SelectedIndex="0" Margin="0,0,8,0" AutomationProperties.Name="조회 날짜">
+                        <ComboBoxItem Content="오늘"/>
+                        <ComboBoxItem Content="최근 기록"/>
+                    </ComboBox>
                     <ComboBox x:Name="TradeHorizon" Width="125" SelectedIndex="0" Margin="0,0,8,0" AutomationProperties.Name="투자 기간">
-                        <ComboBoxItem Content="전체 기간"/>
+                        <ComboBoxItem Content="전체 유형"/>
                         <ComboBoxItem Content="단타"/>
                         <ComboBoxItem Content="데이트레이딩" Tag="Day"/>
                         <ComboBoxItem Content="스윙" Tag="Swing"/>
@@ -364,10 +368,11 @@
                         <ComboBoxItem Content="확인 대기"/>
                         <ComboBoxItem Content="전송 확인"/>
                     </ComboBox>
-                    <TextBlock Style="{StaticResource Note}" Text="적용 계좌별 최근 신호 500건 · 한국 시각"/>
+                    <TextBlock Style="{StaticResource Note}" Text="계좌별 최근 단타 신호·일반 주문 각 500건 기준"/>
                 </WrapPanel>
                 <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,0,8">
                     <StackPanel>
+                        <TextBlock x:Name="TradeClock" Style="{StaticResource Note}" Margin="0,0,0,4" TextWrapping="Wrap"/>
                         <TextBlock x:Name="ScalpSummary" FontWeight="SemiBold" TextWrapping="Wrap"/>
                         <TextBlock x:Name="ScalpCapacity" Style="{StaticResource Note}" Margin="0,4,0,0" TextWrapping="Wrap"
                                    ToolTip="전체 잔여에는 주문·계좌 위험 확인을 위해 확보한 전송 여력이 포함됩니다. 일반 조회는 이 여력을 제외합니다."/>
@@ -383,7 +388,7 @@
                           SelectionMode="Single" CanUserAddRows="False" CanUserSortColumns="False"
                           RowHeight="48" HeadersVisibility="Column" AutomationProperties.Name="단타 진입 신호와 주문 결과">
                     <DataGrid.Columns>
-                        <DataGridTextColumn Header="시각 · 시장" Binding="{Binding When}" Width="1.1*" MinWidth="108"
+                        <DataGridTextColumn Header="신호 시각 · 시장" Binding="{Binding When}" Width="1.1*" MinWidth="108"
                                             ElementStyle="{StaticResource ScalpCell}"/>
                         <DataGridTextColumn Header="전략 · 종목" Binding="{Binding Target}" Width="1.5*" MinWidth="123"
                                             ElementStyle="{StaticResource ScalpCell}"/>
@@ -399,7 +404,7 @@
                 </DataGrid>
                     <DataGrid x:Name="OtherTradeGrid" Grid.Row="1" IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="시각" Binding="{Binding When}" Width="Auto"/>
+                            <DataGridTextColumn Header="주문 시각" Binding="{Binding When}" Width="Auto"/>
                             <DataGridTextColumn Header="기간" Binding="{Binding Period}" Width="Auto"/>
                             <DataGridTextColumn Header="전략 · 종목" Binding="{Binding Target}" Width="*"/>
                             <DataGridTextColumn Header="주문 · 체결" Binding="{Binding Result}" Width="2*"/>

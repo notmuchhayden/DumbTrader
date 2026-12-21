@@ -23,12 +23,12 @@
  * ============================================================================ */
 
 if (Bars.Length < 21 || PendingBuy > 0 || PendingSell > 0)
-    return null;
+    return WaitForEntry(PendingBuy > 0 || PendingSell > 0 ? "미체결 주문" : $"완성봉 부족 {Bars.Length}/21");
 
 var latest = Bars[^1];
 var close = latest.Close;
 if (close <= 0)
-    return null;
+    return WaitForEntry("유효하지 않은 종가");
 
 var window = Bars.Skip(Bars.Length - 21).Take(20).ToArray();
 var mean = window.Average(bar => bar.Close);
@@ -66,14 +66,14 @@ var kst = latest.ClosedAt.ToOffset(TimeSpan.FromHours(9)).TimeOfDay;
 var closingWindow = IsStock && isIntraday && kst >= new TimeSpan(15, 10, 0) && kst <= new TimeSpan(15, 35, 0);
 var entryGuardOk = (SpreadPercent is null or <= 0.5m) && !closingWindow;
 
-if (CanEnterLong && LongQuantity == 0 && ShortQuantity == 0 &&
-    entryGuardOk && squeezed &&
-    confirmed && close > upperBand && close > recentHigh && close <= recentHigh * 1.06m &&
-    avgVol > 0 && latest.Volume >= avgVol * 1.3m)
+if (EntryCheck(CanEnterLong) && EntryCheck(LongQuantity == 0) && EntryCheck(ShortQuantity == 0) &&
+    EntryCheck(entryGuardOk, closingWindow ? "장 마감 진입 제한" : "스프레드 0.5% 초과") && EntryCheck(squeezed) &&
+    EntryCheck(confirmed) && EntryCheck(close > upperBand) && EntryCheck(close > recentHigh) && EntryCheck(close <= recentHigh * 1.06m) &&
+    EntryCheck(avgVol > 0) && EntryCheck(latest.Volume >= avgVol * 1.3m))
 {
     var safeStop = Math.Max(mean, recentLow);
     if (safeStop <= 0 || safeStop >= Math.Min(close, BuyLimit))
-        return null;
+        return WaitForEntry("손절가·지정가 부적합");
     Trace("스퀴즈 돌파 진입", StrategyTraceKind.Condition, close, $"밴드폭 {bandWidthPct:F2}% · 거래량 {relVol:F2}x");
     return EnterLong(stopLossPrice: safeStop, trailingStopPercent: 2.2m, allocationHint: 1.0m, tag: "squeeze-breakout-entry");
 }

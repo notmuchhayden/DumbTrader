@@ -73,6 +73,7 @@ internal sealed class AiMonitoringViewModel : ViewModelBase
     }
 
     public MonitoringMarket Stock { get; }
+    internal DateTimeOffset TradeNow => TimeZoneInfo.ConvertTime(_clock.GetUtcNow(), MarketTime.Seoul);
     internal (SupervisorAccount[] Accounts,long Version) ScalpScope => _supervisor.ScalpScope;
     internal Task<ScalpMonitorRow[]> ScalpRowsAsync(SupervisorAccount[] accounts) =>
         Task.Run(() => _store.ReadScalps(accounts).Select(t=>new ScalpMonitorRow(t)).ToArray());

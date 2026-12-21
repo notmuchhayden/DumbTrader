@@ -22,13 +22,13 @@
  * ============================================================================ */
 
 if (Bars.Length < 20 || PendingBuy > 0 || PendingSell > 0)
-    return null;
+    return WaitForEntry(PendingBuy > 0 || PendingSell > 0 ? "미체결 주문" : $"완성봉 부족 {Bars.Length}/20");
 
 var latest = Bars[^1];
 var prev = Bars[^2];
 var close = latest.Close;
 if (close <= 0)
-    return null;
+    return WaitForEntry("유효하지 않은 종가");
 
 var fast = Bars.TakeLast(5).Average(bar => bar.Close);
 var slow = Bars.TakeLast(20).Average(bar => bar.Close);
@@ -49,7 +49,7 @@ if (LongQuantity > 0 && SellableQuantity > 0 && (close < slow * 0.992m || close 
 
 // 직전 봉의 눌림 구간에 현재 돌파 가격이 섞이지 않게 한다.
 if (Bars.Length < 21)
-    return null;
+    return WaitForEntry(PendingBuy > 0 || PendingSell > 0 ? "미체결 주문" : $"완성봉 부족 {Bars.Length}/21");
 var prevFast = Bars.Skip(Bars.Length - 6).Take(5).Average(bar => bar.Close);
 var prevSlow = Bars.Skip(Bars.Length - 21).Take(20).Average(bar => bar.Close);
 
@@ -58,14 +58,14 @@ var kst = latest.ClosedAt.ToOffset(TimeSpan.FromHours(9)).TimeOfDay;
 var closingWindow = IsStock && isIntraday && kst >= new TimeSpan(15, 10, 0) && kst <= new TimeSpan(15, 35, 0);
 var entryGuardOk = (SpreadPercent is null or <= 0.5m) && !closingWindow;
 
-if (CanEnterLong && LongQuantity == 0 && ShortQuantity == 0 &&
-    entryGuardOk && trendOk &&
-    prevFast >= prevSlow && prev.Low <= prevFast * 1.003m && prev.Low >= prevSlow * 0.99m &&
-    close > prev.High && close > slow && close > latest.Open)
+if (EntryCheck(CanEnterLong) && EntryCheck(LongQuantity == 0) && EntryCheck(ShortQuantity == 0) &&
+    EntryCheck(entryGuardOk, closingWindow ? "장 마감 진입 제한" : "스프레드 0.5% 초과") && EntryCheck(trendOk) &&
+    EntryCheck(prevFast >= prevSlow) && EntryCheck(prev.Low <= prevFast * 1.003m) && EntryCheck(prev.Low >= prevSlow * 0.99m) &&
+    EntryCheck(close > prev.High) && EntryCheck(close > slow) && EntryCheck(close > latest.Open))
 {
     var safeStop = Math.Max(swingLow, slow * 0.992m);
     if (safeStop <= 0 || safeStop >= Math.Min(close, BuyLimit))
-        return null;
+        return WaitForEntry("손절가·지정가 부적합");
     Trace("눌림목 반등 진입", StrategyTraceKind.Condition, close, $"직전고가 {prev.High:G8} 돌파 · 손절 {safeStop:G8}");
     return EnterLong(stopLossPrice: safeStop, trailingStopPercent: 2.0m, allocationHint: 0.95m, tag: "pullback-entry");
 }

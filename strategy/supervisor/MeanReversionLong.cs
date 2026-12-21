@@ -24,13 +24,13 @@
  * ============================================================================ */
 
 if (Bars.Length < 21 || PendingBuy > 0 || PendingSell > 0)
-    return null;
+    return WaitForEntry(PendingBuy > 0 || PendingSell > 0 ? "미체결 주문" : $"완성봉 부족 {Bars.Length}/21");
 
 var latest = Bars[^1];
 var prev = Bars[^2];
 var close = latest.Close;
 if (close <= 0)
-    return null;
+    return WaitForEntry("유효하지 않은 종가");
 
 var window = Bars.Skip(Bars.Length - 21).Take(20).ToArray();
 var mean = window.Average(bar => bar.Close);
@@ -72,15 +72,15 @@ var kst = latest.ClosedAt.ToOffset(TimeSpan.FromHours(9)).TimeOfDay;
 var closingWindow = IsStock && isIntraday && kst >= new TimeSpan(15, 10, 0) && kst <= new TimeSpan(15, 35, 0);
 var entryGuardOk = (SpreadPercent is null or <= 0.5m) && !closingWindow;
 
-if (CanEnterLong && LongQuantity == 0 && ShortQuantity == 0 &&
-    entryGuardOk && oversold &&
-    close > latest.Open && close > prev.Close && close < mean)
+if (EntryCheck(CanEnterLong) && EntryCheck(LongQuantity == 0) && EntryCheck(ShortQuantity == 0) &&
+    EntryCheck(entryGuardOk, closingWindow ? "장 마감 진입 제한" : "스프레드 0.5% 초과") && EntryCheck(oversold) &&
+    EntryCheck(close > latest.Open) && EntryCheck(close > prev.Close) && EntryCheck(close < mean))
 {
     var safeStop = swingLow - TickSize;
     if (safeStop <= 0 || safeStop >= Math.Min(close, BuyLimit))
-        return null;
+        return WaitForEntry("손절가·지정가 부적합");
     if (mean - BuyLimit < Math.Max(4m * TickSize, BuyLimit - safeStop))
-        return null;
+        return WaitForEntry("최소 기대폭·손익비 미충족");
     Trace("과매도 반등 진입", StrategyTraceKind.Condition, close, $"직전RSI {prevRsi:F1} · 손절 {safeStop:G8}");
     return EnterLong(stopLossPrice: safeStop, trailingStopPercent: 1.5m, allocationHint: 0.8m, tag: "mean-reversion-entry");
 }

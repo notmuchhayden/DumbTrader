@@ -8,6 +8,7 @@ internal static class SupervisorChecks
 {
     internal static async Task RunAsync(string folder)
     {
+        StockAnalysisChecks.Run();
         VerifyTokenUsage(folder);
         var catalog = new SupervisorCatalog(Path.Combine(AppContext.BaseDirectory, "strategy", "supervisor"));
         var storePath = Path.Combine(folder, "supervisor.db");
@@ -18,7 +19,9 @@ internal static class SupervisorChecks
         var clock = new TradingHoursClock();
         var broker = new Broker { AccountClock = clock };
         var analyst = new Analyst(clock);
-        await using var supervisor = new MarketSupervisor(broker, analyst, store, catalog, clock, new LoggingService());
+        using var entryLog = new SupervisorEntryLog(folder);
+        await using var supervisor = new MarketSupervisor(broker, analyst, store, catalog, clock, new LoggingService(),
+            entryLog: entryLog);
         var now = clock.GetUtcNow();
         var rising = Series(now, true);
         // Some strategies require more than the broker fixture's 25 bars to initialize.
@@ -79,6 +82,21 @@ internal static class SupervisorChecks
             new(rising, 125, 1, 0, 0, 0, 0, 0, 0, false, false),
             new(SupervisorOrderSide.Buy, 1, 125), now);
         Check(rejected?.Contains("신규 진입", StringComparison.Ordinal) == true, "a disabled entry policy blocks an opening order");
+        var examples = new SupervisorScriptInput(rising, 125, 1, 0, 0, 0, 0, 0, 0, true, false);
+        examples.Trace("거래량", StrategyTraceKind.Line, 0.8m);
+        for (var i = 0; i < 2; i++)
+            entryLog.Write(now, "private-account", "TEST", "vwap-reclaim", now, "strategy", "거래량 부족", rising, examples);
+        entryLog.Write(now, "private-account", "TEST", "vwap-reclaim", now, "risk", "한도 초과", rising, examples);
+        entryLog.Dispose();
+        var lines = Directory.GetFiles(folder, "entry-*.jsonl").SelectMany(File.ReadAllLines).ToArray();
+        var records = lines.Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+        Check(records.Any(e => e.GetProperty("strategy").GetString()=="trend-long" &&
+            e.GetProperty("reason").GetString()=="accepted" && e.GetProperty("barCount").GetInt32()>0),
+            "engine writes entry result");
+        Check(records.Count(e => e.GetProperty("instrument").GetString()=="TEST")==2 &&
+            records.Any(e => e.GetProperty("reason").GetString()=="거래량 부족" &&
+                e.GetProperty("indicators").GetArrayLength()==1) &&
+            lines.All(line => !line.Contains("private-account")), "entry log deduplication and account privacy");
         await VerifyManualControlAsync(folder, catalog);
         await VerifyWatchlistExclusionAsync(folder, catalog);
         await VerifyConcurrentReviewsAsync(folder, catalog);
@@ -552,7 +570,7 @@ internal static class SupervisorChecks
             var entry = result.Single(row => row.Selection.InstrumentId == Broker.Equity.Id);
             Check(entry.Evidence.Any(row => row.Id == $"market/{Broker.Equity.Id}" && row.Data.Contains("\"quote\"")),
                 "the stored plan retains full market evidence");
-            Check(entry.Selection.StrategyId == "trend-long" && entry.Evidence.Any(row => row.Data == "opened article"),
+            Check(entry.Armed && entry.Selection.StrategyId == "trend-long" && entry.Evidence.Any(row => row.Data == "opened article"),
                 "Codex response uses catalog selection and fetched evidence");
             var (_, loggedSessions) = reasoningLog.Snapshot();
             Check(loggedSessions.Length == 1 && loggedSessions[0].Status == "완료", "reasoning log captures completed session");

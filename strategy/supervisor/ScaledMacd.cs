@@ -13,12 +13,12 @@
  * ============================================================================ */
 
 if (Bars.Length < 40 || PendingBuy > 0 || PendingSell > 0)
-    return null;
+    return WaitForEntry(PendingBuy > 0 || PendingSell > 0 ? "미체결 주문" : $"완성봉 부족 {Bars.Length}/40");
 
 var latest = Bars[^1];
 var close = latest.Close;
 if (close <= 0)
-    return null;
+    return WaitForEntry("유효하지 않은 종가");
 
 var window = Bars.TakeLast(40).ToArray();
 decimal Score(int end, decimal difference)
@@ -60,12 +60,12 @@ if (ShortQuantity > 0 && (score >= -0.15m || score <= -1.5m))
 }
 
 var spreadOk = SpreadPercent is null or <= 0.5m;
-if (!IsStock && CanEnterShort && LongQuantity == 0 && ShortQuantity == 0 && spreadOk &&
-    TickSize > 0 && SellLimit > 0 && accelerating && close < slow && close >= slow * 0.95m && close < latest.Open)
+if (EntryCheck(!IsStock) && EntryCheck(CanEnterShort) && EntryCheck(LongQuantity == 0) && EntryCheck(ShortQuantity == 0) && EntryCheck(spreadOk) &&
+    EntryCheck(TickSize > 0) && EntryCheck(SellLimit > 0) && EntryCheck(accelerating) && EntryCheck(close < slow) && EntryCheck(close >= slow * 0.95m) && EntryCheck(close < latest.Open))
 {
     var stop = Math.Min(close * 1.03m, Math.Max(slow, close + TickSize));
     if (stop < Math.Max(close, SellLimit) + TickSize)
-        return null;
+        return WaitForEntry("손절가·지정가 부적합");
     Trace("표준화 MACD 하락 가속 매도 진입", StrategyTraceKind.Condition, close, $"{detail} · 손절 {stop:G8}");
     return EnterShort(stopLossPrice: stop, trailingStopPercent: 2.1m, allocationHint: 0.9m, tag: "scaled-macd-entry");
 }

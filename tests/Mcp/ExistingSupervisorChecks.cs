@@ -23,6 +23,24 @@ internal static class ExistingSupervisorChecks
             Task<SupervisorScriptOrder?> Evaluate(SupervisorScriptInput input) =>
                 catalog.EvaluateAsync(assignment, input, default);
 
+            var insufficient = Input(bars[..2], sell);
+            Check(await Evaluate(insufficient) == null && insufficient.EntryWaitReason?.Contains("완성봉 부족") == true,
+                id, "incomplete bars logged");
+            if (id is "opening-breakout" or "vwap-reclaim")
+            {
+                var quiet = Input([.. bars[..^1], bars[^1] with { Volume = 1 }], sell);
+                Check(await Evaluate(quiet) == null && quiet.EntryWaitReason?.Contains("거래량") == true,
+                    id, "low volume logged");
+                var wide = Input(bars, sell) with { BestBid = 100, BestAsk = 102 };
+                Check(await Evaluate(wide) == null && wide.EntryWaitReason?.Contains("스프레드") == true,
+                    id, "spread logged");
+                if (id == "opening-breakout")
+                {
+                    var late = Input(bars.Select(b => b with { ClosedAt = b.ClosedAt.AddMinutes(10) }).ToArray(), sell)
+                        with { Market = "Stock" };
+                    Check(await Evaluate(late) == null && late.EntryWaitReason?.Contains("시간") == true, id, "late entry");
+                }
+            }
             var signal = Input(bars, sell);
             var entry = await Evaluate(signal);
             Check(entry is { AutoSize: true, StopLossPrice: > 0, TrailingStopPercent: > 0 } &&

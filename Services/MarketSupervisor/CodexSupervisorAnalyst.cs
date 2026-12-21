@@ -164,12 +164,18 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
             }
         }
 
-        // 다중 팩터 후보 추리기: 거래대금 상위 + 등락률 상위 + 거래급증 상위 + 거래량 상위
-        var initialMovers = marketCandidates.OrderByDescending(row => row.TradingValue ?? 0).Take(10)
+        var stockBars = regular && market == "Stock" && profile.Horizon != "Scalp";
+        var priorPlans = stockBars ? store.Plans(account.Account.Key)
+            .Where(p => (p.Profile ?? TradingProfile.Default) == profile).ToArray() : [];
+        var revisit = StockAnalysisPolicy.Revisit(priorPlans, began, marketCandidates);
+        var selected = stockBars ? StockAnalysisPolicy.Diversify(marketCandidates) :
+            marketCandidates.OrderByDescending(row => row.TradingValue ?? 0).Take(10)
             .Concat(marketCandidates.OrderByDescending(row => Math.Abs(row.ChangePercent ?? 0)).Take(10))
             .Concat(marketCandidates.OrderByDescending(row => row.VolumeSurgePercent ?? 0).Take(8))
             .Concat(marketCandidates.OrderByDescending(row => row.Volume ?? 0).Take(8))
-            .Concat(marketCandidates.Where(row => regular && feed?.IsSelected(row.Instrument) == true))
+            .ToArray();
+        var initialMovers = selected.Concat(marketCandidates.Where(row => revisit.Contains(row.Instrument.Id) ||
+                regular && feed?.IsSelected(row.Instrument) == true))
             .DistinctBy(row => row.Instrument.Id)
             .ToDictionary(row => row.Instrument.Id, StringComparer.Ordinal);
 
@@ -281,7 +287,24 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
             var groups = AnalysisGroups(initialWanted, account, universe, initialMovers, regular);
             var ordered = groups.SelectMany(g => g).Where(universe.Instruments.ContainsKey)
                 .Select(id => universe.Instruments[id]).ToArray();
-            var preparation = semantic ? PrepareBarsAsync(ordered, account.Epoch, StillSameSession, Reserve, token)
+            DateTimeOffset? warmUntil = null;
+            var preparationTargets = ordered;
+            if (stockBars && semantic && _tools.Service is { BackfillEnabled: true } barService &&
+                relevant.FirstOrDefault() is { } first)
+            {
+                if (TimeZoneInfo.ConvertTime(began, MarketTime.Seoul).Hour < 12)
+                {
+                    var sessions = await barService.SessionsAsync(first, began, token).ConfigureAwait(false);
+                    warmUntil = StockAnalysisPolicy.PreOpen(began, sessions);
+                }
+                if (warmUntil.HasValue)
+                    preparationTargets = StockAnalysisPolicy.WarmTargets(relevant, account, priorPlans, selected);
+                else if (revisit.Count > 0)
+                    preparationTargets = ordered.OrderByDescending(i => account.Positions.ContainsKey(i.Symbol) ||
+                        account.Orders.Any(o => o.Symbol == i.Symbol && o.Remaining > 0))
+                        .ThenByDescending(i => revisit.Contains(i.Id)).ToArray();
+            }
+            var preparation = semantic ? PrepareBarsAsync(preparationTargets, account.Epoch, StillSameSession, Reserve, token, warmUntil)
                 : Task.FromResult(new Dictionary<string, BarSnapshot[]>());
             var analyzer = regimeAnalyzer ?? new MarketRegimeAnalyzer();
             var initialRegimes = new Dictionary<string,CandidateRegimeSummary>(await analyzer.AnalyzeCandidatesAsync(market, wantedInstruments, initialMovers, strategies, token).ConfigureAwait(false));
@@ -330,7 +353,11 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                 await LoadBooksAsync(quoteBroker, wantedInstruments,
                     account.Epoch, sessionId, initialBooks, token).ConfigureAwait(false);
             var prepared = await preparation.ConfigureAwait(false);
-            var barSummary = !semantic ? "" : $"사전 분봉 1분 {prepared.Values.Count(v => v.Any(b => b.Minutes == 1))}/{ordered.Length} · 5분 {prepared.Values.Count(v => v.Any(b => b.Minutes == 5))}/{ordered.Length} · 실시간 누적 사용 {prepared.Values.Count(v => v.Any(b => b.LiveCount > 0))}종목";
+            if (warmUntil.HasValue)
+                reasoningSink?.AppendStep(sessionId, new(0, clock.GetUtcNow(), "preopen",
+                    $"장전 분봉 준비 · 5분봉 확보 {prepared.Values.Count(v => v.Any(b => b.Minutes == 5 && b.Complete))}/{preparationTargets.Length}종목",
+                    "직전 세션 완성봉은 참고 자료로만 사용합니다.", elapsed.ElapsedMilliseconds));
+            var barSummary = !semantic ? "" : $"사전 분봉 1분 {prepared.Values.Count(v => v.Any(b => b.Minutes == 1))}/{preparationTargets.Length} · 5분 {prepared.Values.Count(v => v.Any(b => b.Minutes == 5))}/{preparationTargets.Length} · 실시간 누적 사용 {prepared.Values.Count(v => v.Any(b => b.LiveCount > 0))}종목";
             // Optional, bounded context for candidates that were already being observed.
             // Keep the original source and query budgets intact.
             var context = new List<SupervisorEvidence>();
@@ -384,6 +411,8 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
             if (plans.Length != claimed.Count)
                 universe.OnSelectionsExcluded?.Invoke(claimed.Keys.Where(id => !completed.ContainsKey(id)).ToArray());
             var summary = $"후보 {claimed.Count}건 · AI 판단 {plans.Length}건 · 전략 배정 {plans.Count(p => p.Selection.StrategyId != null)}건 · AI 관망 {plans.Count(p => p.Selection.Direction == "watch")}건 · {Timing()}";
+            if (stockBars)
+                summary += $" · 조건 감시 {plans.Count(p => p.Armed)}건 · 관망 중 5분봉 보충 대상 {plans.Count(p => p.NeedsBarRefresh)}건 · 재평가 {revisit.Count}건";
             var finishDetail = string.Join("\n", plans.Select(p =>
             {
                 var name = universe.Instruments.TryGetValue(p.Selection.InstrumentId, out var inst)
@@ -537,13 +566,17 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                         row.Id, row.Name, row.Exchange, row.ContractMonth, row.IsEtf,
                         Quote = movers.GetValueOrDefault(row.Id),
                         BlockedBuyStrategies = universe.Candidates.FirstOrDefault(c => c.Instrument.Id == row.Id)?.ChangePercent >= 15
-                            ? BreakoutStrategies : Array.Empty<string>(),
+                            ? BreakoutStrategies : market == "Stock" && StockAnalysisPolicy.OpeningExpired(promptAt)
+                                ? ["opening-breakout"] : Array.Empty<string>(),
+                        Reevaluate = revisit.Contains(row.Id),
+                        ClosedFiveMinuteHistory = prepared.GetValueOrDefault(row.Id)?.FirstOrDefault(b => b.Minutes == 5)
+                            is { } five && five.UsableAt(promptAt),
                         FeedContext = profile.Horizon == "Scalp" ? universe.FeedContextFor?.Invoke(row,promptAt) : null,
                         OrderBook = books.GetValueOrDefault(row.Id)?.Describe(promptAt),
                         PreparedBars = prepared.GetValueOrDefault(row.Id)?.Select(b => new
                         {
                             b.Minutes, b.Count, b.ClosedAt, b.High, b.Low, b.Close, b.Volume, b.Average20, b.Complete, b.LiveCount,
-                            ReferenceOnly = !b.Complete || b.ClosedAt > promptAt || promptAt - b.ClosedAt > TimeSpan.FromMinutes(b.Minutes + 1)
+                            ReferenceOnly = !b.UsableAt(promptAt)
                         }),
                         Regime = regimes.GetValueOrDefault(row.Id),
                         Position = account.Positions.GetValueOrDefault(row.Symbol),
@@ -612,7 +645,9 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                            - 각 Reason은 한국어 한 문장으로 종목별 수치나 자료 부족 등 구체적인 판단 근거를 적는다. 관망도 반드시 watch, StrategyId=null과 관망 사유를 반환한다. "AI 미선정"은 금지한다.
                         """.Replace("{DIRECTION_GUIDE}", profile.Horizon == "Scalp"
                             ? "Direction은 monitor_long(롱 감시), monitor_short(해외선물 숏 감시), hold(보유 관리), watch(미배정)만 허용한다. 아래 buy/short 제한과 근거 요건은 각각 롱/숏 감시에 그대로 적용한다. Rationale.Hypothesis는 감시 방향에 따라 buy/short를 쓴다."
-                            : "buy는 신규 매수 우선, sell은 보유 축소·청산 우선, short는 해외선물 신규 매도 우선, hold는 보유 관리, watch는 관망이다.")
+                            : "buy와 short는 각각 매수·해외선물 매도 조건 감시 배정이다. sell은 보유 축소·청산 우선, hold는 보유 관리, watch는 관망이다. " +
+                              "성향별 근거 요건과 시장·시간·호가·금지 조건을 먼저 적용한다. 국면과 전략 적합성이 충분하면 최종 신호만 미발생한 종목은 해당 전략을 배정하고 Reason에 대기 조건을 적는다. 실제 진입은 로컬 실행기가 완성봉을 검사한다. " +
+                              "ClosedFiveMinuteHistory는 요약의 유효성만 뜻한다. 자료 부족으로 적합성을 검증할 수 없으면 watch로 두고 근거가 있는 경우에만 Recheck를 작성한다. Reevaluate 대상도 최신 근거로 다시 판단한다.")
                             .Replace("{STRATEGY_GUIDE}",guide).Replace("{MARKET_TOOLS}", semantic ? MarketResearchTools.Guide :
                             "분봉·수급 상세 확인이 필요할 때만 search_tr → describe_tr → run_tr을 순서대로 쓴다.") +
                         "\n" + preferences.StyleInstructions(market) + "\n" + profile.Instructions + "\n" + JsonSerializer.Serialize(new
@@ -672,14 +707,25 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                     if (step.Action == "finish")
                     {
                         if (retrying) retry.Dequeue();
-                        foreach (var selection in step.Selections!)
+                        foreach (var pick in step.Selections!)
                         {
-                            var id = selection.InstrumentId;
+                            var id = pick.InstrumentId;
+                            var until = StockAnalysisPolicy.Expiry(market, profile, pick, began, expires);
+                            var selection = pick;
+                            if (until <= clock.GetUtcNow() || warmUntil.HasValue && pick.Direction == "buy")
+                            {
+                                var reason = warmUntil.HasValue || began < MarketTime.KoreaStart(MarketTime.KoreaDay(began)).AddHours(9)
+                                    ? "장 시작 전 · 개장 후 재평가" : "신규 진입 시간 종료";
+                                selection = new(id, "watch", null, reason + " · " + pick.StrategyId, pick.EvidenceIds);
+                                until = expires;
+                            }
                             var rule = rules.GetValueOrDefault(selection.StrategyId ?? "");
-                            decisions.Add(id, new SupervisorPlan(account.Account.Key, selection, began, expires,
+                            decisions.Add(id, new SupervisorPlan(account.Account.Key, selection, began, until,
                                 selection.EvidenceIds.Select(key => evidence[key]).ToArray())
                             {
                                 Profile = profile,
+                                NeedsBarRefresh = stockBars && semantic && selection.Direction == "watch" &&
+                                    prepared.GetValueOrDefault(id)?.Any(b => b.Minutes == 5 && b.UsableAt(dataCutoff)) != true,
                                 RealtimeSource = rule?.Source,
                                 PolicyHash = selection.StrategyId is { } sid ? strategies.PolicyHash(eligible[sid], profile,rule?.Source) : null,
                                 RuleStrategyId = regimes.GetValueOrDefault(id)?.RecommendedStrategies.FirstOrDefault(),
@@ -708,7 +754,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                         {
                             reasoningSink?.AppendStep(sessionId, new AiReasoningStepLog(round + 1, clock.GetUtcNow(), "batch",
                                 $"{index + 1}차 분할 · AI 판단 {completed.Count}/{claimed.Count}건",
-                                string.Join("\n", step.Selections.Select(p => $"{universe.Instruments[p.InstrumentId].Name}({universe.Instruments[p.InstrumentId].Symbol}) | {p.Direction} · {p.Reason}")),
+                                string.Join("\n", ready.Select(plan => plan.Selection).Select(p => $"{universe.Instruments[p.InstrumentId].Name}({universe.Instruments[p.InstrumentId].Symbol}) | {p.Direction} · {p.Reason}")),
                                 roundWatch.ElapsedMilliseconds));
                             trace.Clear();
                             if (decisions.Count < wanted.Count) continue;

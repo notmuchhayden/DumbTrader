@@ -102,6 +102,8 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
 
     public event Action? StateChanged;
 
+    private readonly SupervisorEntryLog? _entryLog;
+
     public MarketSupervisor(
         ISupervisorBroker broker,
         ISupervisorAnalyst analyst,
@@ -114,8 +116,10 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         SupervisorOrderManager? orderManager = null,
         AccountService? accountService = null,
         SupervisorReasoningLogBuffer? reasoningLogs = null,
-        StrategyCandidateRepository? costOptions = null, ResearchStore? research = null, SupervisorLab? lab = null, MarketDataService? calendar = null)
+        StrategyCandidateRepository? costOptions = null, ResearchStore? research = null, SupervisorLab? lab = null, MarketDataService? calendar = null,
+        SupervisorEntryLog? entryLog = null)
     {
+        _entryLog = entryLog;
         _broker = broker;
         _calendar = calendar;
         _controls = new(clock, () => XingBridge.Real());
@@ -350,7 +354,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         if (config.Analysis is not null && IsAnalysisCurrent(config) && config.Accounts.Length > 0)
         {
             var earliest = config.Accounts
-                .Select(a => _analyzed.TryGetValue(a.Key, out var last) ? last.AddMinutes(5) : _clock.GetUtcNow())
+                .Select(a => _analyzed.TryGetValue(a.Key, out var last) ? StockAnalysisPolicy.NextScan(a.Market,last) : _clock.GetUtcNow())
                 .Min();
             nextAnalysis = earliest;
         }
@@ -688,7 +692,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                         }
                         var due = config.Accounts.Where(account =>
                             running.GetValueOrDefault(account.Key)?.IsCompleted != false &&
-                            (pending.ContainsKey(account.Key) || now - _analyzed.GetValueOrDefault(account.Key) >= TimeSpan.FromMinutes(5))).ToArray();
+                            (pending.ContainsKey(account.Key) || !_analyzed.TryGetValue(account.Key, out var last) || now >= StockAnalysisPolicy.NextScan(account.Market,last))).ToArray();
                         if (due.Length > 0)
                         {
                             using var run = CancellationTokenSource.CreateLinkedTokenSource(token, analysis.Token);
@@ -716,7 +720,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                                 {
                                     if (!IsAnalysisCurrent(config)) break;
                                     var queuedAt = pending.Remove(account.Key, out var at) ? at :
-                                        _analyzed.TryGetValue(account.Key, out var previous) ? previous.AddMinutes(5) : now;
+                                        _analyzed.TryGetValue(account.Key, out var previous) ? StockAnalysisPolicy.NextScan(account.Market,previous) : now;
                                     running[account.Key] = RunAccountAsync(config, account, universe with { RequestedAt = queuedAt });
                                 }
                                 WakeExecution();
@@ -1249,7 +1253,9 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
 
         var profile = plan?.Profile ?? TradingProfile.Default;
         var scalp = profile.Horizon == "Scalp";
-        var grace = !scalp && _analyzingAccounts.ContainsKey(account.Account.Key) ? TimeSpan.FromMinutes(5) : TimeSpan.Zero;
+        // A pending analysis cannot extend authority for a new entry.
+        var grace = !scalp && hasPosition && _analyzingAccounts.ContainsKey(account.Account.Key)
+            ? TimeSpan.FromMinutes(5) : TimeSpan.Zero;
         var valid = config.Analysis is { } analysis && plan is not null &&
             plan.IssuedAt >= analysis.StartedAt && plan.ExpiresAt + grace > now && CurrentProfile(plan,instrument.Market);
 
@@ -1341,10 +1347,22 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             : _orderManager.UpdateAndGetProtection(key.Key, key.Id, position, currentLivePrice ?? position.AveragePrice, now);
         _positionSnapshots[key] = (position, protection);
 
+        SupervisorBar[]? entryBars = null;
+        SupervisorScriptInput? entryInput = null;
+        var stage = "eligibility";
+        void RecordEntry(string reason)
+        {
+            if (!hasPosition && plan?.Selection.Direction is "buy" or "short" &&
+                plan.Selection.StrategyId is { } selected && (!realtime || signal != null))
+                _entryLog?.Write(_clock.GetUtcNow(), key.Key, instrument.Id, selected, plan.IssuedAt,
+                    stage, reason, entryBars, entryInput);
+        }
+
         void Publish(string status, decimal? observedPrice = null)
         {
             if (signal != null && signal.Outcome == null) signal.Outcome = status;
             if (IsManual(instrument)) return;
+            if (stage != "submit") RecordEntry(status);
             _rows[key] = Status(account, instrument, plan, assignment, position, protection, observedPrice ?? currentLivePrice, status, storedOrder);
         }
 
@@ -1389,7 +1407,9 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         }
         if (!config.Auto || assignment is null || strategy == null)
         {
-            Publish(blocked ? "미체결 또는 접수 대사 대기" : config.Auto ? "전략 선택 대기" :
+            Publish(blocked ? "미체결 또는 접수 대사 대기" :
+                config.Auto && plan?.NeedsBarRefresh == true ? "관망 · 5분봉 보충 대상" :
+                config.Auto ? "전략 선택 대기" :
                 config.Analysis is null ? "AI 분석 중지" : "분석 전용");
             return;
         }
@@ -1425,7 +1445,9 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         var canEnter = !killSwitch && valid && !switching && requested?.Id == assignment.StrategyId;
         if (!hasPosition && !canEnter)
         {
-            Publish(killSwitch ? "일일 손실 한도 도달 · 신규 진입 차단" : "신규 진입 보류");
+            Publish(killSwitch ? "일일 손실 한도 도달 · 신규 진입 차단" :
+                plan?.ExpiresAt <= now ? "전략 배정 만료 · 재평가 대기" :
+                plan?.NeedsBarRefresh == true ? "분봉 보충 대기" : "신규 진입 보류");
             return;
         }
 
@@ -1458,6 +1480,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             }
         }
 
+        stage = "quote";
         var quote = scalpOrder
             ? await ScalpQuoteAsync(instrument,account.Epoch,signal,token).ConfigureAwait(false)
             : await ReadSupervisorQuoteAsync(instrument, strategy.IntervalMinutes, token).ConfigureAwait(false);
@@ -1522,6 +1545,8 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         }
 
         Func<bool>? accountCurrent = null;
+        entryBars = quote.Bars;
+        stage = "bars";
         SupervisorBar? decisionBar = quote.Bars.LastOrDefault();
         if (!isProtectiveStop)
         {
@@ -1545,6 +1570,8 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 BestBid = quote.BestBid,
                 BestAsk = quote.BestAsk
             };
+            stage = "strategy";
+            entryInput = input;
             if (signal != null)
             {
                 var buy = signal.Frame.Direction > 0;
@@ -1554,7 +1581,14 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 { AutoSize = true, StopLossPrice = limit + (buy ? -3 : 3) * quote.TickSize, Tag = assignment.StrategyId };
             }
             else if (strategy.Trigger != "Realtime")
-                order = await _catalog.EvaluateAsync(assignment, input, token).ConfigureAwait(false);
+            {
+                try { order = await _catalog.EvaluateAsync(assignment, input, token).ConfigureAwait(false); }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    RecordEntry($"전략 실행 실패 · {ex.GetType().Name}");
+                    throw;
+                }
+            }
             if (!IsCurrent(config) || IsManual(instrument)) return;
             if (input.RecordedTraces.Count > 0)
             {
@@ -1562,12 +1596,14 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             }
             if (order is null)
             {
-                Publish(switching ? "교체 대기 · 기존 전략이 보유분 관리" : $"전략 실행 중 ({strategy.Label}) · 조건 대기", quote.LastPrice);
+                Publish(switching ? "교체 대기 · 기존 전략이 보유분 관리" :
+                    $"전략 실행 중 ({strategy.Label}) · {input.EntryWaitReason ?? "조건 대기"}", quote.LastPrice);
                 return;
             }
 
             if (!hasPosition)
             {
+                stage = "preflight";
                 // Revalidate the order history before sizing, even on the fast demo path.
                 if (signal != null && await ConfirmSignalAsync(signal, token).ConfigureAwait(false) is null) return;
                 // Bound only the read. Never cancel an order in flight when its signal expires.
@@ -1622,6 +1658,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                     quote = ApplyFrame(quote, latest);
                 }
             }
+            stage = "sizing";
             var (sizedOrder, sizingRejection) = PositionSizer.SizeOrder(account, quote, input, order, risk);
             if (sizedOrder is null)
             {
@@ -1637,6 +1674,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 order = order with { Quantity = Math.Min(order.Quantity,available) };
             }
 
+            stage = "risk";
             if (SupervisorOrderRules.Reject(account, quote, input, order, _clock.GetUtcNow()) is { } rejection)
             {
                 Publish(rejection, quote.LastPrice);
@@ -1693,6 +1731,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             bool Block(string reason)
             {
                 if (signal != null) signal.Outcome ??= reason;
+                RecordEntry(reason);
                 return false;
             }
 
@@ -1741,14 +1780,15 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             TradingDay = account.TradeDay != default ? account.TradeDay.ToString("yyyyMMdd") :
                 instrument.Market == "Stock" ? _clock.GetUtcNow().ToOffset(TimeSpan.FromHours(9)).ToString("yyyyMMdd") :
                 session?.Session.Split('/')[0].Replace("-","") };
+        stage = "submit";
         if (signal == null)
         {
-            if (!_store.Reserve(storedOrder)) return;
+            if (!_store.Reserve(storedOrder)) { RecordEntry("주문 예약 중복"); return; }
         }
         else
         {
             storedOrder = _store.ReserveSignal(storedOrder);
-            if (storedOrder == null) { signal.Outcome = "중복 신호 또는 처리 중인 주문 존재"; return; }
+            if (storedOrder == null) { signal.Outcome = "중복 신호 또는 처리 중인 주문 존재"; RecordEntry(signal.Outcome); return; }
         }
         try
         {
@@ -1826,11 +1866,12 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         {
             _accounts.Invalidate(key.Key);
             _store.RecordOrder(storedOrder);
+            RecordEntry(storedOrder.State);
             if (storedOrder.LastOrderIssue is { } detail)
             {
-                var stage = storedOrder.State == "unsent" ? "주문 미전송" : "주문 확인 필요";
-                _log.Log($"[AI 운용 {stage}] {instrument.Symbol} · {detail}");
-                Monitoring.Record(account.Account, instrument.Id, stage, detail);
+                var orderStage = storedOrder.State == "unsent" ? "주문 미전송" : "주문 확인 필요";
+                _log.Log($"[AI 운용 {orderStage}] {instrument.Symbol} · {detail}");
+                Monitoring.Record(account.Account, instrument.Id, orderStage, detail);
             }
         }
         Publish(storedOrder.State == "accepted"
