@@ -8,12 +8,13 @@ internal sealed class XingTrResponse
 
     internal bool IsNext { get; }
     internal string ContinueKey { get; }
-    internal DateTime ReceivedAtUtc { get; } = DateTime.UtcNow;
+    internal DateTime ReceivedAtUtc { get; }
     internal bool Truncated { get; private set; }
 
     internal XingTrResponse(string code, IXAQueryService query, string? decompress = null,
-        IReadOnlyDictionary<string, string[]>? fields = null, int maxRows = MaxRows)
+        IReadOnlyDictionary<string, string[]>? fields = null, int maxRows = MaxRows, TimeProvider? clock = null)
     {
+        ReceivedAtUtc = (clock ?? TimeProvider.System).GetUtcNow().UtcDateTime;
         if (decompress is not null && query.Decompress(decompress) < 0)
             throw new XingQueryException("response_error", $"{code} 압축 응답을 해제하지 못했습니다.");
         IsNext = query.IsNext;

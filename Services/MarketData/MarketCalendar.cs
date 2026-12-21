@@ -5,12 +5,70 @@ using System.Text.Json;
 namespace DumbTrader.Services;
 
 // Non-trading dates must be explicit. Days absent from this file remain unknown.
-// The file is operator supplied and has no effect on order authorization.
+// A configured file replaces the entire bundled schedule.
 internal sealed record MarketCalendarDay(string Target,string Day,string Source,MarketSessionSegment[] Segments);
 internal sealed record MarketSessionSegment(DateTime StartUtc,DateTime EndUtc);
 
 internal static class MarketCalendar
 {
+    // KRX cash market, 2026 year-end notice (KIF ControlNo 371144).
+    // Never extrapolate a session beyond the reviewed dates.
+    internal static TradingSession[] Bundled(DateTimeOffset received)
+    {
+        List<MarketCalendarDay> days = [];
+        foreach (var date in new[] { 20261218,20261219,20261220,20261221,20261222,20261223,20261224,
+            20261225,20261226,20261227,20261228,20261229,20261230,20261231,20270101,20270102,20270103,20270104 })
+        {
+            var key = date.ToString(CultureInfo.InvariantCulture);
+            var start = MarketTime.KoreaStart(DateOnly.ParseExact(key,"yyyyMMdd",CultureInfo.InvariantCulture));
+            var closed = date is 20261219 or 20261220 or 20261225 or 20261226 or 20261227 or
+                20261231 or 20270101 or 20270102 or 20270103;
+            days.Add(new("KRX",key,"KRX-2026-year-end",closed ? [] :
+                [new(start.AddHours(date == 20270104 ? 10 : 9).UtcDateTime,start.AddMinutes(930).UtcDateTime)]));
+        }
+        return Parse(JsonSerializer.Serialize(days),received);
+    }
+
+    internal static TradingSession[] Contiguous(TradingSession[] rows, DateTimeOffset now)
+    {
+        var byDate = rows.Where(s => s.Target == "calendar/KRX" && s.ReceivedUtc <= now)
+            .ToLookup(s => s.TradingDay);
+        var date = MarketTime.KoreaDay(now);
+        List<TradingSession> result = [];
+        while (byDate.Contains(date.ToString("yyyyMMdd",CultureInfo.InvariantCulture)))
+        {
+            result.AddRange(byDate[date.ToString("yyyyMMdd",CultureInfo.InvariantCulture)]);
+            date = date.AddDays(1);
+        }
+        return result.ToArray();
+    }
+
+    // t8412 headers have no date. Require a fresh, traded, closed KRX minute in the same response.
+    internal static TradingSession? ConfirmToday((string Start,string End) hours, DateTimeOffset received,
+        MarketBar[] bars, TradingSession[] existing)
+    {
+        var date = MarketTime.KoreaDay(received);
+        var key = date.ToString("yyyyMMdd",CultureInfo.InvariantCulture);
+        if (date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ||
+            !MarketTime.TryTime(key,hours.Start,out var start) || !MarketTime.TryTime(key,hours.End,out var end) ||
+            start.Second != 0 || end.Second != 0 || start.Hour < 9 || end.TimeOfDay > TimeSpan.FromHours(15.5) ||
+            !MarketTime.TryUtc(start,MarketTime.Seoul,out var open) || !MarketTime.TryUtc(end,MarketTime.Seoul,out var close) ||
+            received < open || received >= close ||
+            !bars.Any(b => b.Volume > 0 && b.Close > 0 && b.OpenUtc >= open && b.ClosedUtc <= received &&
+                b.ClosedUtc - b.OpenUtc == TimeSpan.FromMinutes(1) && received - b.ClosedUtc < TimeSpan.FromMinutes(2)))
+            return null;
+        var current = existing.Where(s => s.Target=="calendar/KRX" && s.TradingDay == key).ToArray();
+        if (current.Length > 1) return null;
+        if (current.Length == 1)
+        {
+            var known = current[0];
+            if (known.StartUtc > open) open = known.StartUtc;
+            if (known.EndUtc < close) close = known.EndUtc;
+            if (open >= close || open == known.StartUtc && close == known.EndUtc) return null;
+        }
+        return new("calendar/KRX",key,open,close,"calendar/open/Xing-t8412",received);
+    }
+
     internal static TradingSession[] Parse(string json,DateTimeOffset received)
     {
         var days = JsonSerializer.Deserialize<MarketCalendarDay[]>(json,JsonSerializerOptions.Web);
@@ -61,16 +119,72 @@ internal static class MarketCalendar
 internal sealed partial class MarketDataService
 {
     private string _calendarStatus="";
-    internal async Task ImportCalendarAsync(string path,CancellationToken token)
+    private volatile TradingSession[]? _activeCalendar;
+    private bool _automatic;
+    private readonly SemaphoreSlim _calendarGate = new(1,1);
+
+    private async Task ConfirmHoursAsync((string Start,string End) hours, DateTimeOffset received,
+        MarketBar[] bars, CancellationToken token)
     {
+        await _calendarGate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            var file = new FileInfo(path);
-            if (file.Length>2*1024*1024) throw new InvalidDataException("달력 파일 크기 초과");
-            var json=await File.ReadAllTextAsync(path,token).ConfigureAwait(false);
+            var active = _activeCalendar;
+            if (active == null || !_automatic ||
+                MarketCalendar.ConfirmToday(hours,received,bars,active) is not { } confirmed) return;
+            var others = active.Where(s => s.Target != confirmed.Target || s.TradingDay != confirmed.TradingDay).ToArray();
+            // Suspend entries while committing a shorter session, including on a failed write.
+            _activeCalendar = others;
+            await store.SaveAsync([],received,token,calendar:[confirmed]).ConfigureAwait(false);
+            _activeCalendar = [..others,confirmed];
+        }
+        finally { _calendarGate.Release(); }
+    }
+    internal TradingSession[] StockCalendar(DateTimeOffset now) =>
+        MarketCalendar.Contiguous(_activeCalendar ?? [],now);
+
+    internal string CalendarNotice
+    {
+        get
+        {
+            var now = clock.GetUtcNow();
+            var rows = StockCalendar(now);
+            if (rows.Length == 0)
+                return $"⚠ KRX {MarketTime.KoreaDay(now):yyyy-MM-dd} 달력 미확인 · 신규 진입 차단" + _calendarStatus;
+            var first = rows[0];
+            var status = first.EndUtc == first.StartUtc ? "휴장" :
+                $"{TimeZoneInfo.ConvertTime(first.StartUtc,MarketTime.Seoul):HH:mm}~{TimeZoneInfo.ConvertTime(first.EndUtc,MarketTime.Seoul):HH:mm} KST";
+            var warning = rows.Any(s => s.TradingDay != first.TradingDay && s.StartUtc < s.EndUtc)
+                ? "" : " · ⚠ 다음 거래일 미확인 (스윙 진입 차단)";
+            return $"KRX {first.TradingDay} {status} · 연속 확인 {rows[^1].TradingDay}까지" + warning;
+        }
+    }
+
+    internal async Task ImportCalendarAsync(string? path,CancellationToken token)
+    {
+        await _calendarGate.WaitAsync(token).ConfigureAwait(false);
+        _activeCalendar = null;
+        _automatic = string.IsNullOrWhiteSpace(path);
+        try
+        {
             var now=clock.GetUtcNow();
-            var sessions=MarketCalendar.Parse(json,now);
+            TradingSession[] sessions;
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                var saved = await store.SessionsAsync("calendar/KRX",now,token).ConfigureAwait(false);
+                var custom = saved.Where(s => !s.Source.EndsWith("/KRX-2026-year-end",StringComparison.Ordinal)).ToArray();
+                sessions = MarketCalendar.Bundled(now).Where(s => !custom.Any(c => c.TradingDay == s.TradingDay))
+                    .Concat(custom).ToArray();
+            }
+            else
+            {
+                var file = new FileInfo(path);
+                if (file.Length>2*1024*1024) throw new InvalidDataException("달력 파일 크기 초과");
+                var json=await File.ReadAllTextAsync(path,token).ConfigureAwait(false);
+                sessions=MarketCalendar.Parse(json,now);
+            }
             await store.SaveAsync([],now,token,calendar:sessions).ConfigureAwait(false);
+            _activeCalendar = sessions;
             _calendarStatus=$"\n달력 {sessions.Length}구간 반영";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -78,6 +192,7 @@ internal sealed partial class MarketDataService
             _calendarStatus="\n달력 반영 실패 · "+ex.GetType().Name;
             System.Diagnostics.Trace.TraceWarning(_calendarStatus);
         }
+        finally { _calendarGate.Release(); }
     }
 
     internal Task<TradingSession[]> SessionsAsync(SupervisorInstrument item,DateTimeOffset known,CancellationToken token) =>

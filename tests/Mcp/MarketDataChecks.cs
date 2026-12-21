@@ -253,6 +253,37 @@ internal static class MarketDataChecks
             catch (InvalidOperationException) { }
             await BackfillAsync(factory,clock,stock);
             await CalendarAndRollbackAsync(factory,clock,stock);
+            var today = MarketTime.KoreaStart(new DateOnly(2026,12,21)).AddHours(10);
+            var bundled = MarketCalendar.Bundled(today);
+            var verified = MarketCalendar.Contiguous(bundled,today);
+            if (verified.Length != 15 || verified[0].StartUtc != today.AddHours(-1) ||
+                verified[0].EndUtc != today.AddHours(5.5) ||
+                verified.Single(s=>s.TradingDay=="20261225").StartUtc != verified.Single(s=>s.TradingDay=="20261225").EndUtc ||
+                verified[^1].StartUtc != today.AddDays(14) ||
+                MarketCalendar.Contiguous(bundled,today.AddDays(15)).Length != 0 ||
+                MarketCalendar.Contiguous(bundled.Where(s=>s.TradingDay!="20261222").ToArray(),today).Length != 1)
+                throw new Exception("KRX holiday, special opening, gap or expiry");
+            MarketBar traded = new(today.AddMinutes(-1),today,100,101,99,100,10,"t8412",today);
+            var shortDay = MarketCalendar.ConfirmToday(("090000","120000"),today,[traded],verified);
+            if (shortDay == null || shortDay.EndUtc != today.AddHours(2) ||
+                MarketCalendar.ConfirmToday(("090000","153000"),today,[traded],[shortDay]) != null ||
+                MarketCalendar.ConfirmToday(("090000","153000"),today.AddMinutes(3),[traded],[]) != null ||
+                MarketCalendar.ConfirmToday(("090000","153000"),today,[traded with { Volume=0 }],[]) != null ||
+                MarketCalendar.ConfirmToday(("090000","153000"),today,[traded],[]) == null)
+                throw new Exception("KRX live session confirmation");
+            using (var calendarService = new MarketDataService(new(factory),new(factory),new Clock(today)))
+            {
+                await calendarService.ImportCalendarAsync(null,token);
+                var windows = calendarService.StockCalendar(today);
+                var dayWindow = TradingWindow.Resolve(stock,TradingProfile.Default with { Horizon="Day" },
+                    windows,today,ScalpingPolicy.Observation);
+                Check(dayWindow?.EntryUntil == today.AddHours(5).AddMinutes(20) &&
+                    dayWindow.Flatten == today.AddHours(5).AddMinutes(25) &&
+                    calendarService.CalendarNotice.Contains("09:00~15:30"),"startup calendar and KST cutoffs");
+                await calendarService.ImportCalendarAsync(Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".missing"),token);
+                Check(calendarService.StockCalendar(today).Length == 0 && calendarService.CalendarNotice.Contains("차단"),
+                    "bad explicit file cannot fall through to stored calendar");
+            }
             await StorageFailuresAsync(factory,clock,stock);
             var fiveKey=MarketDataService.BarsKey("local",new(stock,5));
             await store.SaveAsync(five.Items.Select(b=>MarketDataStore.Bar(fiveKey,b)),clock.Now,token);
@@ -584,6 +615,7 @@ internal static class MarketDataChecks
                 throw new Exception("paired history request");
             await dispatcher.InvokeAsync(() =>
             {
+                page1.Query.IsNext = true;
                 page1.Query.Output["t8412OutBlock"]=[new(){ ["shcode"]=paired.Symbol }];
                 page1.Query.RespondRows("t8412OutBlock1",Enumerable.Range(0,110).Select(i=>new Dictionary<string,string>
                 {
@@ -593,7 +625,7 @@ internal static class MarketDataChecks
             }).Task;
             var oneMinute = await minute;
             var fiveMinutes = await service.GetBarsAsync(new(paired,5,21) { MinutePairId=pairId },live,token);
-            if (oneMinute.Items.Length!=21 || fiveMinutes.Status!=MarketStatus.Complete ||
+            if (oneMinute.Status!=MarketStatus.Complete || oneMinute.Items.Length!=21 || fiveMinutes.Status!=MarketStatus.Complete ||
                 fiveMinutes.Items.Length!=21 || fiveMinutes.Items.Any(b=>b.Volume!=20 || b.Source!="aggregate/1m") ||
                 sends!=1 || scheduler.Transmissions!=6 || fake.TryTake())
                 throw new Exception($"paired charts {oneMinute.Items.Length} {fiveMinutes.Items.Length} {fiveMinutes.Reason} sends={sends}");
@@ -686,7 +718,28 @@ internal static class MarketDataChecks
         if (prepared[full.Id].Length!=2 || prepared[full.Id].Any(b=>!b.Complete || b.UsableAt(clock.Now)) ||
             repaired.Status!=MarketStatus.Complete || repaired.Items.Length!=21 || sends!=1 || fake.TryTake())
             throw new Exception("pre-open repair or stale history safety");
-        Console.WriteLine("Pre-open partial pair repaired in one TR, prior session reference-only.");
+        var extra = stock with { Id="Stock/KOSPI/991102", Symbol="991102" };
+        var supplement = analyst.PrepareBarsAsync([extra],epoch,()=>true,
+            ()=>Interlocked.Increment(ref sends)==2,token,fiveOnly:true);
+        var fiveRequest = await fake.NextAsync(token);
+        if (fiveRequest.Code!="t8412" || fiveRequest.Input["shcode"]!=extra.Symbol || fiveRequest.Input["ncnt"]!="5")
+            throw new Exception("background preparation must request only 5m");
+        await dispatcher.InvokeAsync(() =>
+        {
+            fiveRequest.Query.Output["t8412OutBlock"]=[new(){ ["shcode"]=extra.Symbol }];
+            fiveRequest.Query.RespondRows("t8412OutBlock1",Enumerable.Range(0,21).Select(i=>new Dictionary<string,string>
+            {
+                ["date"]="20261211",["time"]=new TimeOnly(15,25).AddMinutes(-5*i).ToString("HHmmss"),
+                ["open"]="100",["high"]="103",["low"]="99",["close"]="101",["jdiff_vol"]="40"
+            }).ToArray());
+        }).Task;
+        var supplemented = await supplement;
+        if (supplemented.GetValueOrDefault(extra.Id) is not [{ Minutes:5, Complete:true }] || sends!=2 || fake.TryTake())
+        {
+            var cached = await service.GetBarsAsync(new(extra,5,21),new(MarketUse.LocalOnly,clock.Now),token);
+            throw new Exception($"bounded 5m supplement sends={sends} results={supplemented.Count} cached={cached.Items.Length} reason={cached.Reason} received={cached.Items.LastOrDefault()?.ReceivedUtc} now={clock.Now}");
+        }
+        Console.WriteLine("Background 5m-only preparation and pre-open paired repair passed.");
     }
 
     private static async Task CaptureAndReconnectAsync(Factory factory,Clock clock,SupervisorInstrument stock,

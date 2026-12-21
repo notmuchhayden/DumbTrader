@@ -14,7 +14,7 @@ internal sealed class SupervisorEntryLog : IDisposable
     private readonly Task _writer;
     private sealed record Entry(DateTimeOffset At, string Instrument, string Strategy, DateTimeOffset Plan,
         string Stage, string Reason, int? BarCount, DateTimeOffset? ClosedAt, decimal? SpreadPercent,
-        StrategyTraceValue[]? Indicators);
+        StrategyTraceValue[]? Indicators, StockDepth? Book, StockSlice? Slice);
 
     public SupervisorEntryLog(string? directory = null)
     {
@@ -39,7 +39,7 @@ internal sealed class SupervisorEntryLog : IDisposable
     }
 
     internal void Write(DateTimeOffset now, string account, string instrument, string strategy,
-        DateTimeOffset plan, string stage, string reason, SupervisorBar[]? bars, SupervisorScriptInput? input)
+        DateTimeOffset plan, string stage, string reason, SupervisorBar[]? bars, SupervisorScriptInput? input, StockDepth? book = null, StockSlice? slice = null)
     {
         var key = (account, instrument);
         var closed = bars?.LastOrDefault()?.ClosedAt;
@@ -49,7 +49,7 @@ internal sealed class SupervisorEntryLog : IDisposable
                 last.Stage == stage && last.Reason == reason && last.ClosedAt == closed && last.BarCount == bars?.Length)
                 return;
             var entry = new Entry(TimeZoneInfo.ConvertTime(now, MarketTime.Seoul), instrument, strategy,
-                plan, stage, reason, bars?.Length, closed, input?.SpreadPercent, input?.RecordedTraces.Take(16).ToArray());
+                plan, stage, reason, bars?.Length, closed, input?.SpreadPercent, input?.RecordedTraces.Take(16).ToArray(), book, slice);
             if (_last.Count >= 2048) _last.Clear();
             if (_queue.Writer.TryWrite(entry)) _last[key] = entry;
             else System.Diagnostics.Trace.TraceWarning("진입 로그 큐 포화");

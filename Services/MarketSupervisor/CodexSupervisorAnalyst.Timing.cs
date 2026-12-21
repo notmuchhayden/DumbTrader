@@ -40,8 +40,18 @@ internal sealed partial class CodexSupervisorAnalyst
             Complete && ClosedAt <= at && at - ClosedAt <= TimeSpan.FromMinutes(Minutes + 1);
     }
 
+    internal static bool LiveWindowComplete(MarketBar[] bars, int minutes, DateTimeOffset? expected)
+    {
+        if (bars.Length != 21 || bars[^1].ClosedUtc != expected) return false;
+        for (int i=0; i<bars.Length; i++)
+            if (!bars[i].Valid || bars[i].DateOnly ||
+                bars[i].ClosedUtc-bars[i].OpenUtc != TimeSpan.FromMinutes(minutes) ||
+                i > 0 && bars[i-1].ClosedUtc != bars[i].OpenUtc) return false;
+        return true;
+    }
+
     internal async Task<Dictionary<string, BarSnapshot[]>> PrepareBarsAsync(SupervisorInstrument[] items, long epoch,
-        Func<bool> current, Func<bool> reserve, CancellationToken token, DateTimeOffset? warmUntil = null)
+        Func<bool> current, Func<bool> reserve, CancellationToken token, DateTimeOffset? warmUntil = null, bool fiveOnly = false)
     {
         if (_tools.Service is not { } service || items.Length == 0) return [];
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -68,11 +78,14 @@ internal sealed partial class CodexSupervisorAnalyst
                     .DistinctBy(b => b.ClosedUtc).OrderBy(b => b.ClosedUtc).TakeLast(21).ToArray();
                 if (bars.LastOrDefault() is not { } last) return;
                 var prior = bars[..^1];
+                var liveCount = bars.Count(b => b.Source == "live-analysis");
+                var complete = liveCount == 0 ? result.Status == MarketStatus.Complete && bars.Length == 21 :
+                    item.Market == "Stock" && minutes == 5 && bars.Length == 21 &&
+                    LiveWindowComplete(bars,minutes,await service.LastCloseAsync(new(item,minutes,21),now,ct).ConfigureAwait(false));
                 snapshots[(item.Id, minutes)] = new(minutes, bars.Length, last.ClosedUtc, prior.Max(b => (decimal?)b.High),
                     prior.Min(b => (decimal?)b.Low), last.Close, last.Volume,
                     bars.Length >= 20 ? bars.TakeLast(20).Average(b => b.Close) : null,
-                    result.Status == MarketStatus.Complete && bars.Length == 21 && bars.All(b => b.Source != "live-analysis"),
-                    bars.Count(b => b.Source == "live-analysis"));
+                    complete,liveCount);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested && IsToolFailure(ex))
             {
@@ -80,26 +93,32 @@ internal sealed partial class CodexSupervisorAnalyst
             }
         }
         var targets = items.DistinctBy(i => i.Id)
-            .SelectMany(i => new[] { (Item: i, Minutes: 1), (Item: i, Minutes: 5) }).ToArray();
+            .SelectMany(i => new[] { (Item: i, Minutes: 1), (Item: i, Minutes: 5) }).Where(t => !fiveOnly || t.Minutes == 5).ToArray();
         try
         {
-            var parallel = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = budget.Token };
+            var parallel = new ParallelOptions { MaxDegreeOfParallelism = fiveOnly ? 1 : 4, CancellationToken = budget.Token };
             await Parallel.ForEachAsync(targets, parallel, (p, ct) => Read(p, false, ct)).ConfigureAwait(false);
             if (service.BackfillEnabled && scheduler != null)
             {
                 static string BarCode(SupervisorInstrument item) => item.Market == "Stock" ? "t8412" : "o3103";
                 var missing = new List<(SupervisorInstrument Item, int Minutes)>(ResearchQueryBudget.PrefetchLimit);
+                var pairedStocks = !fiveOnly && items.All(i => i.Market == "Stock");
+                // One 110-row request normally covers both timeframes. Limit actual sends separately.
+                var limit = ResearchQueryBudget.PrefetchLimit;
                 foreach (var target in targets)
                 {
                     if (snapshots.TryGetValue((target.Item.Id, target.Minutes), out var snapshot) &&
                         (warmUntil.HasValue ? snapshot.Complete : snapshot.UsableAt(clock.GetUtcNow()))) continue;
                     var code = BarCode(target.Item);
-                    var ahead = missing.Count(p => BarCode(p.Item) == code);
+                    var ahead = pairedStocks ? missing.Select(p=>p.Item.Id).Distinct().Count() :
+                        missing.Count(p => BarCode(p.Item) == code);
+                    if (ahead >= limit && !missing.Any(p=>p.Item.Id == target.Item.Id)) break;
+                    if (pairedStocks && missing.Any(p=>p.Item.Id == target.Item.Id)) ahead--;
                     var estimate = scheduler.BarPreparationBudget(code, ahead, timer.Elapsed);
                     if (estimate == TimeSpan.Zero) continue;
                     if (estimate > timeout) timeout = estimate;
                     missing.Add(target);
-                    if (missing.Count == ResearchQueryBudget.PrefetchLimit) break;
+                    if (!pairedStocks && missing.Count == limit) break;
                 }
                 if (timeout > TimeSpan.FromSeconds(3))
                 {

@@ -9,6 +9,7 @@ internal static class SupervisorChecks
     internal static async Task RunAsync(string folder)
     {
         StockAnalysisChecks.Run();
+        CheckStockEntryDepth();
         VerifyTokenUsage(folder);
         var catalog = new SupervisorCatalog(Path.Combine(AppContext.BaseDirectory, "strategy", "supervisor"));
         var storePath = Path.Combine(folder, "supervisor.db");
@@ -66,6 +67,7 @@ internal static class SupervisorChecks
         Check(supervisor.GetChartTraces("Stock", Broker.Equity.Symbol).Count > 0, "supervisor records chart traces for evaluated AI strategies");
         var reopened = new SupervisorStore(storePath);
         var saved = reopened.LastOrder(Broker.Stock.Key, Broker.Equity.Id) ?? throw new InvalidOperationException("Order was not persisted.");
+        Check(saved.Slice is { Number:1, Before:0, Quantity:1, VolumeLimit:1 }, "restart preserves entry slice");
         Check(saved.StrategyId == "trend-long" && saved.SourceHash?.Length == 64, "order records identify the executed script");
         Check(!reopened.Reserve(saved with { Bar = saved.Bar + 1 }), "an unreconciled order blocks another order after reopening");
         Check(!reopened.Reserve(saved with { Bar = saved.Bar - 1 }), "an earlier bar cannot be replayed");
@@ -91,7 +93,11 @@ internal static class SupervisorChecks
         var lines = Directory.GetFiles(folder, "entry-*.jsonl").SelectMany(File.ReadAllLines).ToArray();
         var records = lines.Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
         Check(records.Any(e => e.GetProperty("strategy").GetString()=="trend-long" &&
-            e.GetProperty("reason").GetString()=="accepted" && e.GetProperty("barCount").GetInt32()>0),
+            e.GetProperty("reason").GetString()=="accepted" && e.GetProperty("barCount").GetInt32()>0 &&
+            e.GetProperty("book").GetProperty("askSize").GetInt64()==100 &&
+            e.GetProperty("book").GetProperty("receivedAt").GetDateTimeOffset() >=
+                e.GetProperty("book").GetProperty("observedAt").GetDateTimeOffset() &&
+            e.GetProperty("slice").GetProperty("quantity").GetInt64()==1),
             "engine writes entry result");
         Check(records.Count(e => e.GetProperty("instrument").GetString()=="TEST")==2 &&
             records.Any(e => e.GetProperty("reason").GetString()=="거래량 부족" &&
@@ -631,7 +637,8 @@ internal static class SupervisorChecks
                 batchLog.Steps.Last().Detail?.Contains("관망(null)") == false, "split analysis retries only missing candidates");
             if (history is null)
             {
-                var many = Enumerable.Range(0, 31).Select(i =>
+                // Regular discovery caps new candidates at 30. The held position is independently mandatory.
+                var many = Enumerable.Range(0, 30).Select(i =>
                 {
                     var item = held with { Id = $"Stock/KOSPI/{300000+i}", Symbol = (300000+i).ToString() };
                     return new SupervisorCandidate(item, 125, i is >=10 and <20 ? 5 : 0, i >=28 ? 999 : 1)
@@ -639,11 +646,12 @@ internal static class SupervisorChecks
                 }).ToArray();
                 var elapsed = System.Diagnostics.Stopwatch.StartNew();
                 long firstPublished = -1;
-                var timings = await planner.PlanAsync(snapshot with { Positions = new Dictionary<string, SupervisorPosition>() },
-                    new SupervisorUniverse(many.ToDictionary(m => m.Instrument.Id, m => m.Instrument), many, "timing-31")
+                var timings = await planner.PlanAsync(snapshot,
+                    new SupervisorUniverse(many.Select(m => m.Instrument).Append(held).ToDictionary(i => i.Id), many, "timing-31")
                     { OnPlansReady = plans => Interlocked.CompareExchange(ref firstPublished, elapsed.ElapsedMilliseconds, -1) }, token);
                 Check(firstPublished >= 0 && firstPublished < 30000 && elapsed.ElapsedMilliseconds < 90000 &&
-                    timings.Length == 31 && timings.All(p => !p.Omitted), "31 candidate fixture meets publication targets");
+                    timings.Length == 31 && timings.All(p => !p.Omitted) && timings.Any(p=>p.Selection.InstrumentId==held.Id),
+                    $"31 candidate fixture meets publication targets ({timings.Length}, first={firstPublished}ms, total={elapsed.ElapsedMilliseconds}ms)");
                 Console.WriteLine($"Mock CLI 31/31: first {firstPublished}ms, all {elapsed.ElapsedMilliseconds}ms.");
                 var timer = new AnalysisClock(at);
                 var partialLog = new SupervisorReasoningLogBuffer(Path.Combine(root, "partial"));
@@ -697,6 +705,15 @@ internal static class SupervisorChecks
                 reasoningLog.Snapshot().Sessions.Any(s=>s.Status=="부분 완료" &&
                     s.Steps.Any(t=>t.Action=="validation" && t.Detail.Contains("종목 제외"))),
                 "valid monitored direction survives a malformed peer and retains a realtime rule");
+            var repairPublished = new List<string>();
+            var fixedPlans = await planner.PlanAsync(snapshot, universe with
+            {
+                ReviewContext = "repair-rationale",
+                OnPlansReady = plans => repairPublished.AddRange(plans.Select(p=>p.Selection.InstrumentId))
+            }, token);
+            Check(fixedPlans.Length == 2 && repairPublished.SequenceEqual([held.Id,id]) &&
+                fixedPlans.Single(p=>p.Selection.InstrumentId==id).Selection.Rationale!.Support.Single()==reference.Id,
+                "publish valid peer first and revalidate only malformed rationale");
             var recovered = await planner.PlanAsync(snapshot, universe with { ReviewContext = "scalp-watch" }, token);
             Check(recovered.Length==2 && recovered.Single(p=>p.Selection.InstrumentId==Broker.Equity.Id).Selection is
                 { Direction:"watch", StrategyId:null, Rationale:null, EvidenceIds.Length:1 },
@@ -787,12 +804,17 @@ internal static class SupervisorChecks
                 JsonSerializer.Serialize(new { Action = "finish", Selections = picks }));
             return;
         }
-        var held = payload.GetProperty("candidates").EnumerateArray().Single(item =>
-            item.GetProperty("id").GetString() == "Stock/KOSPI/111111");
-        Check(held.GetProperty("position").GetProperty("longQuantity").GetInt64() == 3, "model prompt contains current holding");
+        var retryEvidence = input.Contains("근거 ID 교정 요청");
+        if (!retryEvidence || payload.GetProperty("reviewContext").GetString() != "repair-rationale")
+        {
+            var held = payload.GetProperty("candidates").EnumerateArray().Single(item =>
+                item.GetProperty("id").GetString() == "Stock/KOSPI/111111");
+            Check(held.GetProperty("position").GetProperty("longQuantity").GetInt64() == 3, "model prompt contains current holding");
+        }
         var opened = payload.GetProperty("sources").EnumerateArray().Any(item =>
             item.GetProperty("data").GetString() == "opened article");
-        Check(payload.GetProperty("sources").EnumerateArray().Any(item =>
+        if (!retryEvidence || payload.GetProperty("reviewContext").GetString() != "scalp-mixed")
+            Check(payload.GetProperty("sources").EnumerateArray().Any(item =>
             item.GetProperty("id").GetString() == $"market/{Broker.Equity.Id}" &&
             item.GetProperty("data").GetString()!.Contains("candidates")), "market evidence reuses the candidate quote");
         var tools = payload.GetProperty("toolResults").GetArrayLength();
@@ -827,6 +849,18 @@ internal static class SupervisorChecks
                     new(entry,"watch",null,"관망",[key]) { Rationale=new("buy",[key],[key],null) },
                 new("Stock/KOSPI/111111","hold",null,"보유 관리",mixed ? ["unknown"] : [])
             });
+        }
+        if (payload.GetProperty("reviewContext").GetString() == "repair-rationale")
+        {
+            var correcting = input.Contains("근거 ID 교정 요청");
+            var key = $"market/{entry}";
+            if (correcting) Check(payload.GetProperty("candidates").GetArrayLength()==1 &&
+                payload.GetProperty("candidates")[0].GetProperty("id").GetString()==entry,"retry scope");
+            var pick = new SupervisorSelection(entry,"monitor_long",RealtimeStrategies.Id,"감시",[key])
+                { Rationale=new("buy",[correcting ? key : "상승 근거 설명"],[],null) };
+            response["Action"] = "finish";
+            response["Selections"] = JsonSerializer.SerializeToNode<SupervisorSelection[]>(correcting ? [pick] :
+                [pick,new("Stock/KOSPI/111111","hold",null,"보유 관리",[])]);
         }
         if (payload.GetProperty("reviewContext").GetString() == "empty-recheck")
         {
@@ -1215,6 +1249,12 @@ internal static class SupervisorChecks
 
         internal Task BookWait = Task.CompletedTask;
         internal int BookReads;
+        public async Task<SupervisorQuote> ReadScalpQuoteAsync(SupervisorInstrument instrument,long epoch,CancellationToken token)
+        {
+            var quote = await ReadQuoteAsync(instrument,1,token);
+            return quote with { BestBid=124.5m, BestAsk=125, BookReceivedAt=quote.ObservedAt, AskDepth=100, BidDepth=100 };
+        }
+
         public async Task<SupervisorQuote> ReadQuoteAsync(SupervisorInstrument instrument, int intervalMinutes, CancellationToken token)
         {
             Interlocked.Increment(ref BookReads);
@@ -1234,11 +1274,48 @@ internal static class SupervisorChecks
         }
     }
 
+    private static void CheckStockEntryDepth()
+    {
+        var now = new DateTimeOffset(2026,12,21,3,10,0,TimeSpan.Zero);
+        var depth = new StockDepth(1,now.AddSeconds(-1),now,2375,2380,500,400);
+        Check(depth.Reject(now,2380,100)==null && depth.Reject(now,2380,101)!=null &&
+            depth.Reject(now.AddSeconds(3),2380,1)!=null && depth.Reject(now,2375,1)!=null &&
+            (depth with { Bid=2355 }).Reject(now,2380,1)!=null &&
+            (depth with { AskSize=0 }).Reject(now,2380,1)!=null &&
+            (depth with { ObservedAt=null }).Reject(now,2380,1)!=null,"stock dispatch book guards");
+        var bars = Enumerable.Range(0,21).Select(i=>new SupervisorBar(now.AddMinutes((i-20)*5),
+            2375,2385,2370,2380,20000)).ToArray();
+        var first = StockSlice.Create(39582,depth,bars,5,now,null)!;
+        var next = StockSlice.Create(39582,depth,bars,5,now,first)!;
+        var last = StockSlice.Create(240,depth,bars,5,now,next)!;
+        Check(first.Quantity==100 && next.Before==100 && last.Quantity==40 &&
+            StockSlice.Create(39582,depth,bars,5,now,last)==null &&
+            StockSlice.Create(39582,depth with { AskSize=40000 },bars,5,now,null)?.Quantity==200 &&
+            StockSlice.Create(39582,depth,bars.Select(b=>b with { Volume=99 }).ToArray(),5,now,null)==null &&
+            StockSlice.Create(39582,depth,bars.Where((_,i)=>i!=19).ToArray(),5,now,null)==null,
+            "depth, volume, cumulative and child limits");
+        var prior = new SupervisorSubmission("fixture","stock",now.UtcTicks,now,
+            new(SupervisorOrderSide.Buy,100,2380),"1","reconciled")
+            { Slice=first,ReportedFilled=100,Opening=true,PlanIssuedAt=now,StrategyId="vwap-reclaim" };
+        bool Allows(SupervisorSubmission order,long held=100) =>
+            StockSlice.CanContinue(order,held,now,"vwap-reclaim",now.AddMinutes(5));
+        Check(Allows(prior) && !Allows(prior,27) && !Allows(prior with { State="cancelled" }) &&
+            !Allows(prior with { ReportedFilled=27 }) && !Allows(prior with { State="accepted" }) &&
+            !Allows(prior with { PlanIssuedAt=now.AddMinutes(-5) }),"only fully reconciled same-plan children continue");
+        var live = bars.Select(b=>new MarketBar(b.ClosedAt.AddMinutes(-5),b.ClosedAt,
+            b.Open,b.High,b.Low,b.Close,b.Volume,"live-analysis",now)).ToArray();
+        Check(CodexSupervisorAnalyst.LiveWindowComplete(live,5,now) &&
+            !CodexSupervisorAnalyst.LiveWindowComplete(live,5,now.AddMinutes(5)) &&
+            !CodexSupervisorAnalyst.LiveWindowComplete([live[1],..live[1..]],5,now),
+            "current contiguous 5m live window required");
+        Console.WriteLine("Stock depth, serial slices and live 5m completeness passed.");
+    }
+
     private static SupervisorBar[] Series(DateTimeOffset now, bool rising) =>
         Enumerable.Range(0, 25).Select(i =>
         {
             var price = 100 + (rising ? i : -i);
-            return new SupervisorBar(now.AddMinutes((i - 24) * 10), price, price + 1, price - 1, price, 100);
+            return new SupervisorBar(now.AddMinutes((i - 24) * 10), price, price + 1, price - 1, price, 200);
         }).ToArray();
 
     private static void Check(bool value, string message)

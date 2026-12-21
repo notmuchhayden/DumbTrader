@@ -549,6 +549,9 @@ internal sealed partial class XingSupervisorBroker
                 SessionOpen = new DateTimeOffset(local.Date.AddHours(9),local.Offset),
                 SessionClose = new DateTimeOffset(local.Date.AddHours(15.5),local.Offset),
                 BookObservedAt = at,
+                BookReceivedAt = now,
+                AskDepth = long.TryParse(Text(q, block, "offerrem1"),out var offers) ? offers : 0,
+                BidDepth = long.TryParse(Text(q, block, "bidrem1"),out var bids) ? bids : 0,
                 BestBid = bid,
                 BestAsk = ask
             };

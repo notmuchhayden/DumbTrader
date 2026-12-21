@@ -17,6 +17,7 @@ internal sealed record SupervisorSubmission(string AccountKey, string Instrument
     // Unlike SignalId (entry deduplication), this key also travels with every exit attempt.
     public string? ScalpTradeId { get; init; }
     public ScalpFill[] ScalpFills { get; init; } = [];
+    public StockSlice? Slice { get; init; }
     public bool Opening { get; init; }
     public string? TradingDay { get; init; }
     public string[] PriorNumbers { get; init; } = [];

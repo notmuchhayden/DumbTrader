@@ -352,7 +352,8 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
             if (!spike && quoteBroker is not null)
                 await LoadBooksAsync(quoteBroker, wantedInstruments,
                     account.Epoch, sessionId, initialBooks, token).ConfigureAwait(false);
-            var prepared = await preparation.ConfigureAwait(false);
+            var prepared = new System.Collections.Concurrent.ConcurrentDictionary<string, BarSnapshot[]>(
+                await preparation.ConfigureAwait(false));
             if (warmUntil.HasValue)
                 reasoningSink?.AppendStep(sessionId, new(0, clock.GetUtcNow(), "preopen",
                     $"장전 분봉 준비 · 5분봉 확보 {prepared.Values.Count(v => v.Any(b => b.Minutes == 5 && b.Complete))}/{preparationTargets.Length}종목",
@@ -394,7 +395,37 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                 finally { slots.Release(); }
             }
 
-            await Task.WhenAll(groups.Select(RunAsync)).ConfigureAwait(false);
+            // Backfill different symbols while the model is busy. No detached work or extra analysis budget.
+            using var background = CancellationTokenSource.CreateLinkedTokenSource(token);
+            async Task SupplementAsync()
+            {
+                if (!stockBars || !semantic || warmUntil.HasValue || preparationTargets.Length <= 4 ||
+                    _tools.Service is not { BackfillEnabled:true }) return;
+                var candidates = preparationTargets.Where(item => prepared.GetValueOrDefault(item.Id)?
+                    .Any(b=>b.Minutes==5 && b.UsableAt(clock.GetUtcNow())) != true).ToArray();
+                if (candidates.Length == 0) return;
+                var offset = (int)(began.ToUnixTimeSeconds()/300 * ResearchQueryBudget.PrefetchLimit % candidates.Length);
+                var targets = candidates.Skip(offset).Concat(candidates.Take(offset)).Take(ResearchQueryBudget.PrefetchLimit).ToArray();
+                try
+                {
+                    var extra = await PrepareBarsAsync(targets,account.Epoch,StillSameSession,Reserve,background.Token,
+                        fiveOnly:true).ConfigureAwait(false);
+                    foreach (var (id,bars) in extra.Where(kv=>kv.Value.Any(b=>b.UsableAt(clock.GetUtcNow()))))
+                        prepared[id] = [.. (prepared.GetValueOrDefault(id) ?? []).Where(b=>b.Minutes != 5), .. bars];
+                }
+                catch (OperationCanceledException) when (background.IsCancellationRequested) { }
+                catch (Exception ex) when (IsToolFailure(ex))
+                { System.Diagnostics.Trace.TraceWarning("5분봉 보충 중단 {0}",ex.GetType().Name); }
+            }
+            var supplement = SupplementAsync();
+            try { await Task.WhenAll(groups.Select(RunAsync)).ConfigureAwait(false); }
+            finally
+            {
+                background.Cancel();
+                await supplement.ConfigureAwait(false);
+            }
+            if (stockBars && semantic)
+                barSummary += $" · 최신 완성 5분봉 {prepared.Values.Count(v=>v.Any(b=>b.Minutes==5 && b.UsableAt(clock.GetUtcNow())))}/{preparationTargets.Length}";
             token.ThrowIfCancellationRequested();
             foreach (var message in notices.SelectMany(n => n).Distinct().ToArray())
                 if (!initialWarnings.Contains(message)) initialWarnings.Add(message);
@@ -464,8 +495,9 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                 if (data is not null)
                     foreach (var i in group.Select(id => universe.Instruments[id]).Where(i => !movers.ContainsKey(i.Id)).Take(1))
                         await HydrateAsync(i.Id,5,"initial");
+                var repair = new HashSet<string>(StringComparer.Ordinal);
                 async Task<ToolStep> RequestAsync(CodexStrategyGenerator client, string input, int round, bool basic, bool finishOnly,
-                    HashSet<string> ids, Dictionary<string, SupervisorEvidence> sources)
+                    HashSet<string> ids, Dictionary<string, SupervisorEvidence> sources, bool retrying = false)
                 {
                     var runId = Guid.NewGuid();
                     var secondsLeft = (int)(began.AddSeconds(deadlineSeconds)-clock.GetUtcNow()).TotalSeconds;
@@ -474,6 +506,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                     {
                         TimeoutSeconds = Math.Min(settings.TimeoutSeconds,Math.Min(callLimit,Math.Max(1,secondsLeft-1)))
                     };
+                    var malformed = new HashSet<string>(StringComparer.Ordinal);
                     var rejected = new HashSet<string>(StringComparer.Ordinal);
                     var diagnostics = new List<string>();
                     SupervisorSelection[] accepted = [];
@@ -482,10 +515,11 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                         {
                             var error = step.Action == "finish"
                                 ? ValidateSelections(step.Selections, account, universe, ids, sources, eligible, profile,
-                                    rejected, diagnostics, out accepted)
+                                    rejected, diagnostics, out accepted, malformed)
                                 : basic || finishOnly ? "Action은 finish여야 합니다."
                                 : step.Selections is not null ? $"도구 조회 시 Selections는 null이어야 합니다. 배열 길이={step.Selections.Length}"
                                 : null;
+                            if (!basic && !retrying && malformed.Count > 0) return true;
                             if (error is not null)
                             {
                                 var message =
@@ -499,7 +533,12 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                     if (result.Action != "finish") return result;
                     if (!basic)
                     {
-                        // Excluded answers must never reach plans or the missing-answer retry queue.
+                        // Reuse the missing-answer queue once. No rejected pick becomes a plan.
+                        if (!retrying)
+                        {
+                            repair.UnionWith(malformed);
+                            rejected.ExceptWith(malformed);
+                        }
                         wanted.ExceptWith(rejected);
                         foreach (var message in diagnostics)
                         {
@@ -561,6 +600,8 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                             mirroredSources.Add(original.Id);
                         }
                     }
+                    // Freeze the exact bars shown to this round, including for its later refresh decision.
+                    var shownBars = idsForCall.ToDictionary(id => id,id => prepared.GetValueOrDefault(id));
                     var candidates = idsForCall.Select(id => universe.Instruments[id]).Select(row => new
                     {
                         row.Id, row.Name, row.Exchange, row.ContractMonth, row.IsEtf,
@@ -569,11 +610,11 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                             ? BreakoutStrategies : market == "Stock" && StockAnalysisPolicy.OpeningExpired(promptAt)
                                 ? ["opening-breakout"] : Array.Empty<string>(),
                         Reevaluate = revisit.Contains(row.Id),
-                        ClosedFiveMinuteHistory = prepared.GetValueOrDefault(row.Id)?.FirstOrDefault(b => b.Minutes == 5)
+                        ClosedFiveMinuteHistory = shownBars.GetValueOrDefault(row.Id)?.FirstOrDefault(b => b.Minutes == 5)
                             is { } five && five.UsableAt(promptAt),
                         FeedContext = profile.Horizon == "Scalp" ? universe.FeedContextFor?.Invoke(row,promptAt) : null,
                         OrderBook = books.GetValueOrDefault(row.Id)?.Describe(promptAt),
-                        PreparedBars = prepared.GetValueOrDefault(row.Id)?.Select(b => new
+                        PreparedBars = shownBars.GetValueOrDefault(row.Id)?.Select(b => new
                         {
                             b.Minutes, b.Count, b.ClosedAt, b.High, b.Low, b.Close, b.Volume, b.Average20, b.Complete, b.LiveCount,
                             ReferenceOnly = !b.UsableAt(promptAt)
@@ -690,11 +731,28 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                     }
                     var input = finishOnly ? prompt + "\n추가 조회 없이 이번 후보 전부에 대해 지금 finish만 반환한다." :
                         correcting ? prompt + "\n직전 조회가 거부됐다. toolResults의 사유와 validIds를 확인하고 정확한 종목 ID로 수정하여 재요청한다. 대상을 특정할 수 없다면 추측하지 않는다." : prompt;
+                    if (retrying && idsForCall.Overlaps(repair))
+                    {
+                        var allowed = evidence.Where(pair => pair.Value.InstrumentId == null ||
+                            idsForCall.Contains(pair.Value.InstrumentId)).Select(pair => pair.Key);
+                        input += "\n근거 ID 교정 요청 (1회). EvidenceIds는 아래 ID만 정확히 복사한다. " +
+                            "Rationale.Support와 Oppose에는 해당 선택의 EvidenceIds에 있는 ID만 넣는다. " +
+                            "설명은 Reason에만 쓰고 근거 구분이 불확실하면 Rationale은 null로 둔다.\n" +
+                            JsonSerializer.Serialize(allowed);
+                    }
                     var dataCutoff = clock.GetUtcNow();
                     ToolStep step;
                     try
                     {
-                        step = await RequestAsync(client, input, round, false, finishOnly, idsForCall, evidence).ConfigureAwait(false);
+                        step = await RequestAsync(client, input, round, false, finishOnly, idsForCall, evidence, retrying).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (retrying && idsForCall.Overlaps(repair) &&
+                        ex is SelectionValidationException or TimeoutException &&
+                        (decisions.Count > 0 || wanted.Count > idsForCall.Count))
+                    {
+                        warnings.Add($"근거 ID 재검증 실패 · 해당 종목 제외 · {ex.Message}");
+                        wanted.ExceptWith(idsForCall);
+                        step = new("finish",null,null,null,null,null,null,null,null,[]);
                     }
                     catch (TimeoutException) when (!spike && !retrying && idsForCall.Count > 0 &&
                         clock.GetUtcNow() < began.AddSeconds(deadlineSeconds-10))
@@ -725,7 +783,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                             {
                                 Profile = profile,
                                 NeedsBarRefresh = stockBars && semantic && selection.Direction == "watch" &&
-                                    prepared.GetValueOrDefault(id)?.Any(b => b.Minutes == 5 && b.UsableAt(dataCutoff)) != true,
+                                    shownBars.GetValueOrDefault(id)?.Any(b => b.Minutes == 5 && b.UsableAt(dataCutoff)) != true,
                                 RealtimeSource = rule?.Source,
                                 PolicyHash = selection.StrategyId is { } sid ? strategies.PolicyHash(eligible[sid], profile,rule?.Source) : null,
                                 RuleStrategyId = regimes.GetValueOrDefault(id)?.RecommendedStrategies.FirstOrDefault(),
@@ -746,9 +804,18 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                         if (missing.Length > 0)
                         {
                             var names = string.Join(", ", missing.Select(id => universe.Instruments[id].Name + "(" + universe.Instruments[id].Symbol + ")"));
-                            if (retrying) throw new InvalidOperationException($"AI 판단 미완료 · 재요청 후에도 누락된 종목 {names}");
-                            retry.Enqueue(missing);
-                            warnings.Add($"AI 판단 누락 · 재요청 {names}");
+                            if (retrying)
+                            {
+                                if (decisions.Count == 0 && wanted.Count == missing.Length)
+                                    throw new SelectionValidationException($"AI 판단 미완료 · 재요청 후에도 누락된 종목 {names}");
+                                wanted.ExceptWith(missing);
+                                warnings.Add($"AI 재요청 후 누락 · 종목 제외 {names}");
+                            }
+                            else
+                            {
+                                retry.Enqueue(missing);
+                                warnings.Add((repair.Overlaps(missing) ? "근거 ID 오류" : "AI 판단 누락") + $" · 재요청 {names}");
+                            }
                         }
                         if (decisions.Count < wanted.Count || groups.Length > 1)
                         {
@@ -1043,7 +1110,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
     internal static string? ValidateSelections(SupervisorSelection[]? values, SupervisorAccountState account,
         SupervisorUniverse universe, HashSet<string> wanted, Dictionary<string, SupervisorEvidence> evidence,
         IReadOnlyDictionary<string, SupervisorStrategy> eligible, TradingProfile profile,
-        HashSet<string> rejected, List<string> diagnostics, out SupervisorSelection[] accepted)
+        HashSet<string> rejected, List<string> diagnostics, out SupervisorSelection[] accepted, HashSet<string>? malformed = null)
     {
         accepted = [];
         if (values is null) return "Selections가 null입니다. 배열이 필요합니다.";
@@ -1080,7 +1147,11 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
             for (var j = 0; j < p.EvidenceIds.Length; j++)
             {
                 var id = p.EvidenceIds[j];
-                if (id is null || !evidence.ContainsKey(id)) return at + $"미등록 EvidenceIds[{j}]={LogId(id)}";
+                if (id is null || !evidence.ContainsKey(id))
+                {
+                    malformed?.Add(p.InstrumentId);
+                    return at + $"미등록 EvidenceIds[{j}]={LogId(id)}";
+                }
             }
             // Only the realtime engine can turn a monitored direction into an entry signal.
             if (profile.Horizon == "Scalp")
@@ -1119,7 +1190,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                     // A watch has no strategy. Drop only the ambiguous optional attribution,
                     // after checking every reference and the hypothesis against the original evidence.
                     var combined = raw with { Support = support.Union(oppose).ToArray(), Oppose = [] };
-                    if (RationaleError(p, combined, target.Market) is { } issue) return at + issue;
+                    if (RationaleError(p, combined, target.Market, malformed) is { } issue) return at + issue;
                     p = p with { Rationale = null };
                     diagnostics.Add(at + "관망 찬반 근거 중복 · 선택적 근거 분류 생략");
                 }
@@ -1129,7 +1200,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                     diagnostics.Add(at + "같은 분류의 중복 근거 정리");
                 }
             }
-            if (p.Rationale is { } rationale && RationaleError(p, rationale, target.Market) is { } error)
+            if (p.Rationale is { } rationale && RationaleError(p, rationale, target.Market, malformed) is { } error)
                 return at + "Rationale." + error;
             if (p.Direction is "buy" or "short" &&
                 !p.EvidenceIds.Any(id => evidence[id].InstrumentId == target.Id && evidence[id].SupportsEntry))
@@ -1171,7 +1242,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
     internal static bool ValidRationale(SupervisorSelection selection, SupervisorRationale rationale, string market)
         => RationaleError(selection, rationale, market) is null;
 
-    private static string? RationaleError(SupervisorSelection selection, SupervisorRationale rationale, string market)
+    private static string? RationaleError(SupervisorSelection selection, SupervisorRationale rationale, string market, HashSet<string>? malformed = null)
     {
         if (rationale.Support is null) return "Support가 null입니다.";
         if (rationale.Oppose is null) return "Oppose가 null입니다.";
@@ -1188,7 +1259,11 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
         {
             foreach (var id in ids)
             {
-                if (id is null || !selection.EvidenceIds.Contains(id)) return $"{field}의 {LogId(id)}가 EvidenceIds에 없습니다.";
+                if (id is null || !selection.EvidenceIds.Contains(id))
+                {
+                    malformed?.Add(selection.InstrumentId);
+                    return $"{field}의 {LogId(id)}가 EvidenceIds에 없습니다.";
+                }
                 if (!seen.Add(id)) return $"{field} 근거 중복 ({LogId(id)})";
             }
         }

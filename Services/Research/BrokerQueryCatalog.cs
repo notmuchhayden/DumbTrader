@@ -17,6 +17,8 @@ internal sealed record BrokerQueryResult(string Status, string QueryId, string T
     IReadOnlyList<Dictionary<string, object?>> Rows, bool HasMore, string? EvidenceId = null,
     string Source = "xing", double? DataAgeSeconds = null, string? MissingReason = null, double? ReceivedAgeSeconds = null)
 {
+    internal (string Start,string End)? StockHours { get; init; }
+    internal bool MoreHistoryOnly { get; init; }
     internal string? TimeoutDetail { get; init; }
 }
 
@@ -213,18 +215,21 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
         if (definition.ContinuationBlock is { } header) projection.Add(header, ["cts_shcode"]);
         if (definition.SymbolHeader is { } symbolHeader) projection.Add(symbolHeader, [definition.SymbolField!]);
 
+        (string Start,string End)? stockHours = null;
+        if (definition.Code == "t8412") projection["t8412OutBlock"] = ["shcode","s_time","e_time"];
         var rows = new List<Dictionary<string, object?>>();
         var keys = new HashSet<string>(StringComparer.Ordinal);
         var contractMonth = definition.ContractDetails ? input.InstrumentId.Split('@').ElementAtOrDefault(1) : null;
         string continuation = "";
-        bool partial = false;
+        bool partial = false, moreHistory = false;
         int pageCount = 0;
         DateTimeOffset? received = null;
         DateTimeOffset? asOf = null;
         string? interruption = null;
         BrokerQueryResult Result() => Stamp(new(partial ? "partial" : rows.Count == 0 ? "no_data" : "ok",
             definition.Id, definition.Code, input.InstrumentId, version, asOf, received, rows.ToArray(), partial,
-            MissingReason: partial ? interruption ?? "broker_page_or_row_limit" : rows.Count == 0 ? "no_matching_rows" : null));
+            MissingReason: partial ? interruption ?? "broker_page_or_row_limit" : rows.Count == 0 ? "no_matching_rows" : null)
+            { StockHours = stockHours, MoreHistoryOnly = moreHistory && interruption == null });
         try
         {
             await executor.ReadAsync(definition.Code, (query, _) =>
@@ -235,7 +240,7 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
                         query.SetFieldData(definition.Input, "cts_shcode", 0, continuation);
                     if (!reservePage()) throw new XingQueryException("budget_exhausted", "이 작업의 증권사 조회 예산을 사용했습니다.");
                 }, query => new XingTrResponse(definition.Code, query, definition.Compressed ? definition.Output : null,
-                    fields: projection, maxRows: 256), response =>
+                    fields: projection, maxRows: 256, clock: clock), response =>
                 {
                     pageCount++;
                     received = response.ReceivedAtUtc;
@@ -249,6 +254,9 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
                         response.GetBlockCount(definition.Output) != 0 &&
                         !MatchesSymbol(response.GetFieldData(identityBlock, definition.SymbolField!, 0)))
                         throw new XingQueryException("response_error", "응답의 종목이 요청과 일치하지 않습니다.");
+                    if (definition.Code == "t8412" && response.GetBlockCount(definition.Output) > 0)
+                        stockHours = (response.GetFieldData("t8412OutBlock","s_time",0).Trim(),
+                            response.GetFieldData("t8412OutBlock","e_time",0).Trim());
                     for (var row = 0; row < response.GetBlockCount(definition.Output); row++)
                     {
                         string Read(string field) => response.GetFieldData(definition.Output, field, row).Trim();
@@ -281,6 +289,7 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
                             && MarketTime.TryUtc(time, MarketTime.Seoul, out var utc) && utc <= received)
                             asOf = utc;
                     }
+                    moreHistory = response.IsNext && !response.Truncated && definition.Code is "t8412" or "o3103";
                     partial = response.Truncated || response.IsNext;
                     if (definition.ContinuationBlock is null || pageCount >= 2 || !response.IsNext || rows.Count != 0 || response.Truncated
                         || response.GetBlockCount(definition.Output) == 0) return false;

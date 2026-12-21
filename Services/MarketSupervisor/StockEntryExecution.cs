@@ -1,0 +1,54 @@
+using DumbTrader.Models;
+
+namespace DumbTrader.Services;
+
+internal sealed record StockDepth(long Epoch, DateTimeOffset? ObservedAt, DateTimeOffset ReceivedAt,
+    decimal Bid, decimal Ask, long BidSize, long AskSize)
+{
+    internal decimal? SpreadPercent => Bid > 0 ? (Ask - Bid) * 100m / Bid : null;
+
+    internal string? Reject(DateTimeOffset now, decimal limit, long quantity)
+    {
+        if (ObservedAt is not { } at || at > ReceivedAt || ReceivedAt > now || now-at > TimeSpan.FromSeconds(3))
+            return "진입 호가 시각 미확인 또는 3초 초과";
+        if (Bid <= 0 || Ask <= Bid || BidSize <= 0 || AskSize <= 0) return "진입 양방향 호가·잔량 미확인";
+        if (SpreadPercent > 0.5m) return "전송 전 스프레드 0.5% 초과";
+        if (Ask > limit) return "최우선 매도호가가 매수 지정가 초과";
+        if (quantity > DepthLimit) return "전송 전 매도 잔량 감소";
+        return null;
+    }
+
+    internal long DepthLimit => AskSize / 4;
+}
+
+internal sealed record StockSlice(int Number, long Target, long Before, long Quantity, long VolumeLimit)
+{
+    internal long Cumulative => Before + Quantity;
+
+    internal static bool CanContinue(SupervisorSubmission? previous, long held, DateTimeOffset issued,
+        string strategy, DateTimeOffset now) =>
+        previous is { State:"reconciled", Opening:true, Slice: { Number: 1 or 2 } slice } &&
+        !string.IsNullOrWhiteSpace(previous.BrokerNumber) && previous.LastOrderIssue == null &&
+        previous.Order.Side == SupervisorOrderSide.Buy && previous.KnownFilled == previous.Order.Quantity &&
+        previous.Order.Quantity == slice.Quantity && slice.Cumulative == held && held > 0 && held < slice.Target &&
+        previous.PlanIssuedAt == issued && previous.StrategyId == strategy &&
+        MarketTime.KoreaDay(previous.At) == MarketTime.KoreaDay(now);
+
+    internal static StockSlice? Create(long budget, StockDepth depth, SupervisorBar[] bars, int interval,
+        DateTimeOffset now, StockSlice? previous)
+    {
+        // Bound each child by displayed supply and 5% of mean one-minute volume.
+        if (depth.DepthLimit <= 0 || interval <= 0 || bars.Length < 3 || bars[^1].ClosedAt > now ||
+            now-bars[^1].ClosedAt > TimeSpan.FromMinutes(interval+2)) return null;
+        var recent = bars[^3..];
+        for (int i=0; i<recent.Length; i++)
+            if (recent[i].Volume <= 0 || recent[i].ClosedAt != recent[^1].ClosedAt.AddMinutes((i-2)*interval) ||
+                MarketTime.KoreaDay(recent[i].ClosedAt) != MarketTime.KoreaDay(now)) return null;
+        var volumeLimit = (long)(recent.Sum(b => (decimal)b.Volume) / (60m * interval));
+        var before = previous?.Cumulative ?? 0;
+        var target = Math.Min(previous?.Target ?? budget,budget);
+        var quantity = Math.Min(target-before,Math.Min(volumeLimit,depth.DepthLimit));
+        return quantity <= 0 || previous?.Number >= 3 ? null :
+            new((previous?.Number ?? 0)+1,target,before,quantity,volumeLimit);
+    }
+}

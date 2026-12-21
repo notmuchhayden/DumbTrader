@@ -285,11 +285,9 @@ namespace DumbTrader
 
             // 데이터베이스와 테이블 자동 생성
             _serviceProvider.GetRequiredService<Services.DumbTraderDbContext>().EnsureCreatedAndExtended();
-            if (Environment.GetEnvironmentVariable("DUMBTRADER_MARKET_CALENDAR") is { Length:>0 } calendar)
-            {
-                var market = _serviceProvider.GetRequiredService<MarketDataService>();
-                _ = Task.Run(() => market.ImportCalendarAsync(calendar,CancellationToken.None));
-            }
+            var marketData = _serviceProvider.GetRequiredService<MarketDataService>();
+            _ = Task.Run(() => marketData.ImportCalendarAsync(
+                Environment.GetEnvironmentVariable("DUMBTRADER_MARKET_CALENDAR"), CancellationToken.None));
             if (Environment.GetEnvironmentVariable("DUMBTRADER_IMPORT_HISTORY") == "1")
                 _serviceProvider.GetRequiredService<MarketDataService>().StartImport();
             _marketBridge = _serviceProvider.GetRequiredService<MarketPipeBridge>();

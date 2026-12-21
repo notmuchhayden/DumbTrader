@@ -163,7 +163,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
     private SupervisorCodexSettings _preferences;
     private readonly ConcurrentDictionary<string, TradingProfile> _appliedProfiles = new();
     internal TradingProfile Profile(string market) => Volatile.Read(ref _preferences).Profile(market);
-    internal string ProfileStatus => string.Join("\n", new[] { "Stock", "OFuture" }.Select(m =>
+    internal string ProfileStatus => (_calendar == null ? "" : _calendar.CalendarNotice + "\n") + string.Join("\n", new[] { "Stock", "OFuture" }.Select(m =>
     {
         var current = _appliedProfiles.GetValueOrDefault(m);
         var next = Profile(m);
@@ -1265,6 +1265,10 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 (s.Trigger != "Realtime" || !string.IsNullOrEmpty(plan.RealtimeSource)) &&
                 (plan.PolicyHash == null ? profile == TradingProfile.Default : plan.PolicyHash == _catalog.PolicyHash(s,profile,plan.RealtimeSource)))
             : null;
+        var sliceEligible = hasPosition && instrument.Market == "Stock" && !killSwitch &&
+            requested is { Trigger: not "Realtime" } && plan?.Selection.Direction == "buy" &&
+            assignment?.StrategyId == requested.Id && assignment.Profile == profile && plan.ExpiresAt > now &&
+            StockSlice.CanContinue(storedOrder, position.LongQuantity, plan.IssuedAt, requested.Id, now);
         if (hasPosition && requested?.Trigger == "Realtime") requested = null;
         if (hasPosition && assignment != null &&
             ((assignment.Profile ?? TradingProfile.Default) != profile || assignment.Profile?.Horizon is "Day" or "Swing" or "Scalp"))
@@ -1349,13 +1353,16 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
 
         SupervisorBar[]? entryBars = null;
         SupervisorScriptInput? entryInput = null;
+        StockDepth? entryDepth = null;
+        StockSlice? slice = null;
+        var continuing = false;
         var stage = "eligibility";
         void RecordEntry(string reason)
         {
-            if (!hasPosition && plan?.Selection.Direction is "buy" or "short" &&
+            if ((!hasPosition || continuing) && plan?.Selection.Direction is "buy" or "short" &&
                 plan.Selection.StrategyId is { } selected && (!realtime || signal != null))
                 _entryLog?.Write(_clock.GetUtcNow(), key.Key, instrument.Id, selected, plan.IssuedAt,
-                    stage, reason, entryBars, entryInput);
+                    stage, reason, entryBars, entryInput, entryDepth, slice);
         }
 
         void Publish(string status, decimal? observedPrice = null)
@@ -1443,6 +1450,11 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         }
 
         var canEnter = !killSwitch && valid && !switching && requested?.Id == assignment.StrategyId;
+        if (!hasPosition && storedOrder is { Slice: not null, Opening:true } && storedOrder.PlanIssuedAt == plan?.IssuedAt)
+        {
+            Publish("기존 분할 진입 종료 · 새 운용안 대기");
+            return;
+        }
         if (!hasPosition && !canEnter)
         {
             Publish(killSwitch ? "일일 손실 한도 도달 · 신규 진입 차단" :
@@ -1466,7 +1478,9 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             if (!hasPosition && (session == null || now >= session.EntryUntil ||
                 scalpOrder && signal == null))
             {
-                Publish("세션·진입 기한 확인 대기");
+                Publish(instrument.Market == "Stock" && _calendar != null && _broker is not IRealtimeSimulation
+                    ? session == null ? "진입 세션 미확인 · " + _calendar.CalendarNotice : "신규 진입 마감"
+                    : "세션·진입 기한 확인 대기");
                 return;
             }
             if (hasPosition && (assignment.FirstFill == null || assignment.ExitBy == null))
@@ -1590,6 +1604,27 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 }
             }
             if (!IsCurrent(config) || IsManual(instrument)) return;
+            // Exit/stop decisions always win. Recheck the original entry signal on the next closed bar.
+            if (order == null && sliceEligible && !switching && protection != null &&
+                position.SellableQuantity == position.LongQuantity && position.ShortQuantity == 0 &&
+                (applied.Horizon == "Auto" || session != null && now < session.EntryUntil) &&
+                quote.LastPrice <= storedOrder!.Order.LimitPrice && quote.LastPrice > protection.StopLossPrice)
+            {
+                var probe = new SupervisorScriptInput(quote.Bars,quote.LastPrice,quote.TickSize,0,0,0,0,0,0,true,false)
+                    { Market=instrument.Market, Symbol=instrument.Symbol, BestBid=quote.BestBid, BestAsk=quote.BestAsk };
+                var next = await _catalog.EvaluateAsync(assignment,probe,token).ConfigureAwait(false);
+                if (next is { Side: SupervisorOrderSide.Buy, AutoSize:true } &&
+                    next.LimitPrice <= storedOrder.Order.LimitPrice && next.StopLossPrice <= protection.StopLossPrice &&
+                    next.LimitPrice > protection.StopLossPrice)
+                {
+                    continuing = true;
+                    input = input with { CanEnterLong=true };
+                    entryInput = probe;
+                    order = next;
+                }
+            }
+            if (hasPosition && instrument.Market == "Stock" && order?.Side == SupervisorOrderSide.Buy && !continuing)
+            { Publish("기존 보유분 추가 진입 차단"); return; }
             if (input.RecordedTraces.Count > 0)
             {
                 RecordChartTrace(instrument, assignment.StrategyId, decisionBar!.ClosedAt, input.RecordedTraces.ToArray());
@@ -1601,7 +1636,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 return;
             }
 
-            if (!hasPosition)
+            if (!hasPosition || continuing)
             {
                 stage = "preflight";
                 // Revalidate the order history before sizing, even on the fast demo path.
@@ -1634,16 +1669,18 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 }
                 var (fresh, current, _) = check;
                 accountCurrent = current;
+                var freshPosition = fresh.Positions.GetValueOrDefault(instrument.Symbol);
+                var changedPosition = continuing ? freshPosition != position :
+                    freshPosition is { LongQuantity: not 0 } or { ShortQuantity: not 0 };
                 if (fresh.Incomplete || fresh.EntryRestricted || !current() || fresh.Epoch != config.Epoch || fresh.Account.Key != key.Key || fresh.TradeDay != account.TradeDay ||
-                    fresh.Positions.GetValueOrDefault(instrument.Symbol) is { LongQuantity: not 0 } or { ShortQuantity: not 0 } ||
+                    changedPosition ||
                     fresh.Orders.Any(o => o.Symbol == instrument.Symbol && o.Remaining > 0) ||
                     risk != RiskSettings || _orderManager.IsKillSwitchActive(fresh, risk))
                 {
                     _accounts.Invalidate(key.Key);
                     Publish(fresh.Incomplete || fresh.EntryRestricted ? "계좌 평가액·잔고 확인 대기" : fresh.Epoch != config.Epoch || fresh.Account.Key != key.Key || fresh.TradeDay != account.TradeDay
                         ? "계좌 또는 거래일 변경" :
-                        fresh.Positions.GetValueOrDefault(instrument.Symbol) is { LongQuantity: not 0 } or { ShortQuantity: not 0 }
-                        ? "계좌 재조회 시 이미 보유 중" :
+                        changedPosition ? "계좌 재조회 시 보유 상태 변경" :
                         fresh.Orders.Any(o => o.Symbol == instrument.Symbol && o.Remaining > 0) ? "계좌 재조회 시 미체결 주문 있음" :
                         risk != RiskSettings ? "리스크 설정 변경" : !current() ? "계좌 조회 후 상태 변경" :
                         "일일 손실 한도 도달", quote.LastPrice);
@@ -1666,6 +1703,26 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 return;
             }
             order = sizedOrder;
+            if ((!hasPosition || continuing) && instrument.Market == "Stock" && !scalpOrder)
+            {
+                stage = "entry-book";
+                // t1101 only, no second chart request. Never increase the strategy's limit.
+                var snapshot = await _broker.ReadScalpQuoteAsync(instrument,account.Epoch,token).ConfigureAwait(false);
+                entryDepth = new(account.Epoch,snapshot.BookObservedAt,snapshot.BookReceivedAt ?? DateTimeOffset.MinValue,
+                    snapshot.BestBid,snapshot.BestAsk,snapshot.BidDepth,snapshot.AskDepth);
+                var checkedAt = _clock.GetUtcNow();
+                if (snapshot.Instrument.Id != instrument.Id || !snapshot.Tradable || !IsCurrent(config))
+                { Publish("진입 호가 종목·거래 상태 미확인"); return; }
+                if (entryDepth.Reject(checkedAt,order.LimitPrice,0) is { } invalid)
+                { Publish(invalid); return; }
+                if (order.StopLossPrice is { } stop && (snapshot.LastPrice <= stop || entryDepth.Bid <= stop))
+                { Publish("주문 전 손절 기준 도달"); return; }
+                slice = StockSlice.Create(order.Quantity,entryDepth,quote.Bars,strategy.IntervalMinutes,checkedAt,
+                    continuing ? storedOrder!.Slice : null);
+                if (slice == null) { Publish("분할 진입 한도 또는 최근 거래량 부족"); return; }
+                order = order with { Quantity=slice.Quantity };
+                quote = snapshot with { Bars=quote.Bars };
+            }
             if (!hasPosition && signal != null)
             {
                 if (await ConfirmSignalAsync(signal, token).ConfigureAwait(false) is not { } depth) return;
@@ -1693,7 +1750,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             }
         }
 
-        var opening = position.LongQuantity == 0 && position.ShortQuantity == 0;
+        var opening = continuing || position.LongQuantity == 0 && position.ShortQuantity == 0;
         var verifyExit = !opening && (cachedHolding || instrument.Market == "OFuture");
         if (verifyExit)
         {
@@ -1758,14 +1815,29 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 return Block("해외선물 호가 지연 또는 스프레드 초과");
             if (risk != RiskSettings || killSwitch) return Block("리스크 설정 또는 손실 한도 변경");
             if (plan == null || !CurrentProfile(plan,instrument.Market)) return Block("투자 설정 변경 또는 배정 없음");
-            if (_clock.GetUtcNow() >= session?.EntryUntil) return Block("신규 진입 마감");
+            if (at >= session?.EntryUntil) return Block("신규 진입 마감");
+            if (session != null && instrument.Market == "Stock" && _calendar != null && _broker is not IRealtimeSimulation)
+            {
+                var currentWindow = TradingWindow.Resolve(instrument,applied,_calendar.StockCalendar(at),at,Policy);
+                if (currentWindow == null || currentWindow.EntryUntil < session.EntryUntil ||
+                    currentWindow.Flatten < session.Flatten) return Block("전송 전 KRX 거래 시간 변경");
+            }
             if (signal != null)
             {
                 var latest = signal.Watch.Frame;
                 if (!SignalCurrent(signal, latest)) return false;
                 if (latest!.EntryDepth < order!.Quantity) return Block("전송 직전 최우선 호가 잔량 감소");
             }
-            if (plan.ExpiresAt + grace <= _clock.GetUtcNow()) return Block("전략 배정 만료");
+            if (entryDepth != null)
+            {
+                var live = _feedCoordinator?.LatestEntryDepth(instrument.Symbol,account.Epoch);
+                if (live != null && live.ReceivedAt > entryDepth.ReceivedAt) entryDepth = live;
+                if (order!.StopLossPrice is { } stop && entryDepth.Bid <= stop)
+                    return Block("전송 전 손절 기준 도달");
+                if (entryDepth.Reject(_clock.GetUtcNow(),order.LimitPrice,order.Quantity) is { } invalid)
+                    return Block(invalid);
+            }
+            if (plan.ExpiresAt <= _clock.GetUtcNow()) return Block("전략 배정 만료");
             return _store.Plans(key.Key).Any(row => row.Selection.InstrumentId == key.Id && row.IssuedAt == plan.IssuedAt)
                 || Block("전략 재배정");
         }
@@ -1774,7 +1846,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         if (!Current()) return;
 
         storedOrder = new(key.Key, key.Id, barStamp, _clock.GetUtcNow(), order!, null, "pending")
-        { StrategyId = assignment.StrategyId, Horizon = assignment.Profile?.Horizon, SourceHash = assignment.SourceHash, PlanIssuedAt = plan?.IssuedAt, Opening = opening, SignalId = signal?.SignalId,
+        { Slice = slice, StrategyId = assignment.StrategyId, Horizon = assignment.Profile?.Horizon, SourceHash = assignment.SourceHash, PlanIssuedAt = plan?.IssuedAt, Opening = opening, SignalId = signal?.SignalId,
             ScalpTradeId = signal?.SignalId ?? (scalpOrder && !opening ? assignment.ScalpTradeId : null),
             QuantityBeforeScalpOrder = scalpOrder || instrument.Market == "OFuture" ? Math.Max(position.LongQuantity,position.ShortQuantity) : null,
             TradingDay = account.TradeDay != default ? account.TradeDay.ToString("yyyyMMdd") :
@@ -1792,7 +1864,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         }
         try
         {
-            if (opening && session != null)
+            if (opening && !continuing && session != null)
             {
                 var reference = signal?.Frame.Windows.FirstOrDefault(w=>w.Seconds==10);
                 var level = reference == null ? (decimal?)null :
@@ -1838,7 +1910,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 }
                 Monitoring.Record(account.Account, instrument.Id, "주문 접수",
                     order!.Side == SupervisorOrderSide.Buy ? "매수 접수" : "매도 접수");
-                if (opening)
+                if (opening && !continuing)
                     _orderManager.RecordEntryProtection(key.Key, key.Id, order!.LimitPrice, order, _clock.GetUtcNow());
                 // Keep protection until the account confirms that the exit actually filled.
 

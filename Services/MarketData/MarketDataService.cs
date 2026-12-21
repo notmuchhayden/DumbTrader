@@ -251,6 +251,9 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
                 .Select(b => MarketSessionResolver.Convert(q.Item,q.Minutes,b,response.TrCode,received))
                 .OfType<MarketBar>().Where(b => b.ClosedUtc <= ctx.AsOfUtc &&
                     (q.Range is not { } range || b.OpenUtc >= range.FromUtc && b.OpenUtc < range.ToUtc)).ToArray();
+            if (ctx.Purpose == MarketUse.LiveAnalysis && q.Item.Market == "Stock" && q.Minutes == 1 &&
+                q.Range == null && response.StockHours is { } hours && (response.Status == "ok" || response.MoreHistoryOnly))
+                await ConfirmHoursAsync(hours,received,fresh,token).ConfigureAwait(false);
             var persisted = true;
             if (fresh.Length > 0)
                 persisted = await SaveAsync(fresh.Select(b => MarketDataStore.Bar(key,b)), Current, token).ConfigureAwait(false);
@@ -261,7 +264,12 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
             var merged = fresh.Concat(bars).OrderByDescending(b => b.ReceivedUtc).DistinctBy(b => b.OpenUtc)
                 .OrderBy(b => b.OpenUtc).TakeLast(count).ToArray();
             var next = CoveragePlanner.Assess(q,ctx,merged,sessions,fresh.Length == 0 ? source : bars.Length > 0 ? "Mixed" : "Xing");
-            if (next.Status != MarketStatus.Complete || response.Status == "partial")
+            // A history cursor points to older bars. Never waive a truncation, interruption or coverage gap.
+            var coveredPage = response.MoreHistoryOnly && q.Range == null && q.Minutes is > 0 and < 1440 &&
+                merged.Length == count && next.Freshness == MarketFreshness.LastSession &&
+                fresh.Any(b => b.ClosedUtc == next.LastEventUtc) &&
+                merged.All(b => b.ClosedUtc - b.OpenUtc == TimeSpan.FromMinutes(q.Minutes));
+            if (next.Status != MarketStatus.Complete || response.Status == "partial" && !coveredPage)
             {
                 var until = Defer(next.Reason ?? "PartialPage",q.Minutes == 1440 ? 30 : Math.Min(5,q.Minutes));
                 next = next with { RetryAfterUtc = until, Status = merged.Length > 0 ? MarketStatus.Partial : MarketStatus.Empty,

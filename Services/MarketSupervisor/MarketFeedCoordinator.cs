@@ -10,6 +10,10 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
     private const string OwnerName = "supervisor";
 
     private sealed record LiveTick(decimal Price, DateTimeOffset ObservedAt);
+    private readonly ConcurrentDictionary<string, StockDepth> _entryDepth = new();
+    internal StockDepth? LatestEntryDepth(string symbol,long epoch) =>
+        _entryDepth.TryGetValue(symbol,out var depth) && depth.Epoch == epoch ? depth : null;
+
     private sealed record Book(decimal Bid, decimal Ask, DateTimeOffset At);
     private sealed class Bucket
     {
@@ -249,6 +253,7 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
             foreach (var item in toRemove)
             {
                 _books.TryRemove((item.Market, item.Symbol), out _);
+                if (item.Market == "Stock") _entryDepth.TryRemove(item.Symbol,out _);
                 _analysisBooks.TryRemove((item.Market, item.Symbol), out _);
                 _reviewBooks.TryRemove((item.Market, item.Symbol), out _);
                 if (item.Market == "OFuture")
@@ -473,6 +478,9 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
         var at = MonitoringTape.StockTime(book.hotime, now);
         var bid = book.bidho10.FirstOrDefault();
         var ask = book.offerho10.FirstOrDefault();
+        if (_executor?.SessionEpoch is { } epoch)
+            _entryDepth[symbol] = new(epoch,at,now,bid,ask,book.bidrem10.FirstOrDefault(),
+                book.InvalidDepth ? 0 : book.offerrem10.FirstOrDefault());
         Sample?.Invoke(new("Stock", symbol, book.FeedCode, at, now, _clock.GetTimestamp(),
             Bid: bid, Ask: ask, BidSize: book.bidrem10.FirstOrDefault(), AskSize: book.offerrem10.FirstOrDefault(),
             Invalid: book.InvalidDepth, Status: book.Auction));

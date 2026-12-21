@@ -119,6 +119,9 @@ internal sealed record SupervisorQuote(SupervisorInstrument Instrument, DateTime
     internal DateTimeOffset? SessionClose { get; init; }
     internal decimal EntryMargin { get; init; }
     internal decimal TickValue { get; init; }
+    internal DateTimeOffset? BookReceivedAt { get; init; }
+    internal long AskDepth { get; init; }
+    internal long BidDepth { get; init; }
     internal DateTimeOffset? BookObservedAt { get; init; }
     internal decimal BestBid { get; init; }
     internal decimal BestAsk { get; init; }

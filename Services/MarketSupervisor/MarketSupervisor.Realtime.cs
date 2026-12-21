@@ -484,7 +484,9 @@ internal sealed partial class MarketSupervisor
 
         var sessions = _calendar == null ? Array.Empty<TradingSession>() :
             await _calendar.SessionsAsync(item,now,token).ConfigureAwait(false);
-        var calendar = sessions.Where(s=>s.Source.StartsWith("calendar/")).ToArray();
+        var calendar = item.Market == "Stock" && _calendar != null
+            ? _calendar.StockCalendar(now) : sessions.Where(s=>s.Source.StartsWith("calendar/")).ToArray();
+        if (item.Market == "Stock" && _calendar != null && calendar.Length == 0) return (null,null,default);
         if (calendar.Length > 0 || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DUMBTRADER_MARKET_CALENDAR")))
         {
             // Never override a configured closure, break or short session with the default hours.
@@ -504,7 +506,7 @@ internal sealed partial class MarketSupervisor
     {
         if (_broker is IRealtimeSimulation simulation) return simulation.WindowFor(item, now);
         if (_calendar == null) return null;
-        var sessions = await _calendar.SessionsAsync(item,now,token);
+        var sessions = item.Market == "Stock" ? _calendar.StockCalendar(now) : await _calendar.SessionsAsync(item,now,token);
         return TradingWindow.Resolve(item,profile,sessions.Where(s => s.Source.StartsWith("calendar/open/")),now,Policy);
     }
 
