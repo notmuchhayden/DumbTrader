@@ -55,6 +55,19 @@ internal static class SupervisorChecks
         Check(await Signal(one) is { Side:SupervisorOrderSide.Buy,StopLossPrice:997 } &&
             await Signal(one with { BestAsk=1010 })==null && await Signal(one with { BestBid=0 })==null &&
             await Signal(one with { PendingBuy=1 })==null,"minute breakout and book guard");
+        var paper = new MinutePaper();
+        var paperSymbol = new SupervisorInstrument("Stock/KOSPI/111111","Stock","111111","fixture","KOSPI",null);
+        Task<MinutePaper.Result?> Step(SupervisorBar[] bars) => paper.StepAsync(catalog,minute,paperSymbol,bars,
+            new(1002,1003,bars[^1].ClosedAt,bars[^1].ClosedAt,"fixture","ok"),bars[^1].ClosedAt,default);
+        var fill = bars1[^1] with { ClosedAt=bars1[^1].ClosedAt.AddMinutes(1),Close=1002 };
+        Check((await Step(bars1))?.Event=="signal" && await Step(bars1)==null &&
+            (await Step([..bars1,fill]))?.Event=="fill","simulation is deduplicated and waits for a later close");
+        var stopBar=fill with { ClosedAt=fill.ClosedAt.AddMinutes(1),Open=1001,Low=990,Close=991 };
+        Check(await Step([..bars1,fill,stopBar]) is { Event:"exit",Price:997,NetPercent:<-0.79m } && !paper.Active,
+            "minute simulation includes round-trip costs and stop");
+        Check((await Step([..bars1.Select(b=>b with { ClosedAt=b.ClosedAt.AddMinutes(20) })]))?.Event=="signal" &&
+            (await Step([fill with { ClosedAt=fill.ClosedAt.AddMinutes(22) }]))?.Event=="incomplete" && !paper.Active,
+            "paper gaps cannot fabricate fills");
         bars1[1]=bars1[0];
         Check(await Signal(one)==null,"minute breakout rejects gaps");
         bars1[^1]=bars1[^1] with { Close=995,Low=994 };
@@ -960,6 +973,21 @@ internal static class SupervisorChecks
             NightCancel(cancellation with { Cancelled=1 })==overnight &&
             NightCancel(cancellation with { Number="43" })==overnight,
             "overnight cancellation requires unique dated, timed and balanced terminal evidence");
+        var expired = cancellation with { Cancelled=0,TerminalStatus="expired" };
+        SupervisorSubmission Terminal(params SupervisorBrokerOrder[] ledger) =>
+            SupervisorOrderRules.RecoverTerminalStatus(overnight,historic,flat.TradeDay,ledger,[],out _);
+        var parent = expired with { TerminalStatus=null };
+        var child = cancellation with { TerminalStatus="cancelled",OriginalNumber="42",Number="44" };
+        Check(Terminal(expired).State=="cancelled" && Terminal(parent,child).State=="cancelled" &&
+            Terminal(expired with { TerminalStatus="rejected" }).State=="rejected" &&
+            Terminal(parent)==overnight && Terminal(expired with { Remaining=1 })==overnight &&
+            Terminal(parent,child with { Cancelled=1 })==overnight && Terminal(expired,expired)==overnight &&
+            Terminal(expired with { Modified=1 })==overnight && Terminal(expired with { SubmittedAt=null })==overnight &&
+            SupervisorOrderRules.RecoverTerminalStatus(overnight,historic,flat.TradeDay,[expired],
+                [first with { Symbol="HSIZ26" }],out _)==overnight,"terminal status requires unique proof without contradictory fills");
+        Check(SupervisorOrderRules.RecoverTerminalStatus(overnight,historic,flat.TradeDay,[],[],out _,[expired]).State=="cancelled" &&
+            SupervisorOrderRules.RecoverTerminalStatus(overnight,historic,flat.TradeDay,[expired],[],out _,
+                [expired with { TerminalStatus="rejected" }])==overnight,"detail terminal proof cannot override conflicting ledger");
         var hk = exposed with { Positions = new Dictionary<string,SupervisorPosition>
             { ["HSIZ26"] = new("HSIZ26",0,2,0,101) } };
         var nightFill = first with { Symbol="HSIZ26", Day=new(2026,12,16), Quantity=2, Price=101,
@@ -1007,6 +1035,12 @@ internal static class SupervisorChecks
         restart.RecordOrder(recovered);
         Check(restart.Reserve(exit) && !new SupervisorStore(path + ".verified").Reserve(exit with { Bar = 3 }),
             "verified entry allows one protective order, never a duplicate across restart");
+        using var scoped=JsonDocument.Parse(CodexSupervisorAnalyst.EvidenceSchema(
+            CodexSupervisorAnalyst.MarketSchema,["tr/example","tr/example","market/one"]));
+        var fields=scoped.RootElement.GetProperty("properties").GetProperty("Selections").GetProperty("items").GetProperty("properties");
+        Check(fields.GetProperty("EvidenceIds").GetProperty("items").GetProperty("enum").GetArrayLength()==2 &&
+            fields.GetProperty("Rationale").GetProperty("properties").GetProperty("Support").GetProperty("items").GetProperty("enum")[0].GetString()=="market/one",
+            "schema limits evidence and rationale to the current batch");
         var watch = new SupervisorSelection("Stock/KOSDAQ/271160", "watch", null, "관망", ["market/1"])
             { Rationale = new("buy", [], [], null) };
         Check(CodexSupervisorAnalyst.NormalizeWatch(watch, "Stock").Rationale == null &&
@@ -1177,6 +1211,9 @@ internal static class SupervisorChecks
         Check(feed.AnalysisBars(index, 1, 1, at.AddMinutes(5)).Length == 5 &&
             feed.AnalysisBars(index, 5, 1, at.AddMinutes(5)).Single() == new SupervisorBar(at.AddMinutes(5),100,104,100,104,10),
             "unseeded analysis captures closed one and five minute bars only");
+        for(int i=0;i<=11;i++) feed.ObserveTrade("Stock",Broker.Equity.Symbol,100+i,1,at.AddMinutes(i));
+        Check(feed.FreshMinute(Broker.Equity,1,at.AddMinutes(11)) &&
+              !feed.FreshMinute(Broker.Equity,1,at.AddMinutes(12)),"live minute continuity expires at the next boundary");
         Console.WriteLine("Account sharing, urgent refresh, login isolation, quote budget, HKEX lunch and live bars passed.");
     }
 
@@ -1323,7 +1360,7 @@ internal static class SupervisorChecks
         var first = StockSlice.Create(39582,depth,bars,5,now,null)!;
         var next = StockSlice.Create(39582,depth,bars,5,now,first)!;
         var last = StockSlice.Create(240,depth,bars,5,now,next)!;
-        Check(first.Quantity==100 && next.Before==100 && last.Quantity==40 &&
+        Check(first.Target==300 && next.Target==300 && last.Target==240 && first.Quantity==100 && next.Before==100 && last.Quantity==40 &&
             StockSlice.Create(39582,depth,bars,5,now,last)==null &&
             StockSlice.Create(39582,depth with { AskSize=40000 },bars,5,now,null)?.Quantity==200 &&
             StockSlice.Create(39582,depth,bars.Select(b=>b with { Volume=99 }).ToArray(),5,now,null)==null &&

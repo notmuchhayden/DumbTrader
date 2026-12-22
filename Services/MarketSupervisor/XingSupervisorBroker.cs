@@ -251,8 +251,12 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
         return (rows, NextBlockB(q));
     }
 
-    public async Task<FutureExecution[]> ReadFutureExecutionsAsync(SupervisorAccountState state, DateOnly start, DateOnly date, CancellationToken token)
+    public async Task<FutureExecution[]> ReadFutureExecutionsAsync(SupervisorAccountState state, DateOnly start, DateOnly date, CancellationToken token) =>
+        (await ReadFutureLedgerAsync(state,start,date,token).ConfigureAwait(false)).Fills;
+
+    public async Task<FutureLedger> ReadFutureLedgerAsync(SupervisorAccountState state,DateOnly start,DateOnly date,CancellationToken token)
     {
+        var zeroFills=new List<SupervisorBrokerOrder>();
         if (state.Account.Market != "OFuture" || date > state.TradeDay || date.DayNumber - start.DayNumber is < 0 or > 1 ||
             state.ConnectionGeneration != ConnectionGeneration || state.Epoch != RequireEpoch())
             throw new InvalidOperationException("해외선물 체결 대사 세션 변경");
@@ -263,13 +267,22 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
                 ("Pwd", password), ("IsuCodeVal", " "), ("QrySrtDt", DateKey(start)), ("QryEndDt", DateKey(date)),
                 ("ThdayTpCode", " "), ("OrdStatCode", "0"), ("BnsTpCode", "0"), ("QryTpCode", "2"),
                 ("OrdPtnCode", "00"), ("OvrsDrvtFnoTpCode", "A")),
-            q => ParseFutureExecutions(q, account, date, start), token, XingRequestPriority.Order).ConfigureAwait(false);
+            q => ParseFutureExecutions(q, account, date, start, zeroFills), token, XingRequestPriority.Order).ConfigureAwait(false);
         if (state.ConnectionGeneration != ConnectionGeneration) throw new InvalidOperationException("체결 대사 중 재접속");
-        return pages.SelectMany(page => page).Distinct().ToArray();
+        return new(pages.SelectMany(page => page).Distinct().ToArray(),zeroFills.Distinct().ToArray());
     }
 
+    private static string? Terminal(string text) => text.Replace(" ","") switch
+    {
+        "전량취소" or "취소완료" => "cancelled",
+        "주문만료" or "기간만료" or "만료" => "expired",
+        "주문거부" or "전량거부" => "rejected",
+        _ => null
+    };
+
     internal static (FutureExecution[] Rows, string? Continuation) ParseFutureExecutions(
-        IXAQueryService q, SupervisorAccount account, DateOnly date, DateOnly? start = null)
+        IXAQueryService q, SupervisorAccount account, DateOnly date, DateOnly? start = null,
+        List<SupervisorBrokerOrder>? zeroFills=null)
     {
         const string header = "CIDBQ02400OutBlock1", block = "CIDBQ02400OutBlock2";
         static DateTime? Timestamp(string value) => DateTime.TryParseExact(value,
@@ -283,7 +296,24 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
         for (var i = 0; i < BlockCount(q, block); i++)
         {
             var qty = OptionalInteger(q, block, "ExecQty", i);
-            if (qty == 0) continue;
+            if (qty == 0)
+            {
+                // CIDBQ02400 also carries non-executed orders. Never treat a
+                // blank quantity, a generic processing status or a cancel request as proof.
+                if (zeroFills==null || Text(q,block,"ExecQty",i) is "" or "-" ||
+                    TryParseDay(Text(q,block,"OrdDt",i)) is not { } day || day<(start??date) || day>date ||
+                    Timestamp(Text(q,block,"OrdSndDttm",i)) is not { } sent ||
+                    Text(q,block,"UnercQty",i) is "" or "-" || Text(q,block,"OrdQty",i) is "" or "-") continue;
+                var status=Terminal(Text(q,block,"TpCodeNm",i));
+                var processing=Terminal(Text(q,block,"TrxStatCodeNm",i));
+                if (status!=null && processing!=null && status!=processing) status=null;
+                var row=Order(Text(q,block,"IsuCodeVal",i),Text(q,block,"OvrsFutsOrdNo",i),
+                    Text(q,block,"BnsTpCode",i),Integer(q,block,"OrdQty",i),OptionalDecimal(q,block,"OvrsDrvtOrdPrc",i),
+                    Integer(q,block,"UnercQty",i),new DateTimeOffset(sent,TimeSpan.FromHours(9)));
+                if (row!=null) zeroFills.Add(row with { ConfirmedDay=day,TerminalStatus=status,
+                    OriginalNumber=Text(q,block,"OvrsFutsOrgOrdNo",i).TrimStart('0') });
+                continue;
+            }
             var number = Text(q, block, "OvrsFutsOrdNo", i).TrimStart('0');
             var execution = Text(q, block, "OvrsFutsExecNo", i).TrimStart('0');
             var symbol = Text(q, block, "IsuCodeVal", i);
@@ -353,7 +383,10 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
                 ConfirmedDay = TryParseDay(Text(q, block, "OrdDt", i)),
                 Executed = OptionalInteger(q, block, "ExecQty", i),
                 Cancelled = OptionalInteger(q, block, "CancQty", i),
-                Rejected = OptionalInteger(q, block, "RjtQty", i)
+                Rejected = OptionalInteger(q, block, "RjtQty", i),
+                Modified = OptionalInteger(q, block, "MdfyQty", i),
+                OriginalNumber = Text(q,block,"OvrsFutsOrgOrdNo",i).TrimStart('0'),
+                TerminalStatus = Text(q,block,"ExecQty",i) is "" or "-" ? null : Terminal(Text(q,block,"TpCodeNm",i))
             };
         }).OfType<SupervisorBrokerOrder>().ToArray();
         return (rows, NextBlockB(q));

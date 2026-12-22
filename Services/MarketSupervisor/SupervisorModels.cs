@@ -31,8 +31,13 @@ internal sealed record SupervisorBrokerOrder(string Symbol, string Number, Super
     internal DateOnly? ConfirmedDay { get; init; }
     internal long Cancelled { get; init; }
     internal long Rejected { get; init; }
+    internal string? OriginalNumber { get; init; }
+    internal string? TerminalStatus { get; init; }
+    internal long Modified { get; init; }
     internal long? ExecutionAmount { get; init; }
 }
+
+internal sealed record FutureLedger(FutureExecution[] Fills, SupervisorBrokerOrder[] ZeroFills);
 
 internal sealed record FutureExecution(DateOnly Day, string OrderNumber, string ExecutionNumber,
     string Symbol, SupervisorOrderSide Side, long OrderQuantity, decimal LimitPrice, long Quantity, decimal Price,
@@ -266,6 +271,8 @@ internal interface ISupervisorBroker
         Task.FromResult(Array.Empty<SupervisorBrokerOrder>());
     Task<FutureExecution[]> ReadFutureExecutionsAsync(SupervisorAccountState state, DateOnly start, DateOnly date, CancellationToken token) =>
         Task.FromResult(Array.Empty<FutureExecution>());
+    async Task<FutureLedger> ReadFutureLedgerAsync(SupervisorAccountState state,DateOnly start,DateOnly date,CancellationToken token) =>
+        new(await ReadFutureExecutionsAsync(state,start,date,token).ConfigureAwait(false),[]);
     Task<SupervisorAccountState> RecheckEntryAsync(SupervisorAccountState recent, CancellationToken token) =>
         ReadAccountAsync(recent.Account,token);
     Task<SupervisorAccountState> ReadRoutineAccountAsync(SupervisorAccount account, CancellationToken token) =>

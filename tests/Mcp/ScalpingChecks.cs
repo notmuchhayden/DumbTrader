@@ -579,6 +579,11 @@ internal static class ScalpingChecks
             Check(prices.Subscriptions.Count == 10 && !prices.Subscriptions.ContainsKey("000001") &&
                 prices.Subscriptions.ContainsKey("000002") && prices.Subscriptions.ContainsKey("000025") &&
                 prices.Subscriptions.ContainsKey("000024"),"AI rotation excludes watch across all owners except protection and rechecks");
+            var allWatch = new MarketFeedCoordinator.FeedDecisions();
+            foreach (var item in candidates) allWatch.Add(new(item.Id,"watch",null,"",[]),false);
+            feed.SyncActiveInstruments([],[],allWatch);
+            Check(prices.Subscriptions.Count==10 && prices.Subscriptions.ContainsKey("000025"),
+                "unallocated stock watch slots keep minute observations without exceeding the limit");
             var next = new MarketFeedCoordinator.FeedDecisions();
             next.Add(new(candidates[^1].Id,"watch",null,"",[]),false);
             next.Add(new(candidates[0].Id,"buy","test","",[]),false);

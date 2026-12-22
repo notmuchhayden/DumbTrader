@@ -206,6 +206,19 @@ internal static class MarketDataChecks
             var service = new MarketDataService(store,new(factory),clock);
             var rows = Enumerable.Range(0,90).Select(i => new MarketBar(friday.AddMinutes(i-90),
                 friday.AddMinutes(i-89),100,103,99,102,33,"t8412",friday.AddMinutes(1))).ToArray();
+            var latest11 = rows[^11..];
+            Check(CodexSupervisorAnalyst.RecentMinutes(latest11,friday)==11 &&
+                CodexSupervisorAnalyst.RecentMinutes(latest11,friday.AddMinutes(1))==0 &&
+                CodexSupervisorAnalyst.RecentMinutes(latest11.Where((b,i)=>i!=6).ToArray(),friday)==4 &&
+                (snapshot with { Minutes=1,Complete=false,Count=11,Consecutive=11 }).UsableAt(friday) &&
+                !(snapshot with { Minutes=1,Complete=false,Count=11,Consecutive=10 }).UsableAt(friday),
+                "short readiness requires 11 contiguous current minutes");
+            var recentHistory=Enumerable.Range(0,180).Select(i=>rows[0] with {
+                OpenUtc=friday.AddMinutes(i-180),ClosedUtc=friday.AddMinutes(i-179) }).ToArray();
+            Check(MarketDataService.TailRepair(recentHistory,friday.AddMinutes(3)) &&
+                !MarketDataService.TailRepair(recentHistory,friday.AddMinutes(41)) &&
+                !MarketDataService.TailRepair(recentHistory.Where((b,i)=>i!=40).ToArray(),friday),
+                "tail repair does not conceal deeper gaps");
             await store.SaveAsync(rows.Where((b,i)=>i!=31).Select(b=>MarketDataStore.Bar(key,b)),clock.Now,token);
             var partial = await service.GetBarsAsync(query,ctx with { Purpose=MarketUse.Preview },token);
             Check(partial.Status == MarketStatus.Partial && partial.MissingRanges?.Length == 1,"interior missing minute");

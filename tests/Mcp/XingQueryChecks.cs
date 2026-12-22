@@ -1240,6 +1240,16 @@ internal static class XingQueryChecks
         Check(XingSupervisorBroker.ParseFutureExecutions(detail,account,tradeDay).Rows is
             [{ OrderNumber: "12", ExecutionNumber: "23", Side: SupervisorOrderSide.Sell, Price: 85.25m }],
             "CIDBQ02400 retains execution identity, order limit and fill price");
+        var detailRow=output["CIDBQ02400OutBlock2"][0];
+        detailRow["ExecQty"]="0";
+        detailRow["UnercQty"]="0";
+        detailRow["OrdSndDttm"]="20261209120347000";
+        detailRow["TpCodeNm"]="기간만료";
+        var terminalOrders=new List<SupervisorBrokerOrder>();
+        Check(XingSupervisorBroker.ParseFutureExecutions(detail,account,tradeDay,null,terminalOrders).Rows.Length==0 &&
+            terminalOrders is [{ TerminalStatus:"expired", Number:"12",Remaining:0 }],"retain explicit expired order without inventing a fill");
+        detailRow["ExecQty"]="1";
+        detailRow.Remove("TpCodeNm");
         output["CIDBQ02400OutBlock1"][0]["QryEndDt"] = "20261208";
         try { XingSupervisorBroker.ParseFutureExecutions(detail,account,tradeDay); throw new Exception("accepted wrong history day"); }
         catch (InvalidOperationException) { }

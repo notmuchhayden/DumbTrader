@@ -66,12 +66,27 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
         var now = clock.GetUtcNow();
         if (item.Market=="OFuture" && !(await SessionsAsync(item,now,token).ConfigureAwait(false))
             .Any(s=>s.StartUtc<=now && now<s.EndUtc)) return TimeSpan.FromSeconds(5);
+        // The broker exposes a latest-page query. Repair a recent tail with
+        // its ordinary 40-row page, reserving full preloads for deeper gaps.
+        var local = await GetBarsAsync(new(item,1,210),new(MarketUse.LocalOnly,now,KnownAtUtc:now,Lifetime:token),token).ConfigureAwait(false);
+        if (local.Status==MarketStatus.Complete || !current()) return TimeSpan.FromSeconds(5);
+        var shallow = TailRepair(local.Items,now);
         var used = 0;
         bool Reserve() => current() && Interlocked.Increment(ref used)==1;
-        var read = await GetBarsAsync(new(item,1,210) { MinutePairId=Guid.NewGuid() },
+        var read = await GetBarsAsync(shallow ? new(item,1,39) : new(item,1,210) { MinutePairId=Guid.NewGuid() },
             new(MarketUse.LiveAnalysis,now,Reserve:Reserve,Authorized:current,Lifetime:token),token).ConfigureAwait(false);
         return read.Reason is "busy" or "budget_exhausted" or "ProviderError" || scheduler.ChartPaused
             ? pause : TimeSpan.FromSeconds(5);
+    }
+
+    internal static bool TailRepair(MarketBar[] bars,DateTimeOffset now)
+    {
+        if (bars.Length<170 || bars[^1].ClosedUtc>now || now-bars[^1].ClosedUtc>TimeSpan.FromMinutes(38)) return false;
+        // Do not hide an older same-session gap behind a complete latest page.
+        for(int i=1;i<bars.Length;i++)
+            if (bars[i].OpenUtc!=bars[i-1].ClosedUtc && bars[i].OpenUtc<now.AddMinutes(-38) &&
+                MarketTime.KoreaDay(bars[i].OpenUtc)==MarketTime.KoreaDay(bars[i-1].OpenUtc)) return false;
+        return true;
     }
 
     private sealed record RetryWindow(DateTimeOffset Until,int Attempts,string Reason);

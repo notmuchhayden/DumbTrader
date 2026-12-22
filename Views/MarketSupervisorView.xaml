@@ -66,6 +66,9 @@
                                 <Button x:Name="ReloadAccounts" Content="계좌 다시 조회" Click="Accounts_Click"/>
                             </StackPanel>
                         </WrapPanel>
+                        <Button x:Name="FutureHistory" Content="해외선물 미확정 주문 재대사" Click="FutureHistory_Click"
+                                HorizontalAlignment="Left" ToolTip="주문과 체결 원장을 다시 조회합니다. 종결 증빙이 없는 주문은 보류합니다."/>
+                        <TextBlock x:Name="FutureHistoryStatus" TextWrapping="Wrap" Margin="0,3,0,5"/>
                         <TextBlock x:Name="MarketStatus" FontWeight="SemiBold" Margin="0,0,0,5"/>
                         <TextBlock Text="‘선택 안 함’은 해당 시장의 AI 분석과 자동매매를 끕니다. AI가 꺼져 있으면 선택이 자동 저장됩니다. 운용 중에는 ‘계좌 적용’을 누르세요. 기존 주문과 보유분은 자동 취소·청산되지 않습니다."
                                    Foreground="{DynamicResource Brush.TextSecondary}" TextWrapping="Wrap" FontSize="12"/>

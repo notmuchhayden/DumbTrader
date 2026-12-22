@@ -99,6 +99,14 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
         SyncActiveInstruments(remaining);
     }
 
+    internal bool FreshMinute(SupervisorInstrument item,long epoch,DateTimeOffset now)
+    {
+        if (item.Market!="Stock") return false;
+        var closed=AnalysisBars(item,1,epoch,now);
+        return closed.Length>=11 && now-closed[^1].ClosedAt<TimeSpan.FromMinutes(1) &&
+            closed.TakeLast(11).Select((b,i)=>b.Volume>0 && b.ClosedAt==closed[^1].ClosedAt.AddMinutes(i-10)).All(ok=>ok);
+    }
+
     internal SupervisorInstrument[] AnalysisTargets(string market) =>
         _analysisInterest.Values.Where(v => v.Item.Market == market && Eligible(v.Item) && v.Until > _clock.GetUtcNow())
             .Select(v => v.Item).ToArray();
@@ -223,7 +231,7 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
             else if (activeInstruments != null) _protectedIds.IntersectWith(_active.Select(i => i.Id));
             var desired = SelectTargets(_active, _analysisInterest.Values.Select(v => v.Item),
                 _scouts.Where(i => _scalpMarkets.Contains(i.Market) && Eligible(i)), targets.Concat(_previews.Where(Eligible)),
-                _protectedIds, _rank, _decisions, _limits).Where(i => HasFeed(i.Market))
+                _protectedIds, _rank, _decisions, _limits,_subscribed.Keys.ToHashSet(StringComparer.Ordinal)).Where(i => HasFeed(i.Market))
                 .ToDictionary(i => i.Id,StringComparer.Ordinal);
             foreach (var (key,item) in _exploring)
                 if (!_scalpMarkets.Contains(item.Market) || !desired.ContainsKey(item.Id))

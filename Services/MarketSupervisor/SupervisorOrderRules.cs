@@ -145,6 +145,58 @@ internal static class SupervisorOrderRules
         return result;
     }
 
+    // Only for a prior trading day, after both the order ledger and the fill
+    // ledger were read. A cancel request or a missing row is not a cancellation.
+    internal static SupervisorSubmission RecoverTerminalStatus(SupervisorSubmission local, SupervisorAccountState state,
+        DateOnly day, SupervisorBrokerOrder[] ledger, FutureExecution[] details, out string reason,
+        SupervisorBrokerOrder[]? zeroFills=null)
+    {
+        reason = "원장에 일치하는 주문 없음";
+        if (day>=state.TradeDay || !local.Opening || local.KnownFilled!=0 || local.PriorNumbers.Length!=0 ||
+            local.TradingDay!=day.ToString("yyyyMMdd",System.Globalization.CultureInfo.InvariantCulture) ||
+            local.BrokerNumber?.TrimStart('0') is not { Length:>0 } number || FutureSymbol(local) is not { } symbol) return local;
+        var rows = ledger.Where(r=>r.Symbol==symbol && r.Number.TrimStart('0')==number).ToArray();
+        var statuses=(zeroFills??[]).Where(r=>r.Symbol==symbol && r.Number.TrimStart('0')==number).ToArray();
+        if (statuses.Length>0)
+        {
+            reason="주문 원장과 미체결 상세 상태 불일치";
+            if (statuses.Length!=1 || statuses[0] is not { TerminalStatus:not null,Remaining:0,Executed:0,SubmittedAt:not null } statusRow ||
+                Match(local,statuses,symbol)==null || !string.IsNullOrEmpty(statusRow.OriginalNumber)) return local;
+            if (rows.Length==0) rows=[statusRow];
+            else if (rows.Length==1 && rows[0].ConfirmedDay==statusRow.ConfirmedDay &&
+                (rows[0].TerminalStatus==null || rows[0].TerminalStatus==statusRow.TerminalStatus) &&
+                (rows[0].SubmittedAt==null || Math.Abs((rows[0].SubmittedAt!.Value-statusRow.SubmittedAt!.Value).TotalSeconds)<1))
+                rows=[rows[0] with { TerminalStatus=statusRow.TerminalStatus,SubmittedAt=statusRow.SubmittedAt }];
+            else return local;
+        }
+        if (rows.Length==0) return local;
+        reason = "주문 중복·방향·수량·가격·일자 불일치";
+        if (rows.Length!=1 || Match(local,rows,symbol) is not { } row ||
+            row.ConfirmedDay!=day && row.ConfirmedDay!=ExecutionStart(local,day)) return local;
+        reason = $"원장 수량 {row.Quantity} · 체결 {row.Executed} · 잔량 {row.Remaining} · 취소 {row.Cancelled} · 거부 {row.Rejected} · 정정 {row.Modified}";
+        if (row.Modified!=0 || row.Executed!=0 || row.Remaining!=0 || row.Cancelled!=0 || row.Rejected!=0 ||
+            !string.IsNullOrEmpty(row.OriginalNumber) || row.SubmittedAt==null ||
+            details.Any(e=>e.Symbol==symbol && e.OrderNumber.TrimStart('0')==number)) return local;
+        var linked = ledger.Where(o=>o.ConfirmedDay==row.ConfirmedDay && o.OriginalNumber==number).ToArray();
+        var status = row.TerminalStatus;
+        if (linked.Length>0)
+        {
+            // One separately numbered, confirmed full cancellation of this exact parent.
+            if (linked.Length!=1 || linked[0] is not { TerminalStatus:"cancelled", Remaining:0, Executed:0,
+                Modified:0, Rejected:0 } child || child.Cancelled!=row.Quantity || child.Quantity!=row.Quantity ||
+                child.Symbol!=symbol || child.Side!=row.Side || status=="rejected" ||
+                details.Any(e=>e.Symbol==symbol && e.OrderNumber.TrimStart('0')==child.Number.TrimStart('0'))) return local;
+            status="cancelled";
+        }
+        if (status is not ("cancelled" or "expired" or "rejected")) return local;
+        var proof = status=="rejected" ? row with { Rejected=row.Quantity } : row with { Cancelled=row.Quantity };
+        if (row.ConfirmedDay!=day)
+            return RecoverOvernightCancellation(local,state,day,[],[proof]);
+        var sent = row.SubmittedAt.Value;
+        if (sent<local.At.AddSeconds(-2) || sent>local.At.AddSeconds(30)) return local;
+        return ReconcileFuture(local,state,[proof]);
+    }
+
     // Absence from today's history, elapsed time and a flat balance are not terminal evidence.
     // CIDBQ01800 returns a wall clock parsed as KST. An exchange-day lookup is
     // admissible only for a unique terminal order whose exchange clock matches dispatch.

@@ -142,6 +142,20 @@ public partial class MarketSupervisorView : UserControl
         }
     }
 
+    private async void FutureHistory_Click(object sender,RoutedEventArgs e)
+    {
+        if (Selected().FirstOrDefault(a=>a.Market=="OFuture") is not { } account)
+        {
+            FutureHistoryStatus.Text="해외선물 계좌를 선택하세요.";
+            return;
+        }
+        FutureHistory.IsEnabled=false;
+        FutureHistoryStatus.Text="해외선물 주문·체결 원장 대조 중…";
+        try { FutureHistoryStatus.Text=await _supervisor.RecheckFutureAsync(account,CancellationToken.None); }
+        catch (Exception ex) { FutureHistoryStatus.Text=$"대사 보류 · {ex.GetType().Name}"; }
+        finally { FutureHistory.IsEnabled=true; }
+    }
+
     private async Task ReadAccountsAsync()
     {
         try

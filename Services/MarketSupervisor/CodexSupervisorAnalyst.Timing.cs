@@ -36,8 +36,26 @@ internal sealed partial class CodexSupervisorAnalyst
     internal sealed record BarSnapshot(int Minutes, int Count, DateTimeOffset ClosedAt, decimal? High,
         decimal? Low, decimal Close, long Volume, decimal? Average20, bool Complete, int LiveCount)
     {
+        internal int Consecutive { get; init; }
+        internal decimal? BreakoutHigh10 { get; init; }
+        internal decimal? VolumeRatio10 { get; init; }
+        internal bool ShortReady => Minutes==1 && Consecutive>=11;
         internal bool UsableAt(DateTimeOffset at) =>
-            Complete && ClosedAt <= at && at - ClosedAt <= TimeSpan.FromMinutes(Minutes + 1);
+            (Complete || ShortReady) && ClosedAt <= at && at - ClosedAt <= TimeSpan.FromMinutes(Minutes + 1);
+    }
+
+    internal static int RecentMinutes(MarketBar[] bars,DateTimeOffset? expected)
+    {
+        if (expected==null) return 0;
+        int count=0;
+        for (int i=bars.Length-1;i>=0;i--)
+        {
+            var b=bars[i];
+            if (!b.Valid || b.DateOnly || b.Volume<=0 || b.ReceivedUtc==null ||
+                b.ClosedUtc!=expected.Value.AddMinutes(-count) || b.OpenUtc!=b.ClosedUtc.AddMinutes(-1)) break;
+            count++;
+        }
+        return count;
     }
 
     internal static bool LiveWindowComplete(MarketBar[] bars, int minutes, DateTimeOffset? expected)
@@ -89,10 +107,18 @@ internal sealed partial class CodexSupervisorAnalyst
                 var complete = liveCount == 0 ? result.Status == MarketStatus.Complete && bars.Length == 21 :
                     item.Market == "Stock" && bars.Length == 21 &&
                     LiveWindowComplete(bars,minutes,await service.LastCloseAsync(new(item,minutes,21),now,ct).ConfigureAwait(false));
+                var recent = minutes==1 && item.Market=="Stock" && bars.Length>=11
+                    ? RecentMinutes(bars,await service.LastCloseAsync(new(item,1,11),now,ct).ConfigureAwait(false)) : 0;
+                var lastTen = prior.TakeLast(10).ToArray();
                 snapshots[(item.Id, minutes)] = new(minutes, bars.Length, last.ClosedUtc, prior.Max(b => (decimal?)b.High),
                     prior.Min(b => (decimal?)b.Low), last.Close, last.Volume,
                     bars.Length >= 20 ? bars.TakeLast(20).Average(b => b.Close) : null,
-                    complete,liveCount);
+                    complete,liveCount)
+                {
+                    Consecutive=recent,
+                    BreakoutHigh10=recent>=11 ? lastTen.Max(b=>b.High) : null,
+                    VolumeRatio10=recent>=11 ? last.Volume/lastTen.Average(b=>(decimal)b.Volume) : null
+                };
             }
             catch (Exception ex) when (!ct.IsCancellationRequested && IsToolFailure(ex))
             {
@@ -160,7 +186,7 @@ internal sealed partial class CodexSupervisorAnalyst
                 snapshots.TryGetValue((item.Id,target.Minutes),out var window);
                 log.Chart(item.Market=="Stock" ? "t8412" : "o3103","analysis_window",minutes:target.Minutes,
                     rows:window?.Count ?? 0,coverage:window==null ? "Unavailable" :
-                        window.Complete ? "Complete" : "Partial",
+                        window.Complete ? "Complete" : window.ShortReady ? "ShortReady" : "Partial",
                     preparation:fiveOnly || supplement ? "supplement" : warmUntil!=null ? "warmup" : "regular");
             }
         return snapshots.GroupBy(p => p.Key.Id).ToDictionary(g => g.Key, g => g.Select(p => p.Value)

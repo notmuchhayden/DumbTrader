@@ -104,12 +104,20 @@ internal sealed partial class MarketFeedCoordinator
     internal static SupervisorInstrument[] SelectTargets(IEnumerable<SupervisorInstrument> active,
         IEnumerable<SupervisorInstrument> analysis, IEnumerable<SupervisorInstrument> scouts,
         IEnumerable<SupervisorInstrument> research, IReadOnlySet<string> required, IReadOnlyDictionary<string,int> ranks,
-        FeedDecisions? decisions = null, SupervisorCodexSettings? limits = null)
+        FeedDecisions? decisions = null, SupervisorCodexSettings? limits = null,
+        IReadOnlySet<string>? continuingMinutes = null)
     {
+        // Watch-only stocks may fill otherwise idle slots for one-minute
+        // observations. Never displace a protected, assigned or actionable feed.
+        var pool=analysis.ToArray();
+        var standby=pool.Where(i=>i.Market=="Stock" && decisions?.Priority(i.Id)==-1)
+            .OrderByDescending(i=>continuingMinutes?.Contains(i.Id)==true)
+            .ThenBy(i=>ranks.GetValueOrDefault(i.Id,int.MaxValue)).ThenBy(i=>i.Id,StringComparer.Ordinal);
         IEnumerable<SupervisorInstrument> Ranked(IEnumerable<SupervisorInstrument> items) =>
             items.OrderBy(i => ranks.GetValueOrDefault(i.Id,int.MaxValue)).ThenBy(i => i.Id,StringComparer.Ordinal);
-        return Ranked(active).Concat(Ranked(analysis)).Concat(scouts).Concat(Ranked(research))
+        return Ranked(active).Concat(Ranked(pool)).Concat(scouts).Concat(Ranked(research))
             .Where(i => required.Contains(i.Id) || (decisions?.Priority(i.Id) ?? 0) >= 0)
+            .Concat(standby)
             .OrderByDescending(i => required.Contains(i.Id))
             .ThenByDescending(i => decisions?.Priority(i.Id) ?? 0)
             .DistinctBy(i => (i.Market,i.Symbol))

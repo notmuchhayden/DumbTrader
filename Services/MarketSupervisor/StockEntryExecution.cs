@@ -67,8 +67,11 @@ internal sealed record StockSlice(int Number, long Target, long Before, long Qua
                 MarketTime.KoreaDay(recent[i].ClosedAt) != MarketTime.KoreaDay(now)) return null;
         var volumeLimit = (long)(recent.Sum(b => (decimal)b.Volume) / (60m * interval));
         var before = previous?.Cumulative ?? 0;
-        var target = Math.Min(previous?.Target ?? budget,budget);
-        var quantity = Math.Min(target-before,Math.Min(volumeLimit,depth.DepthLimit));
+        var capacity = Math.Min(volumeLimit,depth.DepthLimit);
+        // Freeze the initial liquidity ceiling across all three slices. A larger
+        // later quote cannot increase the plan or bypass the current child cap.
+        var target = Math.Min(previous?.Target ?? (long)Math.Min(long.MaxValue,3m*capacity),budget);
+        var quantity = Math.Min(target-before,capacity);
         return quantity <= 0 || previous?.Number >= 3 ? null :
             new((previous?.Number ?? 0)+1,target,before,quantity,volumeLimit);
     }
