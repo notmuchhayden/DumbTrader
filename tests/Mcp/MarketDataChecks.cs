@@ -721,7 +721,7 @@ internal static class MarketDataChecks
             if (narrow.Items.Length!=1 || wide.Items.Length!=2 || narrow.Items[0].OpenUtc!=wide.Items[1].OpenUtc ||
                 scheduler.Transmissions!=7 || fake.TryTake())
                 throw new Exception($"daily history scope {narrow.Items.Length} {wide.Items.Length} {wide.Reason}");
-            await VerifyPreOpenAsync(factory,stock,catalog,session,scheduler,dispatcher,fake,epoch,token);
+            await VerifyPreOpenAsync(factory,stock,executor,session,scheduler,dispatcher,fake,epoch,token);
             await CaptureAndReconnectAsync(factory,clock,target,catalog,session,coordinator,dispatcher,fake,epoch,token);
             journal.Dispose();
             var lines = logs.GetFiles("chart-*.jsonl").SelectMany(f=>File.ReadLines(f.FullName)).ToArray();
@@ -748,12 +748,13 @@ internal static class MarketDataChecks
     }
 
     private static async Task VerifyPreOpenAsync(Factory factory, SupervisorInstrument stock,
-        BrokerQueryCatalog catalog, IXASessionService session, XingTrQuerySchedulerService scheduler,
+        XingQueryExecutor executor, IXASessionService session, XingTrQuerySchedulerService scheduler,
         Dispatcher dispatcher, XingQueryChecks.FakeBroker fake, long epoch, CancellationToken token)
     {
         var root = Directory.CreateTempSubdirectory("preopen-");
         var open = MarketTime.KoreaStart(new DateOnly(2026,12,14)).AddHours(9);
         var clock = new Clock(open.AddMinutes(-15));
+        var catalog = new BrokerQueryCatalog(executor,clock);
         using var service = new MarketDataService(new(factory),new(factory),clock,catalog,session,scheduler:scheduler);
         using var news = new SupervisorNews(clock);
         var options = new StrategyCandidateRepository(root.FullName);
@@ -817,6 +818,35 @@ internal static class MarketDataChecks
             throw new Exception($"bounded 5m supplement sends={sends} results={supplemented.Count} cached={cached.Items.Length} reason={cached.Reason} received={cached.Items.LastOrDefault()?.ReceivedUtc} now={clock.Now}");
         }
         Console.WriteLine("Background 5m-only preparation and pre-open paired repair passed.");
+        // 105 minutes supply 21 five-minute buckets but only ten full 10m bars.
+        // Use the broker's 10m page once, without inventing earlier one-minute samples.
+        clock.Now = open.AddHours(4);
+        var gap = stock with { Id="Stock/KOSPI/991103", Symbol="991103" };
+        var minuteKey = MarketDataService.BarsKey(service.EnvironmentId,new(gap,1,21));
+        await service.Store.SaveAsync(Enumerable.Range(0,105).Select(i=>
+        {
+            var end = clock.Now.AddMinutes(-i);
+            return MarketDataStore.Bar(minuteKey,new(end.AddMinutes(-1),end,100,103,99,101,4,"t8412",end));
+        }),clock.Now,token);
+        var native = analyst.PrepareBarsAsync([gap],epoch,()=>true,()=>Interlocked.Increment(ref sends)==3,
+            token,supplement:true);
+        var ten = await fake.NextAsync(token);
+        if (ten.Code!="t8412" || ten.Input["shcode"]!=gap.Symbol || ten.Input["ncnt"]!="10")
+            throw new Exception("repair should request only the missing native 10m interval");
+        await dispatcher.InvokeAsync(() =>
+        {
+            ten.Query.Output["t8412OutBlock"]=[new(){ ["shcode"]=gap.Symbol }];
+            ten.Query.RespondRows("t8412OutBlock1",Enumerable.Range(0,21).Select(i=>new Dictionary<string,string>
+            {
+                ["date"]="20261214",["time"]=new TimeOnly(13,0).AddMinutes(-10*i).ToString("HHmmss"),
+                ["open"]="100",["high"]="103",["low"]="99",["close"]="101",["jdiff_vol"]="40"
+            }).ToArray());
+        }).Task;
+        var ready = (await native)[gap.Id];
+        if (sends!=3 || fake.TryTake() || !new[]{1,3,5,10}.All(width=>ready.Any(b=>
+            b.Minutes==width && b.Complete && b.UsableAt(clock.Now))))
+            throw new Exception("one native repair should complete the analysis windows");
+        Console.WriteLine("Native 10m supplement completed all four analysis windows with one request.");
     }
 
     private static async Task CaptureAndReconnectAsync(Factory factory,Clock clock,SupervisorInstrument stock,

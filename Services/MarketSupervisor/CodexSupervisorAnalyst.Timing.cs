@@ -68,6 +68,28 @@ internal sealed partial class CodexSupervisorAnalyst
         return true;
     }
 
+    internal static bool FutureLiveWindow(BarQuery query, MarketBar[] bars, DateTimeOffset at, TradingSession[] sessions)
+    {
+        // A live bucket uses wall-clock boundaries. Do not bridge a lunch break,
+        // an unverified session or a different exchange alignment.
+        var expected = MarketSessionResolver.LastClose(query,at,sessions);
+        return LiveWindowComplete(bars,query.Minutes,expected) &&
+            sessions.Any(s=>s.ReceivedUtc<=at && s.StartUtc<=bars[0].OpenUtc && s.EndUtc>=at &&
+                (bars[0].OpenUtc-s.StartUtc).Ticks%TimeSpan.FromMinutes(query.Minutes).Ticks==0);
+    }
+
+    // Spend at most one planned chart request per symbol in each pass. A full
+    // minute page can supply all intervals. Sparse contracts may need native bars.
+    internal static int RepairInterval(BarSnapshot[] windows, DateTimeOffset now, bool future, bool supplement)
+    {
+        bool Ready(int width) => windows.Any(b=>b.Minutes==width && b.UsableAt(now));
+        var recentMinute = windows.Any(b=>b.Minutes==1 && b.ClosedAt<=now && now-b.ClosedAt<TimeSpan.FromMinutes(1));
+        if (!Ready(1) && !(supplement && recentMinute)) return 1;
+        if (future && !Ready(10)) return 10;
+        if (!Ready(5)) return 5;
+        return !Ready(10) ? 10 : 0;
+    }
+
     internal async Task<Dictionary<string, BarSnapshot[]>> PrepareBarsAsync(SupervisorInstrument[] items, long epoch,
         Func<bool> current, Func<bool> reserve, CancellationToken token, DateTimeOffset? warmUntil = null, bool fiveOnly = false, bool supplement = false)
     {
@@ -93,7 +115,7 @@ internal sealed partial class CodexSupervisorAnalyst
             try
             {
                 var result = await service.GetBarsAsync(new(item, minutes, 21) { MinutePairId = pairId },
-                    new(remote ? MarketUse.LiveAnalysis : MarketUse.LocalOnly, now, Reserve: sends.Reserve,
+                    new(remote ? MarketUse.LiveAnalysis : MarketUse.LocalOnly, now, KnownAtUtc: remote ? null : now, Reserve: sends.Reserve,
                         Authorized: remote ? Allowed : current, Lifetime: ct), ct).ConfigureAwait(false);
                 var live = feed?.AnalysisBars(item, minutes, epoch, now) ?? [];
                 var bars = result.Items.Where(b => b.Valid && !b.DateOnly && b.ClosedUtc <= now &&
@@ -105,8 +127,9 @@ internal sealed partial class CodexSupervisorAnalyst
                 var prior = bars[..^1];
                 var liveCount = bars.Count(b => b.Source == "live-analysis");
                 var complete = liveCount == 0 ? result.Status == MarketStatus.Complete && bars.Length == 21 :
-                    item.Market == "Stock" && bars.Length == 21 &&
-                    LiveWindowComplete(bars,minutes,await service.LastCloseAsync(new(item,minutes,21),now,ct).ConfigureAwait(false));
+                    item.Market == "Stock" ?
+                        LiveWindowComplete(bars,minutes,await service.LastCloseAsync(new(item,minutes,21),now,ct).ConfigureAwait(false)) :
+                        FutureLiveWindow(new(item,minutes,21),bars,now,await service.SessionsAsync(item,now,ct).ConfigureAwait(false));
                 var recent = minutes==1 && item.Market=="Stock" && bars.Length>=11
                     ? RecentMinutes(bars,await service.LastCloseAsync(new(item,1,11),now,ct).ConfigureAwait(false)) : 0;
                 var lastTen = prior.TakeLast(10).ToArray();
@@ -135,23 +158,21 @@ internal sealed partial class CodexSupervisorAnalyst
             {
                 static string BarCode(SupervisorInstrument item) => item.Market == "Stock" ? "t8412" : "o3103";
                 var missing = new List<(SupervisorInstrument Item, int Minutes)>(ResearchQueryBudget.PrefetchLimit);
-                var pairedStocks = !fiveOnly && items.All(i => i.Market == "Stock");
-                // One minute page feeds all four windows. Only 1m and 5m can issue direct reads here.
-                var limit = ResearchQueryBudget.PrefetchLimit;
-                foreach (var target in targets.Where(t=>t.Minutes is 1 or 5))
+                foreach (var item in items.DistinctBy(i=>i.Id))
                 {
-                    if (snapshots.TryGetValue((target.Item.Id, target.Minutes), out var snapshot) &&
-                        (warmUntil.HasValue ? snapshot.Complete : snapshot.UsableAt(clock.GetUtcNow()))) continue;
-                    var code = BarCode(target.Item);
-                    var ahead = pairedStocks ? missing.Select(p=>p.Item.Id).Distinct().Count() :
-                        missing.Count(p => BarCode(p.Item) == code);
-                    if (ahead >= limit && !missing.Any(p=>p.Item.Id == target.Item.Id)) break;
-                    if (pairedStocks && missing.Any(p=>p.Item.Id == target.Item.Id)) ahead--;
+                    var windows = snapshots.Where(p=>p.Key.Id==item.Id).Select(p=>p.Value).ToArray();
+                    var now = clock.GetUtcNow();
+                    var width = fiveOnly ? (windows.Any(b=>b.UsableAt(now)) ? 0 : 5) :
+                        warmUntil.HasValue ? new[]{1,5}.FirstOrDefault(w=>!windows.Any(b=>b.Minutes==w && b.Complete)) :
+                        RepairInterval(windows,now,item.Market=="OFuture",supplement);
+                    if (width==0) continue;
+                    var code = BarCode(item);
+                    var ahead = missing.Count(p => BarCode(p.Item) == code);
                     var estimate = scheduler.BarPreparationBudget(code, ahead, timer.Elapsed);
                     if (estimate == TimeSpan.Zero) continue;
                     if (estimate > timeout) timeout = estimate;
-                    missing.Add(target);
-                    if (!pairedStocks && missing.Count == limit) break;
+                    missing.Add((item,width));
+                    if (missing.Count == ResearchQueryBudget.PrefetchLimit) break;
                 }
                 if (timeout > TimeSpan.FromSeconds(3))
                 {
@@ -160,18 +181,14 @@ internal sealed partial class CodexSupervisorAnalyst
                     else budget.CancelAfter(remaining);
                 }
                 var remoteOptions = new ParallelOptions { MaxDegreeOfParallelism=supplement ? 1 : 2, CancellationToken=budget.Token };
-                await Parallel.ForEachAsync(missing.GroupBy(p => p.Item.Id), remoteOptions, async (group, ct) =>
+                await Parallel.ForEachAsync(missing, remoteOptions, async (target, ct) =>
                 {
-                    // Targets are ordered 1m then 5m so each symbol can reuse its first page.
-                    Guid? pairId = group.Any(t=>t.Minutes==1) ? Guid.NewGuid() : null;
-                    foreach (var target in group)
-                    {
-                        if (warmUntil is { } open && clock.GetUtcNow() >= open) break;
-                        await Read(target, !supplement || target.Minutes==1, ct, pairId).ConfigureAwait(false);
-                    }
+                    if (warmUntil is { } open && clock.GetUtcNow() >= open) return;
+                    Guid? pairId = target.Minutes==1 ? Guid.NewGuid() : null;
+                    await Read(target,true,ct,pairId).ConfigureAwait(false);
                     if (pairId!=null)
-                        foreach (var width in new[]{10,3})
-                            await Read((group.First().Item,width),false,ct).ConfigureAwait(false);
+                        foreach (var width in new[]{5,10,3})
+                            await Read((target.Item,width),false,ct,pairId).ConfigureAwait(false);
                 }).ConfigureAwait(false);
             }
         }

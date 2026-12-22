@@ -1002,6 +1002,41 @@ internal static class SupervisorChecks
             Closed(nightFill,closing with { Quantity=1 })==overnight && Closed(nightFill,closing,closing)==overnight &&
             Closed(nightFill,closing with { FilledLocal=nightFill.FilledLocal })==overnight,"closed entry needs complete ordered proof");
         var prior = nightFill with { OrderNumber="11", ExecutionNumber="17", FilledLocal=new(2026,12,16,20,30,0) };
+        // The two overnight contracts returned 9 and 11 fills, including unrelated earlier trades.
+        foreach (var (symbol,qty,count) in new[]{("HSIZ26",2,9),("HMHZ26",8,11)})
+        {
+            var submission = overnight with { InstrumentId=$"OFuture/HKEX/{symbol}@2026-12",
+                Order=overnight.Order with { Quantity=qty } };
+            var open = nightFill with { Symbol=symbol, Quantity=qty, OrderQuantity=qty };
+            var cover = closing with { Symbol=symbol, Quantity=qty, OrderQuantity=qty, SentLocal=closing.FilledLocal };
+            var proof = cancellation with { Symbol=symbol, Quantity=qty, Cancelled=0, Executed=qty };
+            var past = Enumerable.Range(0,count-2).Select(i=>prior with { Symbol=symbol,
+                OrderNumber=(100+i).ToString(), ExecutionNumber=(200+i).ToString(),
+                SentLocal=new(2026,12,16,20,29,59) }).ToArray();
+            SupervisorSubmission Reconcile(FutureExecution[] trades,params SupervisorBrokerOrder[] exits) =>
+                SupervisorOrderRules.RecoverClosedEntry(submission,historic,flat.TradeDay,
+                    [..past,..trades],[proof,..exits],out _);
+            Check(Reconcile([cover,open]) is { State:"reconciled" } done && done.KnownFilled==qty &&
+                Reconcile([open])==submission &&
+                Reconcile([open,cover,prior with { Symbol=symbol, FilledLocal=new(2026,12,16,23,30,0) }])==submission &&
+                Reconcile([open,cover,prior with { Symbol=symbol, FilledLocal=null }])==submission &&
+                Reconcile([open,cover,cover])==submission &&
+                Reconcile([open,cover with { Side=open.Side }])==submission &&
+                Reconcile([open,cover with { Quantity=qty-1 }])==submission &&
+                Reconcile([open,cover with { Quantity=qty+1 }])==submission,
+                "overnight history isolates only provably earlier fills and never infers a missing cover");
+            var half = cover with { Quantity=qty/2, OrderQuantity=qty/2 };
+            var other = half with { ExecutionNumber="89",OrderNumber="67", Day=flat.TradeDay,
+                FilledLocal=new(2026,12,17,0,1,0) };
+            var one = proof with { Side=cover.Side, Number="66",Quantity=qty/2,Executed=qty/2 };
+            var two = one with { Number="67",ConfirmedDay=flat.TradeDay };
+            Check(Reconcile([half,open,other],one,two).State=="reconciled" &&
+                Reconcile([half,open,other],one)==submission &&
+                Reconcile([half,open,other],one,two with { Remaining=1 })==submission &&
+                Reconcile([half,open,other],one,two with { Executed=0 })==submission &&
+                Reconcile([half,open,other],one,two,two)==submission,
+                "multiple cover orders require individual terminal proof even across midnight");
+        }
         SupervisorSubmission Night(params FutureExecution[] fills) =>
             SupervisorOrderRules.RecoverFutureEntry(overnight,hk,fills,out _);
         Check(SupervisorOrderRules.ExecutionStart(overnight,flat.TradeDay)==nightFill.Day &&
@@ -1544,6 +1579,25 @@ internal static class SupervisorChecks
             !CodexSupervisorAnalyst.LiveWindowComplete(live,5,now.AddMinutes(5)) &&
             !CodexSupervisorAnalyst.LiveWindowComplete([live[1],..live[1..]],5,now),
             "current contiguous 5m live window required");
+        var segment = new TradingSession(Broker.Contract.Id,"20261221",now.AddHours(-2),now.AddHours(1),"o3105",now);
+        bool LiveFuture(params TradingSession[] sessions) =>
+            CodexSupervisorAnalyst.FutureLiveWindow(new(Broker.Contract,5,21),live,now,sessions);
+        Check(LiveFuture(segment) && !LiveFuture() &&
+            !LiveFuture(segment with { StartUtc=now.AddMinutes(-60) }) &&
+            !LiveFuture(segment with { StartUtc=now.AddMinutes(-121) }) &&
+            !LiveFuture(segment with { ReceivedUtc=now.AddMinutes(1) }),
+            "live futures require a known single segment with matching bar alignment");
+        CodexSupervisorAnalyst.BarSnapshot Snapshot(int width) => new(width,21,now,105,95,100,100,100,true,0);
+        var minute = Snapshot(1);
+        var sparse = minute with { Complete=false };
+        int Repair(params CodexSupervisorAnalyst.BarSnapshot[] windows) =>
+            CodexSupervisorAnalyst.RepairInterval(windows,now,true,true);
+        Check(Repair()==1 && Repair(sparse with { ClosedAt=now.AddMinutes(-3) })==1 &&
+            Repair(sparse)==10 && Repair(minute,Snapshot(5))==10 && Repair(minute,Snapshot(10))==5 &&
+            Repair(minute,Snapshot(5),Snapshot(10))==0 &&
+            CodexSupervisorAnalyst.RepairInterval([minute],now,false,true)==5 &&
+            CodexSupervisorAnalyst.RepairInterval([sparse],now,true,false)==1,
+            "repair a missing minute page first, then use native widths without promoting partial bars");
         Console.WriteLine("Stock depth, serial slices and live 5m completeness passed.");
     }
 

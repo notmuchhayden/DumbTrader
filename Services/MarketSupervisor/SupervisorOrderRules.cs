@@ -229,7 +229,9 @@ internal static class SupervisorOrderRules
         return result==corrected ? local : result;
     }
 
-    // Require a unique complete entry and a separate subsequent closing order.
+    // The detail query covers the entire contract, often across two calendar dates.
+    // Only discard trades provably before dispatch. Never pick a convenient subset
+    // of the remaining trades to make the position balance.
     // A flat balance by itself never resolves a missing order.
     internal static SupervisorSubmission RecoverClosedEntry(SupervisorSubmission local, SupervisorAccountState state,
         DateOnly day, FutureExecution[] executions, IEnumerable<SupervisorBrokerOrder> history, out string reason)
@@ -242,23 +244,51 @@ internal static class SupervisorOrderRules
             state.ObservedAt<local.At || state.Positions.ContainsKey(symbol) || state.Orders.Any(o=>o.Symbol==symbol && o.Remaining>0)) return local;
         var fills = executions.Where(e=>e.Symbol==symbol).ToArray();
         var entry = fills.Where(e=>e.OrderNumber.TrimStart('0')==number).ToArray();
-        var exit = fills.Except(entry).ToArray();
-        reason = $"상세 체결 {fills.Length}건 · 진입 일치 {entry.Length}건 · 전량 진입 및 후속 청산 증빙 대기";
+        var others = fills.Where(e=>e.OrderNumber.TrimStart('0')!=number).ToArray();
+        var exit = others.Where(e=>!EarlierFill(e,local)).ToArray();
+        var summary = $"상세 체결 {fills.Length}건 · 진입 일치 {entry.Length}건 · 이전 제외 {fills.Length-entry.Length-exit.Length}건 · 청산 후보 {exit.Length}건";
+        var start = ExecutionStart(local,day);
         var qty = local.Order.Quantity;
-        if (qty<=0 || local.KnownFilled>qty || entry.Length==0 || exit.Length==0 ||
-            fills.Any(e=>e.Quantity<=0 || e.Price<=0 || e.FilledLocal==null || e.Day!=entry[0].Day ||
-                string.IsNullOrWhiteSpace(e.ExecutionNumber) || string.IsNullOrEmpty(e.OrderNumber.TrimStart('0'))) ||
-            fills.Select(e=>e.ExecutionNumber.TrimStart('0')).Distinct().Count()!=fills.Length ||
-            entry[0].Day!=day && entry[0].Day!=ExecutionStart(local,day) ||
-            entry.Any(e=>e.OrderQuantity!=qty || e.LimitPrice!=local.Order.LimitPrice || e.Side!=local.Order.Side ||
-                !MatchesSendTime(e,local) || e.FilledLocal<e.SentLocal) ||
-            exit.Any(e=>e.Side==local.Order.Side || e.OrderQuantity!=qty || e.FilledLocal<=entry.Max(f=>f.FilledLocal)) ||
-            exit.Select(e=>e.OrderNumber.TrimStart('0')).Distinct().Count()!=1 ||
-            entry.Sum(e=>(decimal)e.Quantity)!=qty || exit.Sum(e=>(decimal)e.Quantity)!=qty) return local;
-        var rows = history.Where(o=>o.Number.TrimStart('0')==number && o.Symbol==symbol).ToArray();
-        reason = "주문 원장과 상세 체결 불일치";
+        reason = $"{summary} · 체결 식별·일자·수량 또는 시각 불명";
+        if (fills.Any(e=>e.Quantity<=0 || e.Price<=0 || e.FilledLocal==null || e.Day<start || e.Day>day ||
+                string.IsNullOrWhiteSpace(e.ExecutionNumber.TrimStart('0')) || string.IsNullOrWhiteSpace(e.OrderNumber.TrimStart('0'))) ||
+            fills.Select(e=>e.ExecutionNumber.TrimStart('0')).Distinct().Count()!=fills.Length) return local;
+        reason = $"{summary} · 진입 조건·전송 시각 또는 전량 체결 불일치";
+        if (qty<=0 || local.KnownFilled>qty || entry.Length==0 || entry.Sum(e=>(decimal)e.Quantity)!=qty ||
+            entry.Any(e=>e.Day!=entry[0].Day || e.OrderQuantity!=qty || e.LimitPrice!=local.Order.LimitPrice ||
+                e.Side!=local.Order.Side || !MatchesSendTime(e,local) || e.FilledLocal<e.SentLocal ||
+                (e.Side==SupervisorOrderSide.Buy ? e.Price>e.LimitPrice : e.Price<e.LimitPrice))) return local;
+        var ledger = history.Where(o=>o.Symbol==symbol).ToLookup(o=>o.Number.TrimStart('0'));
+        var rows = ledger[number].ToArray();
+        reason = $"{summary} · 진입 원장과 상세 체결 불일치";
         if (rows.Length!=1 || Match(local,rows,symbol)==null || rows[0].ConfirmedDay!=entry[0].Day ||
-            rows[0].Remaining!=0 || rows[0].Executed!=qty || rows[0].Cancelled!=0 || rows[0].Rejected!=0) return local;
+            rows[0].Remaining!=0 || rows[0].Executed!=qty || rows[0].Cancelled!=0 || rows[0].Rejected!=0 ||
+            rows[0].Modified!=0) return local;
+        var lastEntry = entry.Max(e=>e.FilledLocal);
+        reason = $"{summary} · 진입 이후 반대 방향 체결 확인 대기";
+        if (exit.Length==0 || exit.Any(e=>e.Side==local.Order.Side || e.FilledLocal<=lastEntry ||
+            e.FilledLocal<e.SentLocal || e.Day<entry[0].Day)) return local;
+        var closed = exit.Sum(e=>(decimal)e.Quantity);
+        reason = $"{summary} · 청산 합계 {closed}/{qty}계약 불일치";
+        if (closed!=qty) return local;
+        var groups = exit.GroupBy(e=>e.OrderNumber.TrimStart('0')).ToArray();
+        reason = $"{summary} · 청산 주문별 원장·체결 수량 불일치";
+        foreach (var group in groups)
+        {
+            var first = group.First();
+            var executed = group.Sum(e=>(decimal)e.Quantity);
+            if (others.Count(e=>e.OrderNumber.TrimStart('0')==group.Key)!=group.Count() ||
+                group.Any(e=>e.Day!=first.Day || e.OrderQuantity!=first.OrderQuantity ||
+                e.LimitPrice!=first.LimitPrice) || executed>first.OrderQuantity) return local;
+            var matches = ledger[group.Key].ToArray();
+            // A single fully filled cover can still be proved by the detail ledger alone.
+            // Split exits and cancelled remainders need independent terminal rows.
+            if (matches.Length==0 && groups.Length==1 && first.Day==entry[0].Day && executed==first.OrderQuantity) continue;
+            if (matches.Length!=1 || matches[0] is not { Remaining:0, Modified:0, Cancelled:>=0, Rejected:>=0 } proof ||
+                proof.Side!=first.Side || proof.ConfirmedDay!=first.Day || proof.Quantity!=first.OrderQuantity ||
+                proof.Price!=first.LimitPrice ||
+                proof.Executed!=executed || executed+proof.Cancelled+proof.Rejected!=proof.Quantity) return local;
+        }
         reason = "전량 진입·청산 및 잔고 확인";
         return local with { State="reconciled", ReportedFilled=qty, BalanceConfirmedFills=qty, LastOrderIssue=null };
     }

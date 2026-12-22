@@ -422,8 +422,30 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
             var failures = new Exception?[groups.Length];
             var notices = new List<string>[groups.Length];
             using var slots = new SemaphoreSlim(streaming ? 5 : 3);
+            using var background = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var supplementAt = clock.GetUtcNow();
+            SupervisorInstrument[] SupplementTargets()
+            {
+                if (!regular || !semantic || profile.Horizon=="Scalp" || warmUntil.HasValue ||
+                    scheduler==null || _tools.Service is not { BackfillEnabled:true }) return [];
+                var pending = preparationTargets.Where(item=>RepairInterval(prepared.GetValueOrDefault(item.Id) ?? [],
+                    supplementAt,item.Market=="OFuture",true)!=0).ToArray();
+                if (pending.Length==0) return [];
+                // Rotate within each priority so a stable universe does not starve its tail.
+                var offset = (int)(began.ToUnixTimeSeconds()/300 % pending.Length);
+                return pending.Skip(offset).Concat(pending.Take(offset))
+                    .OrderBy(item=>groups[0].Contains(item.Id))
+                    .ThenBy(item=>prepared.GetValueOrDefault(item.Id)?.Any(b=>b.Minutes is 5 or 10 && b.UsableAt(supplementAt))==true)
+                    .Take(ResearchQueryBudget.PrefetchLimit).ToArray();
+            }
+            var extraTargets = SupplementTargets();
+            var supplement = SupplementAsync();
             async Task RunAsync(string[] group, int index)
             {
+                // Keep first publication fast. Later batches using the repaired
+                // symbols must freeze their input after the bounded repair.
+                if (index!=0 && extraTargets.Any(item=>group.Contains(item.Id)))
+                    await supplement.ConfigureAwait(false);
                 await slots.WaitAsync(token).ConfigureAwait(false);
                 var warnings = notices[index] = new List<string>(initialWarnings);
                 try
@@ -439,33 +461,25 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                 finally { slots.Release(); }
             }
 
-            // Backfill different symbols while the model is busy. No detached work or extra analysis budget.
-            using var background = CancellationTokenSource.CreateLinkedTokenSource(token);
+            // Both markets share the existing per-analysis budget with research tools.
             async Task SupplementAsync()
             {
-                if (!stockBars || !semantic || warmUntil.HasValue || preparationTargets.Length <= 4 ||
-                    _tools.Service is not { BackfillEnabled:true }) return;
-                var candidates = preparationTargets.Where(item => prepared.GetValueOrDefault(item.Id)?
-                    .Any(b=>b.Minutes==1 && b.UsableAt(clock.GetUtcNow())) != true).ToArray();
-                if (candidates.Length == 0) return;
-                var offset = (int)(began.ToUnixTimeSeconds()/300 * ResearchQueryBudget.PrefetchLimit % candidates.Length);
-                var targets = candidates.Skip(offset).Concat(candidates.Take(offset)).Take(ResearchQueryBudget.PrefetchLimit).ToArray();
+                if (extraTargets.Length == 0) return;
                 try
                 {
                     // Avoid competing with the initial book and first model batch.
                     await Task.Delay(TimeSpan.FromSeconds(2),clock,background.Token).ConfigureAwait(false);
-                    var extra = await PrepareBarsAsync(targets,account.Epoch,StillSameSession,Reserve,background.Token,
+                    var extra = await PrepareBarsAsync(extraTargets,account.Epoch,StillSameSession,Reserve,background.Token,
                         supplement:true).ConfigureAwait(false);
                     foreach (var (id,bars) in extra.Where(kv=>kv.Value.Any(b=>b.UsableAt(clock.GetUtcNow()))))
                         prepared[id] = bars.Concat(prepared.GetValueOrDefault(id) ?? []).GroupBy(b=>b.Minutes)
                             .Select(g=>g.OrderByDescending(b=>b.UsableAt(clock.GetUtcNow())).ThenByDescending(b=>b.Complete)
-                                .ThenByDescending(b=>b.Count).First()).ToArray();
+                                .ThenByDescending(b=>b.ClosedAt).ThenByDescending(b=>b.Count).First()).ToArray();
                 }
                 catch (OperationCanceledException) when (background.IsCancellationRequested) { }
                 catch (Exception ex) when (IsToolFailure(ex))
                 { System.Diagnostics.Trace.TraceWarning("분봉 보충 중단 {0}",ex.GetType().Name); }
             }
-            var supplement = SupplementAsync();
             try { await Task.WhenAll(groups.Select(RunAsync)).ConfigureAwait(false); }
             finally
             {
@@ -728,7 +742,9 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
 
                         PreparedBars의 ClosedAt은 봉 종료 시각이며 High/Low는 최신 봉 직전 최대 20봉 범위다. ReferenceOnly=true는 신호 검증에서 제외한다. Complete=false는 아래 11봉 예외에만 사용한다. 누락을 거래량 0이나 약세로 해석하지 않는다.
                         국내주식 minute-breakout은 최신 연속 1분봉 Consecutive>=11일 때만 평가한다. BreakoutHigh10은 직전 10봉 고점, VolumeRatio10은 직전 10봉 평균 대비 거래량 배수다. Complete=false인 단기 자료로 20봉 지표나 다른 주기의 조건을 추정하지 않는다. 미완성 봉은 제외한다.
-                        UsableIntervals에서 최신 완성봉을 확인한다. 1분봉은 단기 방향·체결량, 3분봉은 지속성, 5·10분봉은 해당 주기 전략의 맥락으로 쓴다. 5분봉 부재만으로 일괄 관망하지 않는다.
+                        UsableIntervals에서 최신 완성봉을 확인한다. 1분봉은 단기 방향·체결량, 3분봉은 지속성, 5·10분봉은 해당 주기 전략의 맥락으로 쓴다.
+                        일부 주기가 부족하면 확보된 주기와 맞는 전략부터 검토한다. 실시간 전략은 분봉 유무와 별개로 최신 호가·체결 근거와 전략 적합성을 검토한다.
+                        관측 근거가 충분하고 최종 진입 신호만 대기 중이면 조건 감시 전략과 무효화 조건을 명시한다. 다른 주기의 부재만으로 일괄 관망하지 않는다.
                         관측된 체결 흐름·호가 잔량·스프레드와 시장·업종·일봉 국면을 대조한다. 같은 1분봉에서 집계한 여러 주기를 독립 출처로 세지 않는다. 필요한 주기가 없으면 가용 근거에 맞는 다른 전략을 검토한다.
                         전략 배정과 실제 진입을 구분한다. 다른 주기의 봉으로 EntryRule 충족을 주장하지 않는다. 현재가로 미완성 봉의 종가를 추정하지 않는다. 이미 제공된 자료를 반복 요청하지 않는다.
                         참고 전용·지연 호가는 신규 진입 근거로 사용하지 않는다. 최신 호가가 있거나 조회 보류·실패가 표시되면 같은 호가를 반복 요청하지 않는다.

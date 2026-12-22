@@ -149,7 +149,7 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
             context.Check();
             token.ThrowIfCancellationRequested();
             _metrics[context.Purpose].Record(result);
-            if (context.Purpose == MarketUse.LiveAnalysis && query.Minutes is 1 or 5)
+            if (context.Purpose == MarketUse.LiveAnalysis && query.Minutes is 1 or 5 or 10)
                 scheduler?.TrafficLog?.Chart(query.Item.Market == "Stock" ? "t8412" : "o3103",
                     "analysis_result", query.MinutePairId, query.Minutes, rows: result.Items.Length,
                     coverage: result.Reason ?? result.Status.ToString(), gaps: result.MissingRanges);
@@ -178,7 +178,7 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
         var count = q.LastSessions ?? q.Count;
         var cacheable = ctx.Purpose == MarketUse.Preview && q.Range == null && ctx.KnownAtUtc == null && count <= 180;
         var sessions = await SessionsAsync(q.Item, ctx.KnownAtUtc ?? now, token).ConfigureAwait(false);
-        if (q.Item.Market=="OFuture" && q.Minutes is 1 or 5 && q.Range==null &&
+        if (q.Item.Market=="OFuture" && q.Minutes is 1 or 5 or 10 && q.Range==null &&
             ctx.Purpose==MarketUse.LiveAnalysis && ctx.KnownAtUtc==null && ctx.AllowsRemote &&
             BackfillEnabled && Mode(q.Item,"AI")==MarketMode.Enabled && catalog!=null && epoch!=null &&
             !sessions.Any(s=>s.StartUtc<=now && now<s.EndUtc) &&
@@ -209,7 +209,7 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
         }
         // AI preparation discards bars without a reliable receipt time. Do not let
         // legacy rows satisfy the local check and suppress its remote repair.
-        if (ctx.Purpose == MarketUse.LiveAnalysis && q.Minutes is 1 or 5)
+        if (ctx.Purpose == MarketUse.LiveAnalysis && q.Minutes is 1 or 5 or 10)
             bars = bars.Where(b => !b.DateOnly && b.ReceivedUtc.HasValue).ToArray();
         var result = CoveragePlanner.Assess(q,ctx,bars,sessions,source);
         ctx.Check();
@@ -248,7 +248,7 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
                 ? DateTimeOffset.MaxValue : now.AddMinutes(Math.Min(60,minutes*(1<<(attempt-1))));
             // A caller's exhausted allowance is not evidence of a missing chart.
             // Allow a new budget to repair it, but collapse immediate retries.
-            if (q.Range == null && q.Minutes is 1 or 5)
+            if (q.Range == null && q.Minutes is 1 or 5 or 10)
             {
                 if (reason is "budget_exhausted" or "busy")
                     until = now.AddSeconds(reason=="busy" ? 20 : 10);
