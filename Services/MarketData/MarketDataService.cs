@@ -57,6 +57,23 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
         var previous = sessions.Where(s=>s.EndUtc<=now).MaxBy(s=>s.EndUtc);
         return previous != null && sessions.Any(s=>s.StartUtc>now) && now-previous.EndUtc<=TimeSpan.FromDays(7);
     }
+    internal async Task<TimeSpan> RotateMinuteAsync(SupervisorInstrument item,Func<bool> current,CancellationToken token)
+    {
+        var code = item.Market=="Stock" ? "t8412" : "o3103";
+        var pause = TimeSpan.FromSeconds(12);
+        if (scheduler==null || !CollectionEnabled || !BackfillEnabled || Mode(item,"AI")!=MarketMode.Enabled ||
+            !current() || !scheduler.CanRotate(code)) return pause;
+        var now = clock.GetUtcNow();
+        if (item.Market=="OFuture" && !(await SessionsAsync(item,now,token).ConfigureAwait(false))
+            .Any(s=>s.StartUtc<=now && now<s.EndUtc)) return TimeSpan.FromSeconds(5);
+        var used = 0;
+        bool Reserve() => current() && Interlocked.Increment(ref used)==1;
+        var read = await GetBarsAsync(new(item,1,210) { MinutePairId=Guid.NewGuid() },
+            new(MarketUse.LiveAnalysis,now,Reserve:Reserve,Authorized:current,Lifetime:token),token).ConfigureAwait(false);
+        return read.Reason is "busy" or "budget_exhausted" or "ProviderError" || scheduler.ChartPaused
+            ? pause : TimeSpan.FromSeconds(5);
+    }
+
     private sealed record RetryWindow(DateTimeOffset Until,int Attempts,string Reason);
     private readonly ConcurrentDictionary<(SeriesKey Key,long? Epoch,MarketRange? Range,int Count),RetryWindow> _retry = [];
     private readonly ConcurrentDictionary<(SeriesKey, int), (long Version, DateTimeOffset Read, MarketBar[] Bars)> _preview = [];
@@ -89,6 +106,7 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
             item.Market=="Stock" ? MarketDataStore.StockMinuteSpec : "regular/v1";
         if (item.Market=="OFuture")
         {
+            if (query.Minutes!=1440 && LocalMarketReader.HongKong(item.Id)) spec=MarketDataStore.HkMinuteSpec;
             // A contract's multiplier or price grid may change without a change in symbol or expiry.
             // Keep the same suffix for every intraday width so 1m aggregation is always scoped.
             spec+="/"+System.Text.Json.JsonSerializer.Serialize(new[] {
@@ -103,7 +121,7 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
         context.Check();
         token.ThrowIfCancellationRequested();
         Interlocked.Increment(ref _requests);
-        if (!Enum.IsDefined(context.Purpose) || !MarketSessionResolver.Valid(query.Item) || query.Minutes is not (1 or 5 or 10 or 1440) ||
+        if (!Enum.IsDefined(context.Purpose) || !MarketSessionResolver.Valid(query.Item) || query.Minutes is not (1 or 3 or 5 or 10 or 15 or 1440) ||
             query.Count is < 1 or > 250000 || query.LastSessions is < 1 or > 1000 ||
             query.LastSessions != null && (query.Minutes != 1440 || query.Range != null) ||
             query.Range is { } r && (r.FromUtc >= r.ToUtc || (r.ToUtc - r.FromUtc).TotalDays > 3660))
@@ -197,7 +215,8 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
             return result;
         }
         Interlocked.Increment(ref _partial);
-        if (!ctx.AllowsRemote || !BackfillEnabled || Mode(q.Item,Consumer(ctx.Purpose)) != MarketMode.Enabled) return result;
+        // 3m/15m are local views. Never send an unsupported broker interval.
+        if (q.Minutes is 3 or 15 || !ctx.AllowsRemote || !BackfillEnabled || Mode(q.Item,Consumer(ctx.Purpose)) != MarketMode.Enabled) return result;
         if (catalog == null || epoch == null) return result with { Reason = "Offline" };
         if (result.Reason == "UnknownSession" && bars.Length>=count && (result.MissingRanges?.Length ?? 0)==0 &&
             (ctx.Purpose == MarketUse.Prepare || q.Range!=null || bars[^1].ClosedUtc>=now.AddMinutes(-q.Minutes)))
@@ -232,7 +251,7 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
         Interlocked.Increment(ref _remote);
         try
         {
-            if (backfill != null && q.Minutes != 1440 && (q.Range != null || q.Count > 40))
+            if (backfill != null && q.Minutes != 1440 && (q.Range != null || q.Count > 40 && !IsMinutePreload(q,ctx)))
             {
                 var zone = LocalMarketReader.Zone(q.Item)!;
                 DateOnly Day(DateTimeOffset at) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(at,zone).Date);
@@ -312,6 +331,10 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
         }
     }
 
+    private static bool IsMinutePreload(BarQuery q,MarketReadContext ctx) =>
+        q.MinutePairId!=null && q.Minutes==1 && q.Count is 21 or 210 &&
+        q.Range==null && ctx.Purpose==MarketUse.LiveAnalysis;
+
     private Task<BrokerQueryResult?> FetchAsync(BarQuery q, MarketReadContext ctx,
         MarketDataResult<MarketBar> local, Func<bool> current, CancellationToken token)
     {
@@ -338,8 +361,7 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
                 daily ? end.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture) : null,
                 daily ? null : q.Minutes.ToString(CultureInfo.InvariantCulture));
             return await catalog!.RunAsync(id,BrokerQueryCatalog.Version,input,Reserve,token,current,
-                preloadFive: q.MinutePairId != null && q.Minutes == 1 && q.Count == 21 &&
-                    q.Range == null && ctx.Purpose == MarketUse.LiveAnalysis).ConfigureAwait(false);
+                preloadFive: IsMinutePreload(q,ctx)).ConfigureAwait(false);
         }
         return Run();
     }

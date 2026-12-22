@@ -162,6 +162,11 @@ try
         await ScalpingChecks.RunAsync(folder);
         return;
     }
+    if (args is ["--minute-compare",var database])
+    {
+        await MinuteComparison.RunAsync(database);
+        return;
+    }
     if (args is ["--supervisor"])
     {
         await SupervisorChecks.RunAsync(folder);

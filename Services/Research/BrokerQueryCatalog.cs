@@ -194,9 +194,9 @@ internal sealed partial class BrokerQueryCatalog(XingQueryExecutor executor, Tim
             normalized = normalized with { Category = fields.Single(f => f.Field == "ncnt").Value };
             if (preloadFive && normalized.Category == "1")
             {
-                // 21 complete 5m bars, up to four trailing minutes and one forming minute.
+                // 21 complete 10m bars, nine trailing minutes and one forming minute.
                 var countField = definition.Code == "t8412" ? "qrycnt" : "readcnt";
-                fields[Array.FindIndex(fields, f => f.Field == countField)] = (countField, "110");
+                fields[Array.FindIndex(fields, f => f.Field == countField)] = (countField, "220");
             }
         }
         if (!cacheOnly && definition.ContinuationBlock is not null && beforeNextPage is not null)

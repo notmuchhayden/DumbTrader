@@ -163,11 +163,52 @@ internal static class SupervisorOrderRules
         if (row.ConfirmedDay!=prior || row.SubmittedAt is not { } parsed ||
             row.Remaining!=0 || row.Executed!=0 || row.Cancelled<0 || row.Rejected<0 ||
             (decimal)row.Cancelled+row.Rejected!=row.Quantity ||
-            !MarketTime.TryUtc(TimeZoneInfo.ConvertTime(parsed,MarketTime.Seoul).DateTime,zone,out var sent) ||
-            sent < local.At.AddSeconds(-2) || sent > local.At.AddSeconds(30)) return local;
+            !MatchesNightClock(parsed)) return local;
+        bool MatchesNightClock(DateTimeOffset parsedTime)
+        {
+            // Trading date can precede the calendar date of the KST clock after midnight.
+            var wall = TimeZoneInfo.ConvertTime(parsedTime,MarketTime.Seoul).DateTime;
+            bool Near(DateTimeOffset value) => value >= local.At.AddSeconds(-2) && value <= local.At.AddSeconds(30);
+            return MarketTime.TryUtc(wall,zone,out var sent) && Near(sent) ||
+                MarketTime.TryUtc(day.ToDateTime(TimeOnly.FromDateTime(wall)),MarketTime.Seoul,out var korea) && Near(korea);
+        }
         var corrected = local with { TradingDay=prior.ToString("yyyyMMdd",System.Globalization.CultureInfo.InvariantCulture) };
         var result = ReconcileFuture(corrected,state,[row]);
         return result==corrected ? local : result;
+    }
+
+    // Require a unique complete entry and a separate subsequent closing order.
+    // A flat balance by itself never resolves a missing order.
+    internal static SupervisorSubmission RecoverClosedEntry(SupervisorSubmission local, SupervisorAccountState state,
+        DateOnly day, FutureExecution[] executions, IEnumerable<SupervisorBrokerOrder> history, out string reason)
+    {
+        reason = "계좌·잔고·주문 식별 확인 대기";
+        if (!local.Opening || local.QuantityBeforeScalpOrder!=0 || !InFlight(local) || local.PriorNumbers.Length!=0 ||
+            day>=state.TradeDay || local.TradingDay!=day.ToString("yyyyMMdd",System.Globalization.CultureInfo.InvariantCulture) ||
+            local.BrokerNumber?.TrimStart('0') is not { Length:>0 } number || FutureSymbol(local) is not { } symbol ||
+            state.Incomplete || state.Account.Market!="OFuture" || state.Account.Key!=local.AccountKey ||
+            state.ObservedAt<local.At || state.Positions.ContainsKey(symbol) || state.Orders.Any(o=>o.Symbol==symbol && o.Remaining>0)) return local;
+        var fills = executions.Where(e=>e.Symbol==symbol).ToArray();
+        var entry = fills.Where(e=>e.OrderNumber.TrimStart('0')==number).ToArray();
+        var exit = fills.Except(entry).ToArray();
+        reason = $"상세 체결 {fills.Length}건 · 진입 일치 {entry.Length}건 · 전량 진입 및 후속 청산 증빙 대기";
+        var qty = local.Order.Quantity;
+        if (qty<=0 || local.KnownFilled>qty || entry.Length==0 || exit.Length==0 ||
+            fills.Any(e=>e.Quantity<=0 || e.Price<=0 || e.FilledLocal==null || e.Day!=entry[0].Day ||
+                string.IsNullOrWhiteSpace(e.ExecutionNumber) || string.IsNullOrEmpty(e.OrderNumber.TrimStart('0'))) ||
+            fills.Select(e=>e.ExecutionNumber.TrimStart('0')).Distinct().Count()!=fills.Length ||
+            entry[0].Day!=day && entry[0].Day!=ExecutionStart(local,day) ||
+            entry.Any(e=>e.OrderQuantity!=qty || e.LimitPrice!=local.Order.LimitPrice || e.Side!=local.Order.Side ||
+                !MatchesSendTime(e,local) || e.FilledLocal<e.SentLocal) ||
+            exit.Any(e=>e.Side==local.Order.Side || e.OrderQuantity!=qty || e.FilledLocal<=entry.Max(f=>f.FilledLocal)) ||
+            exit.Select(e=>e.OrderNumber.TrimStart('0')).Distinct().Count()!=1 ||
+            entry.Sum(e=>(decimal)e.Quantity)!=qty || exit.Sum(e=>(decimal)e.Quantity)!=qty) return local;
+        var rows = history.Where(o=>o.Number.TrimStart('0')==number && o.Symbol==symbol).ToArray();
+        reason = "주문 원장과 상세 체결 불일치";
+        if (rows.Length!=1 || Match(local,rows,symbol)==null || rows[0].ConfirmedDay!=entry[0].Day ||
+            rows[0].Remaining!=0 || rows[0].Executed!=qty || rows[0].Cancelled!=0 || rows[0].Rejected!=0) return local;
+        reason = "전량 진입·청산 및 잔고 확인";
+        return local with { State="reconciled", ReportedFilled=qty, BalanceConfirmedFills=qty, LastOrderIssue=null };
     }
 
     internal static SupervisorSubmission ReconcileFuture(SupervisorSubmission local, SupervisorAccountState state,

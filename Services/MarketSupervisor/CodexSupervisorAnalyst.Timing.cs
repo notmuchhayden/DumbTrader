@@ -51,7 +51,7 @@ internal sealed partial class CodexSupervisorAnalyst
     }
 
     internal async Task<Dictionary<string, BarSnapshot[]>> PrepareBarsAsync(SupervisorInstrument[] items, long epoch,
-        Func<bool> current, Func<bool> reserve, CancellationToken token, DateTimeOffset? warmUntil = null, bool fiveOnly = false)
+        Func<bool> current, Func<bool> reserve, CancellationToken token, DateTimeOffset? warmUntil = null, bool fiveOnly = false, bool supplement = false)
     {
         if (_tools.Service is not { } service || items.Length == 0) return [];
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -87,7 +87,7 @@ internal sealed partial class CodexSupervisorAnalyst
                 var prior = bars[..^1];
                 var liveCount = bars.Count(b => b.Source == "live-analysis");
                 var complete = liveCount == 0 ? result.Status == MarketStatus.Complete && bars.Length == 21 :
-                    item.Market == "Stock" && minutes == 5 && bars.Length == 21 &&
+                    item.Market == "Stock" && bars.Length == 21 &&
                     LiveWindowComplete(bars,minutes,await service.LastCloseAsync(new(item,minutes,21),now,ct).ConfigureAwait(false));
                 snapshots[(item.Id, minutes)] = new(minutes, bars.Length, last.ClosedUtc, prior.Max(b => (decimal?)b.High),
                     prior.Min(b => (decimal?)b.Low), last.Close, last.Volume,
@@ -100,19 +100,19 @@ internal sealed partial class CodexSupervisorAnalyst
             }
         }
         var targets = items.DistinctBy(i => i.Id)
-            .SelectMany(i => new[] { (Item: i, Minutes: 1), (Item: i, Minutes: 5) }).Where(t => !fiveOnly || t.Minutes == 5).ToArray();
+            .SelectMany(i => (fiveOnly ? new[]{5} : new[]{1,5,10,3}).Select(minutes=>(Item:i, Minutes:minutes))).ToArray();
         try
         {
-            var parallel = new ParallelOptions { MaxDegreeOfParallelism = fiveOnly ? 1 : 4, CancellationToken = budget.Token };
+            var parallel = new ParallelOptions { MaxDegreeOfParallelism = fiveOnly || supplement ? 1 : 4, CancellationToken = budget.Token };
             await Parallel.ForEachAsync(targets, parallel, (p, ct) => Read(p, false, ct)).ConfigureAwait(false);
             if (service.BackfillEnabled && scheduler != null)
             {
                 static string BarCode(SupervisorInstrument item) => item.Market == "Stock" ? "t8412" : "o3103";
                 var missing = new List<(SupervisorInstrument Item, int Minutes)>(ResearchQueryBudget.PrefetchLimit);
                 var pairedStocks = !fiveOnly && items.All(i => i.Market == "Stock");
-                // One 110-row request normally covers both timeframes. Limit actual sends separately.
+                // One minute page feeds all four windows. Only 1m and 5m can issue direct reads here.
                 var limit = ResearchQueryBudget.PrefetchLimit;
-                foreach (var target in targets)
+                foreach (var target in targets.Where(t=>t.Minutes is 1 or 5))
                 {
                     if (snapshots.TryGetValue((target.Item.Id, target.Minutes), out var snapshot) &&
                         (warmUntil.HasValue ? snapshot.Complete : snapshot.UsableAt(clock.GetUtcNow()))) continue;
@@ -133,15 +133,19 @@ internal sealed partial class CodexSupervisorAnalyst
                     if (remaining <= TimeSpan.Zero) budget.Cancel();
                     else budget.CancelAfter(remaining);
                 }
-                await Parallel.ForEachAsync(missing.GroupBy(p => p.Item.Id), parallel, async (group, ct) =>
+                var remoteOptions = new ParallelOptions { MaxDegreeOfParallelism=supplement ? 1 : 2, CancellationToken=budget.Token };
+                await Parallel.ForEachAsync(missing.GroupBy(p => p.Item.Id), remoteOptions, async (group, ct) =>
                 {
                     // Targets are ordered 1m then 5m so each symbol can reuse its first page.
-                    Guid? pairId = group.Count() > 1 ? Guid.NewGuid() : null;
+                    Guid? pairId = group.Any(t=>t.Minutes==1) ? Guid.NewGuid() : null;
                     foreach (var target in group)
                     {
                         if (warmUntil is { } open && clock.GetUtcNow() >= open) break;
-                        await Read(target, true, ct, pairId).ConfigureAwait(false);
+                        await Read(target, !supplement || target.Minutes==1, ct, pairId).ConfigureAwait(false);
                     }
+                    if (pairId!=null)
+                        foreach (var width in new[]{10,3})
+                            await Read((group.First().Item,width),false,ct).ConfigureAwait(false);
                 }).ConfigureAwait(false);
             }
         }
@@ -150,14 +154,14 @@ internal sealed partial class CodexSupervisorAnalyst
         // Count every requested symbol exactly once per preparation, including
         // local hits, live aggregation and symbols left out by the time/TR budget.
         if (scheduler?.TrafficLog is { } log)
-            foreach (var target in targets.Where(t=>t.Minutes==5))
+            foreach (var target in targets)
             {
                 var item = target.Item;
-                snapshots.TryGetValue((item.Id,5),out var window);
-                log.Chart(item.Market=="Stock" ? "t8412" : "o3103","analysis_window",minutes:5,
+                snapshots.TryGetValue((item.Id,target.Minutes),out var window);
+                log.Chart(item.Market=="Stock" ? "t8412" : "o3103","analysis_window",minutes:target.Minutes,
                     rows:window?.Count ?? 0,coverage:window==null ? "Unavailable" :
                         window.Complete ? "Complete" : "Partial",
-                    preparation:fiveOnly ? "supplement" : warmUntil!=null ? "warmup" : "regular");
+                    preparation:fiveOnly || supplement ? "supplement" : warmUntil!=null ? "warmup" : "regular");
             }
         return snapshots.GroupBy(p => p.Key.Id).ToDictionary(g => g.Key, g => g.Select(p => p.Value)
             .OrderBy(b => b.Minutes).ToArray());

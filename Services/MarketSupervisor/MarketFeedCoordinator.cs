@@ -263,7 +263,7 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
                     _futureTimes.TryRemove(item.Symbol, out _);
                 }
                 _latestTicks.TryRemove((item.Market, item.Symbol), out _);
-                foreach (var interval in new[] { 1, 5, 10 })
+                foreach (var interval in new[] { 1, 3, 5, 10 })
                 {
                     _buckets.TryRemove((item.Market, item.Symbol, interval), out _);
                     _series.TryRemove((item.Id, interval), out _);
@@ -563,7 +563,7 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
 
     internal void ObserveTrade(string market, string symbol, decimal price, long quantity, DateTimeOffset at)
     {
-        foreach (var interval in new[] { 1, 5, 10 })
+        foreach (var interval in new[] { 1, 3, 5, 10 })
         {
             var span = TimeSpan.FromMinutes(interval).Ticks;
             var close = new DateTimeOffset((at.UtcTicks / span + 1) * span, TimeSpan.Zero);
@@ -591,7 +591,7 @@ internal sealed partial class MarketFeedCoordinator : IDisposable
                     continue;
                 }
                 if (bucket.CompleteFromStart) completed = old;
-                if (completed is not null && interval is 1 or 5)
+                if (completed is not null && interval is 1 or 3 or 5 or 10)
                 {
                     bucket.Closed.Enqueue(completed);
                     if (bucket.Closed.Count > 21) bucket.Closed.Dequeue();

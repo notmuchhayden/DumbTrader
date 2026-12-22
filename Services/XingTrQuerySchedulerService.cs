@@ -102,7 +102,7 @@ namespace DumbTrader.Services
         private static readonly TimeSpan ChartQueueAge = TimeSpan.FromSeconds(6);
         private long? _chartStall;
         private long _chartGeneration;
-        private static bool Chart(ScheduledRequest request) => request.TrCode == "t8412" &&
+        private static bool Chart(ScheduledRequest request) => request.TrCode is "t8412" or "o3103" &&
             request.Priority == XingRequestPriority.Research;
         internal bool ChartPaused
         {
@@ -122,7 +122,7 @@ namespace DumbTrader.Services
                 _chartStall = _clock.GetTimestamp();
                 _chartGeneration = request.Generation;
             }
-            XingDiagnostics.Write($"chart_paused code=t8412 seconds=20 request={request.Id:N} cause={(timedOut ? "timeout" : "queue")}");
+            XingDiagnostics.Write($"chart_paused code={request.TrCode} seconds=20 request={request.Id:N} cause={(timedOut ? "timeout" : "queue")}");
             Wake();
         }
 
@@ -463,6 +463,20 @@ namespace DumbTrader.Services
                     continue;
                 }
 
+                // A locally enforced interval cannot be shortened by polling COM.
+                // Still read fresh broker counters when the request becomes eligible.
+                if (Chart(request))
+                {
+                    (TimeSpan Delay,string Reason) local;
+                    lock (_stateLock) local = CalculateDelay(request.TrCode,null,now);
+                    if (local.Delay>TimeSpan.Zero)
+                    {
+                        if (wait==Timeout.InfiniteTimeSpan || local.Delay<wait) wait=local.Delay;
+                        limitedCodes.Add(request.TrCode);
+                        NotifyWaiting(request,local.Reason);
+                        continue;
+                    }
+                }
                 var counters = InvokeOnOwnerContext(() => request.CancellationToken.IsCancellationRequested ||
                     Chart(request) && (ChartPaused || _clock.GetElapsedTime(request.EnqueuedAt) >= ChartQueueAge)
                     ? null : ReadServerRateCounters(request));

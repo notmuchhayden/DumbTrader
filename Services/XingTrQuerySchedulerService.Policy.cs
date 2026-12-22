@@ -115,10 +115,21 @@ public sealed partial class XingTrQuerySchedulerService
         }
     }
 
+    internal bool CanRotate(string code)
+    {
+        lock (_stateLock)
+        {
+            if (ChartPaused || _queue.Count!=0 || _inFlight.Count!=0 ||
+                _quotaRejectedAt is long at && _clock.GetElapsedTime(at)<Window) return false;
+            var capacity = ResearchCapacity(code);
+            return capacity.Remaining>ProtectedTransmissions && capacity.Earliest<TimeSpan.FromSeconds(1);
+        }
+    }
+
     // One second is reserved for the response. Planned 1/5-minute reads share a TR.
     internal TimeSpan BarPreparationBudget(string code, int plannedAhead, TimeSpan elapsed)
     {
-        if (code == "t8412" && ChartPaused) return TimeSpan.Zero;
+        if (code is "t8412" or "o3103" && ChartPaused) return TimeSpan.Zero;
         var baseline = TimeSpan.FromSeconds(3);
         if (Mode != RateMode.Independent)
             return CanQueueResearch(TimeSpan.FromSeconds(2), out _, code: code) ? baseline : TimeSpan.Zero;

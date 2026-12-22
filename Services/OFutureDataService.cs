@@ -451,6 +451,15 @@ namespace DumbTrader.Services
                 : "조회 완료";
 
             var minuteKey = (history.Symbol, intervalMinutes);
+            // Paging cursors and the archive above use raw close labels. Legacy charts use opens.
+            if (ChartContract(symbol) is { } contract && LocalMarketReader.HongKong(contract.Id))
+                foreach (var bar in data)
+                {
+                    var start = DateTime.ParseExact(bar.Date+bar.Time,"yyyyMMddHHmmss",CultureInfo.InvariantCulture)
+                        .AddMinutes(-intervalMinutes);
+                    bar.Date=start.ToString("yyyyMMdd",CultureInfo.InvariantCulture);
+                    bar.Time=start.ToString("HHmmss",CultureInfo.InvariantCulture);
+                }
             var mergedData = _minuteCharts.TryGetValue(minuteKey, out var previous)
                 ? previous.Concat(data)
                     .GroupBy(item => (item.Date, item.Time))

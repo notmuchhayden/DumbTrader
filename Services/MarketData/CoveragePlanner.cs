@@ -92,7 +92,7 @@ internal static class CoveragePlanner
         var last = bars.LastOrDefault()?.ClosedUtc;
         // In a confirmed regular KRX session the final ten minutes are a call auction.
         // Do not invent continuous bars there, or discard an actual closing print.
-        bool Auction(TradingSession row) => q.Item.Market=="Stock" && q.Minutes is 1 or 5 or 10 &&
+        bool Auction(TradingSession row) => q.Item.Market=="Stock" && q.Minutes is 1 or 3 or 5 or 10 or 15 &&
             row.Source.StartsWith("calendar/open/",StringComparison.Ordinal) &&
             row.EndUtc == MarketTime.KoreaStart(MarketTime.KoreaDay(row.StartUtc)).AddMinutes(930) &&
             row.StartUtc < row.EndUtc.AddMinutes(-10);

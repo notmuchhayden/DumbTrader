@@ -86,32 +86,41 @@ internal sealed partial class MarketDataStore(IDbContextFactory<DumbTraderDbCont
                 """;
             db.Database.ExecuteSqlRaw(sql);
         }
-        UpgradeStockMinutes(db);
+        UpgradeBrokerMinutes(db);
     }
 
     internal const string StockMinuteSpec = "regular/krx-close/v2";
 
-    // Keep v1 intact for rollback. Rebuild only closed t8412 samples, preserving
+    internal const string HkMinuteSpec = "regular/hk-close/v3";
+    // Keep v1 intact for rollback. Rebuild only verified broker series, preserving
     // original receipt, storage and revision order for as-of queries.
-    private static void UpgradeStockMinutes(DumbTraderDbContext db)
+    private static void UpgradeBrokerMinutes(DumbTraderDbContext db)
     {
         using var transaction = db.Database.BeginTransaction();
         if (db.Database.ExecuteSqlRaw("INSERT OR IGNORE INTO MarketSchema VALUES(2)") == 1)
-        {
+            Copy(StockMinuteSpec,"t8412");
+        if (db.Database.ExecuteSqlRaw("INSERT OR IGNORE INTO MarketSchema VALUES(3)") == 1)
+            Copy(HkMinuteSpec,"o3103");
+        transaction.Commit();
+
+        void Copy(string spec,string source) =>
             db.Database.ExecuteSqlRaw("""
                 INSERT OR IGNORE INTO MarketSeries(Environment,Target,Metric,Minutes,Spec)
-                SELECT Environment,Target,Metric,Minutes,{0} FROM MarketSeries
-                WHERE Target LIKE 'Stock/%' AND Metric='bars' AND Minutes IN (1,5,10) AND Spec='regular/v1';
+                SELECT Environment,Target,Metric,Minutes,{0}||substr(Spec,11) FROM MarketSeries
+                WHERE Metric='bars' AND Minutes IN (1,5,10) AND (
+                    ({1}='t8412' AND Target LIKE 'Stock/%' AND Spec='regular/v1') OR
+                    ({1}='o3103' AND (Target LIKE 'OFuture/HKEX/%' OR Target LIKE 'OFuture/HKFE/%')
+                      AND Spec LIKE 'regular/v1/%'));
 
                 WITH corrected AS (
                     SELECT b.*, n.Id AS NewId, b.EventUtc-s.Minutes*600000000 AS StartTick
                     FROM MarketBars b JOIN MarketSeries s ON b.SeriesId=s.Id
                     JOIN MarketSeries n ON n.Target=s.Target AND n.Environment=s.Environment
-                      AND n.Metric=s.Metric AND n.Minutes=s.Minutes AND n.Spec={0}
-                    WHERE s.Spec='regular/v1' AND s.Target LIKE 'Stock/%' AND s.Metric='bars'
-                      AND s.Minutes IN (1,5,10) AND b.Source='t8412'
+                      AND n.Metric=s.Metric AND n.Minutes=s.Minutes AND n.Spec={0}||substr(s.Spec,11)
+                    WHERE (s.Spec='regular/v1' OR s.Spec LIKE 'regular/v1/%') AND s.Metric='bars'
+                      AND s.Minutes IN (1,5,10) AND b.Source={1}
                       AND b.EndUtc-b.EventUtc=s.Minutes*600000000
-                      AND b.EventUtc%864000000000 BETWEEN s.Minutes*600000000 AND 234000000000
+                      AND ({1}='o3103' OR b.EventUtc%864000000000 BETWEEN s.Minutes*600000000 AND 234000000000)
                       AND (b.ReceivedUtc IS NULL OR b.ReceivedUtc>=b.EventUtc)
                 ), stamps AS (
                     SELECT *,strftime('%Y-%m-%dT%H:%M:%S+00:00',StartTick/10000000-62135596800,'unixepoch') AS OpenStamp,
@@ -126,11 +135,9 @@ internal sealed partial class MarketDataStore(IDbContextFactory<DumbTraderDbCont
 
                 INSERT OR IGNORE INTO MarketCoverage
                 SELECT SeriesId,EventUtc,EndUtc,'Observed',max(StoredUtc),NULL,NULL
-                FROM MarketBars JOIN MarketSeries ON SeriesId=Id WHERE Spec={0}
+                FROM MarketBars JOIN MarketSeries ON SeriesId=Id WHERE Spec={0} OR Spec LIKE {0}||'/%'
                 GROUP BY SeriesId,EventUtc,EndUtc;
-                """,StockMinuteSpec);
-        }
-        transaction.Commit();
+                """,spec,source);
     }
 
     internal static StoredSample Bar(SeriesKey key, MarketBar b) =>

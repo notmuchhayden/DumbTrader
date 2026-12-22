@@ -42,8 +42,8 @@ internal sealed partial class BrokerQueryCatalog
         lock (_cacheGate)
         {
             foreach (var old in _cache.Keys.Where(old => old.Epoch != key.Epoch).ToArray()) _cache.Remove(old);
-            // A 110-row preload also satisfies an identical ordinary 1m query.
-            if (MarketRequestTrace.Current?.Purpose == MarketUse.LiveAnalysis && !key.PreloadFive && key.Id == "stock.minute_bars" && key.Input.Category == "1")
+            // A 220-row preload also satisfies an identical ordinary 1m query.
+            if (MarketRequestTrace.Current?.Purpose == MarketUse.LiveAnalysis && !key.PreloadFive && key.Id is "stock.minute_bars" or "future.minute_bars" && key.Input.Category == "1")
             {
                 var pair = key with { PreloadFive = true };
                 if (_pending.ContainsKey(pair) || _cache.TryGetValue(pair,out var prior) &&

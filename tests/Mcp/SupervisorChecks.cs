@@ -44,6 +44,22 @@ internal static class SupervisorChecks
             await catalog.EvaluateAsync(assignment, evalInput, CancellationToken.None);
             Check(evalInput.RecordedTraces.Count > 0, $"카탈로그 전략 {strategy.Id}가 차트 트레이스를 기록하지 않았습니다.");
         }
+        var minute = await catalog.AssignAsync("fixture","fixture",catalog.Strategies["minute-breakout"],now,default);
+        var bars1 = Enumerable.Range(0,11).Select(i=>new SupervisorBar(
+            new DateTimeOffset(2026,12,22,9,1,0,TimeSpan.FromHours(9)).AddMinutes(i),
+            998,1000,997,999,100)).ToArray();
+        bars1[^1]=bars1[^1] with { Close=1003, High=1004, Volume=160 };
+        var one = new SupervisorScriptInput(bars1,1003,1,0,0,0,0,0,0,true,false)
+            { Market="Stock",Symbol="TEST",BestBid=1002,BestAsk=1003 };
+        Task<SupervisorScriptOrder?> Signal(SupervisorScriptInput input) => catalog.EvaluateAsync(minute,input,default);
+        Check(await Signal(one) is { Side:SupervisorOrderSide.Buy,StopLossPrice:997 } &&
+            await Signal(one with { BestAsk=1010 })==null && await Signal(one with { BestBid=0 })==null &&
+            await Signal(one with { PendingBuy=1 })==null,"minute breakout and book guard");
+        bars1[1]=bars1[0];
+        Check(await Signal(one)==null,"minute breakout rejects gaps");
+        bars1[^1]=bars1[^1] with { Close=995,Low=994 };
+        Check(await Signal(one with { LongQuantity=1,SellableQuantity=1 }) is { Side:SupervisorOrderSide.Sell },
+            "minute breakout protects positions during gaps");
         await VerifyNewCatalogStrategiesAsync(catalog, now);
         await ExistingSupervisorChecks.RunAsync(catalog);
         await SupervisorEntryChecks.RunAsync(catalog);
@@ -938,6 +954,7 @@ internal static class SupervisorChecks
         SupervisorSubmission NightCancel(params SupervisorBrokerOrder[] previous) =>
             SupervisorOrderRules.RecoverOvernightCancellation(overnight,historic,flat.TradeDay,[],previous);
         Check(NightCancel(cancellation) is { State:"cancelled",TradingDay:"20261216" } &&
+            NightCancel(cancellation with { SubmittedAt=cancellation.SubmittedAt!.Value.AddHours(-23) }).State=="cancelled" &&
             NightCancel()==overnight && NightCancel(cancellation,cancellation)==overnight &&
             NightCancel(cancellation with { SubmittedAt=null })==overnight &&
             NightCancel(cancellation with { Cancelled=1 })==overnight &&
@@ -947,6 +964,13 @@ internal static class SupervisorChecks
             { ["HSIZ26"] = new("HSIZ26",0,2,0,101) } };
         var nightFill = first with { Symbol="HSIZ26", Day=new(2026,12,16), Quantity=2, Price=101,
             SentLocal=new(2026,12,16,23,3,48), FilledLocal=new(2026,12,16,23,3,49) };
+        var closing = nightFill with { OrderNumber="66", ExecutionNumber="88", Side=SupervisorOrderSide.Buy,
+            FilledLocal=nightFill.FilledLocal!.Value.AddMinutes(3) };
+        SupervisorSubmission Closed(params FutureExecution[] rows) => SupervisorOrderRules.RecoverClosedEntry(
+            overnight,historic,flat.TradeDay,rows,[cancellation with { Cancelled=0, Executed=2 }],out _);
+        Check(Closed(nightFill,closing).State=="reconciled" && Closed(nightFill)==overnight &&
+            Closed(nightFill,closing with { Quantity=1 })==overnight && Closed(nightFill,closing,closing)==overnight &&
+            Closed(nightFill,closing with { FilledLocal=nightFill.FilledLocal })==overnight,"closed entry needs complete ordered proof");
         var prior = nightFill with { OrderNumber="11", ExecutionNumber="17", FilledLocal=new(2026,12,16,20,30,0) };
         SupervisorSubmission Night(params FutureExecution[] fills) =>
             SupervisorOrderRules.RecoverFutureEntry(overnight,hk,fills,out _);

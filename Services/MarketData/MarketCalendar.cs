@@ -206,13 +206,26 @@ internal sealed partial class MarketDataService
         foreach (var row in rows)
         {
             var noon = new DateTimeOffset(row.EndUtc.ToOffset(TimeSpan.FromHours(8)).Date.AddHours(12),TimeSpan.FromHours(8));
-            if (row.Source=="o3105" && row.StartUtc<noon && row.EndUtc>noon.AddHours(1) &&
-                CodexSupervisorAnalyst.IndexBreak(item,noon))
+            if (row.Source!="o3105" || !CodexSupervisorAnalyst.IndexBreak(item,noon))
             {
-                segments.Add(row with { StartUtc=noon.AddHours(1).ToUniversalTime() });
-                segments.Add(row with { EndUtc=noon.ToUniversalTime() });
+                segments.Add(row);
+                continue;
             }
-            else segments.Add(row);
+            // Intersect the reported span with HK index sessions. Never extend a
+            // short day or manufacture a session outside the contract header.
+            for (var day=noon; day.AddHours(15)>row.StartUtc; day=day.AddDays(-1))
+            {
+                Add(day.AddHours(5),day.AddHours(15));
+                Add(day.AddHours(1),day.AddHours(4.5));
+                var halfDay = row.EndUtc==day.AddMinutes(30);
+                Add(day.AddMinutes(-165),halfDay ? row.EndUtc : day);
+            }
+            void Add(DateTimeOffset from,DateTimeOffset until)
+            {
+                var start = row.StartUtc>from ? row.StartUtc : from;
+                var end = row.EndUtc<until ? row.EndUtc : until;
+                if (start<end) segments.Add(row with { StartUtc=start.ToUniversalTime(),EndUtc=end.ToUniversalTime() });
+            }
         }
         return segments.ToArray();
     }

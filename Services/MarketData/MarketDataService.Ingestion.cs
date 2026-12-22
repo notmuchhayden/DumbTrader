@@ -56,7 +56,7 @@ internal sealed partial class MarketDataService
             if (row.Symbol!=item.Symbol || row.Time.Length!=6 || row.Volume<0 ||
                 MonitoringResearch.Time(row.Day,row.Time,zone) is not { } time ||
                 !Finite(row.Open) || !Finite(row.High) || !Finite(row.Low) || !Finite(row.Close)) continue;
-            var close=interval==1440 ? time : time.AddMinutes(interval);
+            var close=interval==1440 || LocalMarketReader.HongKong(item.Id) ? time : time.AddMinutes(interval);
             var value=new MonitoringBar(close,(decimal)row.Open,(decimal)row.High,(decimal)row.Low,
                 (decimal)row.Close,row.Volume);
             if (MarketSessionResolver.Convert(item,interval,value,interval==1440 ? "o3108" : "o3103",seen) is { } bar)

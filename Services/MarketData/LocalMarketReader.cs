@@ -20,7 +20,7 @@ internal sealed partial class LocalMarketReader(IDbContextFactory<DumbTraderDbCo
             b.ReceivedUtc>=b.ClosedUtc);
         CheckSize(stored.Length);
         var bars = stored.Select(row => row.Value with { Revision = row.Revision }).Where(Eligible).ToList();
-        if (q.Minutes is 5 or 10)
+        if (q.Minutes is 3 or 5 or 10 or 15)
         {
             var raw = await store.ReadAsync<MarketBar>(key with { Minutes=1 },MarketTable.MarketBars,ctx,
                 // The most recent closed minutes can belong to a still-open bucket.
@@ -63,7 +63,7 @@ internal sealed partial class LocalMarketReader(IDbContextFactory<DumbTraderDbCo
         // A current master cannot prove which expiry an old symbol-only row belonged to.
         // Filter before TakeLast so an unverified legacy minute cannot displace a
         // confirmed 1m aggregate or an older, fully observed five-minute bucket.
-        if (ctx.Purpose == MarketUse.LiveAnalysis && q.Minutes is 1 or 5)
+        if (q.Minutes is 3 or 15 || ctx.Purpose == MarketUse.LiveAnalysis && q.Minutes is 1 or 5 or 10)
             return bars.Where(b=>!b.DateOnly && b.ReceivedUtc.HasValue).DistinctBy(b=>b.OpenUtc)
                 .OrderBy(b=>b.OpenUtc).TakeLast(count).ToArray();
         if (q.Item.Market=="OFuture" || ctx.KnownAtUtc != null || ctx.Purpose == MarketUse.Replay)
@@ -106,9 +106,13 @@ internal sealed partial class LocalMarketReader(IDbContextFactory<DumbTraderDbCo
     }
 
     internal static TimeZoneInfo? Zone(SupervisorInstrument i) => i.Market == "Stock" ? MarketTime.Seoul : MarketTime.FutureZone(i.Exchange);
-    // Only KRX t8412 labels the close. Feed buckets and o3103 label the open.
-    internal static DateTimeOffset? BrokerClose(string code, string day, string time, int minutes, TimeZoneInfo zone)
+    // Feed buckets are start-labelled. Broker timestamps are normalized only at ingress.
+    internal static bool HongKong(string id) => id.StartsWith("OFuture/HKEX/",StringComparison.Ordinal) ||
+        id.StartsWith("OFuture/HKFE/",StringComparison.Ordinal);
+    internal static DateTimeOffset? BrokerClose(string code, string day, string time, int minutes, TimeZoneInfo zone, string instrumentId)
     {
+        if (code=="o3103" && HongKong(instrumentId))
+            return MonitoringResearch.Time(day,time.PadRight(6,'0'),zone);
         if (code != "t8412") return CloseAt(day,time,minutes,zone);
         var close = MonitoringResearch.Time(day,time.PadRight(6,'0'),zone);
         if (close is not { } at) return null;

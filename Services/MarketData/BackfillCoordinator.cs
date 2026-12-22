@@ -164,7 +164,7 @@ internal sealed class BackfillCoordinator(XingQueryExecutor archive, TimeProvide
                         continue;
                     }
 
-                    if (day > to || LocalMarketReader.BrokerClose(code, Field("date"), Field("time"), interval, zone)is not { } at || at > asOf)
+                    if (day > to || LocalMarketReader.BrokerClose(code, Field("date"), Field("time"), interval, zone,item.Id)is not { } at || at > asOf)
                         continue;
                     if (Number("open", out var open) && Number("high", out var high) && Number("low", out var low) && Number("close", out var close) && long.TryParse(Field(volumeField), out var volume) && low > 0 && low <= Math.Min(close, open) && high >= Math.Max(close, open) && volume >= 0)
                         bars.TryAdd(at, new(at.AddMinutes(-interval), at, open, high, low, close, volume,code,clock.GetUtcNow()));

@@ -132,6 +132,21 @@
     "avoidWhen": "이미 변동성이 과도하게 확장된 급등 후반 구간이거나 거래량 동반 없는 일시적 윗꼬리 돌파"
   },
   {
+    "id": "minute-breakout",
+    "allowedHorizons": ["Auto", "Day"],
+    "file": "MinuteBreakout.cs",
+    "label": "1분 거래량 돌파 (모의)",
+    "regime": "거래량 돌파",
+    "markets": ["Stock"],
+    "intervalMinutes": 1,
+    "directions": ["buy", "hold"],
+    "holdingSides": ["long"],
+    "entryRule": "모의 전용. 정규장 09:11 이상 15:10 미만 연속 유거래 1분봉 11개, 직전 10봉 고점 대비 0~0.6% 이내 양봉 돌파와 평균 거래량 1.5배 이상, 스프레드 0.25% 이하",
+    "exitRule": "직전 3봉 저가 이탈 또는 15:10 이후 청산, 초기 보호선은 3봉 저가와 종가 대비 -1% 중 높은 값, 트레일링 1%",
+    "bestFor": "거래량이 동반되는 장중 상승 돌파",
+    "avoidWhen": "호가 공백, 거래 정지, 과열 추격"
+  },
+  {
     "id": "vwap-reclaim",
     "allowedHorizons": ["Auto", "Day"],
     "file": "VwapReclaim.cs",

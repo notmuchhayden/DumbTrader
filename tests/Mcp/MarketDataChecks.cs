@@ -163,20 +163,25 @@ internal static class MarketDataChecks
             {
                 var label = bell.AddMinutes(width);
                 var time = $"09{width:00}00";
-                Check(LocalMarketReader.BrokerClose("t8412","20261211",time,width,MarketTime.Seoul)==label &&
-                    LocalMarketReader.BrokerClose("o3103","20261211",time,width,MarketTime.Seoul)==label.AddMinutes(width) &&
-                    LocalMarketReader.BrokerClose("t8412","20261211","090000",width,MarketTime.Seoul)==null,
+                Check(LocalMarketReader.BrokerClose("t8412","20261211",time,width,MarketTime.Seoul,stock.Id)==label &&
+                    LocalMarketReader.BrokerClose("o3103","20261211",time,width,MarketTime.Seoul,stock.Id)==label.AddMinutes(width) &&
+                    LocalMarketReader.BrokerClose("t8412","20261211","090000",width,MarketTime.Seoul,stock.Id)==null,
                     "KRX broker close label is distinct from future or feed open");
                 var oldKey = key with { Environment="migration", Minutes=width, Spec="regular/v1" };
                 await archive.SaveAsync([MarketDataStore.Bar(oldKey,new(label,label.AddMinutes(width),
                     100,101,99,100,33,"t8412",friday))],friday,token);
             }
+            var hkKey = MarketDataService.BarsKey("migration",new(new("OFuture/HKEX/HSIZ26@2026-12",
+                "OFuture","HSIZ26","fixture","HKEX","2026-12"),5));
+            var hkLegacy = hkKey with { Spec=hkKey.Spec.Replace(MarketDataStore.HkMinuteSpec,"regular/v1") };
+            await archive.SaveAsync([MarketDataStore.Bar(hkLegacy,new(bell.AddMinutes(80),bell.AddMinutes(85),
+                100,101,99,100,33,"o3103",friday))],friday,token);
             using (var db = migration.CreateDbContext())
             {
-                db.Database.ExecuteSqlRaw("DELETE FROM MarketSchema WHERE Version=2");
+                db.Database.ExecuteSqlRaw("DELETE FROM MarketSchema WHERE Version IN (2,3)");
                 db.EnsureCreatedAndExtended();
                 db.EnsureCreatedAndExtended();
-                Check(db.Database.SqlQueryRaw<long>("SELECT count(*) AS Value FROM MarketBars").Single()==6,
+                Check(db.Database.SqlQueryRaw<long>("SELECT count(*) AS Value FROM MarketBars").Single()==8,
                     "migration preserves originals and does not duplicate on restart");
             }
             foreach (var width in new[] { 1,5,10 })
@@ -186,6 +191,9 @@ internal static class MarketDataChecks
                 Check(migrated.Single().Value is { } bar && bar.OpenUtc==bell && bar.ClosedUtc==bell.AddMinutes(width)
                     && bar.ReceivedUtc==friday && bar.Volume==33,"v1 to v2 close and receipt");
             }
+            var correctedHk = (await archive.ReadAsync<MarketBar>(hkKey,MarketTable.MarketBars,ctx,1,token)).Single().Value;
+            Check(correctedHk.OpenUtc==bell.AddMinutes(75) && correctedHk.ClosedUtc==bell.AddMinutes(80) &&
+                correctedHk.ReceivedUtc==friday,"Hong Kong o3103 corrected once");
             var snapshot = new CodexSupervisorAnalyst.BarSnapshot(5,21,friday,105,90,100,50,99,true,0);
             Check(snapshot.UsableAt(friday) && !(snapshot with { Complete=false, Count=7 }).UsableAt(friday) &&
                 !(snapshot with { Complete=false, LiveCount=1 }).UsableAt(friday) &&
@@ -214,6 +222,12 @@ internal static class MarketDataChecks
                 "stock dashboard history");
             var five = await service.GetBarsAsync(new(stock,5,18),ctx,token);
             Check(five.Items.Length==18 && five.Items.All(b=>b.Volume==165),"archived 1m to 5m");
+            foreach (int width in new[]{3,15})
+            {
+                var localView = await service.GetBarsAsync(new(stock,width,90/width),ctx,token);
+                Check(localView.Status==MarketStatus.Complete && localView.Items.Length==90/width &&
+                    localView.Items.All(b=>b.Volume==33*width && b.Source=="aggregate/1m"),"local 1m to "+width+"m");
+            }
             var split = rows[0].OpenUtc.AddMinutes(3);
             var segmented = await new LocalMarketReader(factory).LoadAsync(store,key with { Minutes=5 },
                 new(stock,5,18),ctx,[new(stock.Id,"20261211",rows[0].OpenUtc,split,"fixture",friday),
@@ -232,10 +246,12 @@ internal static class MarketDataChecks
             Check(MarketSessionResolver.LastClose(new(contract,5),friday,[night])==friday &&
                 MarketSessionResolver.LastClose(new(contract,5),clock.Now,[night])==night.EndUtc,"overnight session");
             var hk = new SupervisorInstrument("OFuture/HKEX/HSIZ26@2026-12","OFuture","HSIZ26","fixture","HKEX","2026-12");
-            var outer = new TradingSession("local/"+hk.Id,"20261211",bell.AddHours(1),bell.AddHours(8),"o3105",bell);
+            var outer = new TradingSession("local/"+hk.Id,"20261211",bell.AddHours(-15),bell.AddHours(8),"o3105",bell);
             await store.SaveAsync([],clock.Now,token,session:outer);
             var hkHours = await service.SessionsAsync(hk,friday,token);
-            Check(hkHours.Length==2 && !hkHours.Any(s=>s.StartUtc<=bell.AddHours(4) && bell.AddHours(4)<s.EndUtc) &&
+            Check(hkHours.Length==3 && hkHours[^1].EndUtc==bell.AddHours(-5) &&
+                hkHours[1].StartUtc==bell.AddMinutes(75) &&
+                LocalMarketReader.BrokerClose("o3103","20261211","092000",5,MarketTime.FutureZone("HKEX")!,hk.Id)==bell.AddMinutes(80) && !hkHours.Any(s=>s.StartUtc<=bell.AddHours(4) && bell.AddHours(4)<s.EndUtc) &&
                 MarketSessionResolver.LastClose(new(hk,5),bell.AddHours(4.5),hkHours)==bell.AddHours(4),
                 "verified HKEX index lunch excluded from chart gaps");
             await store.SaveAsync([],clock.Now,token,session:outer with { Target="calendar/"+hk.Id,
@@ -655,7 +671,7 @@ internal static class MarketDataChecks
                 throw new Exception("partial history fixture");
             var minute = service.GetBarsAsync(new(paired,1,21) { MinutePairId=pairId },live,token);
             var page1 = await fake.NextAsync(token);
-            if (page1.Code!="t8412" || page1.Input["ncnt"]!="1" || page1.Input["qrycnt"]!="110")
+            if (page1.Code!="t8412" || page1.Input["ncnt"]!="1" || page1.Input["qrycnt"]!="220")
                 throw new Exception("paired history request");
             await dispatcher.InvokeAsync(() =>
             {
@@ -749,12 +765,12 @@ internal static class MarketDataChecks
             ()=>Interlocked.Increment(ref sends)==1,token,open);
         var request = await fake.NextAsync(token);
         if (request.Code!="t8412" || request.Input["shcode"]!=partial.Symbol ||
-            request.Input["ncnt"]!="1" || request.Input["qrycnt"]!="110")
+            request.Input["ncnt"]!="1" || request.Input["qrycnt"]!="220")
             throw new Exception("pre-open must repair the partial pair only");
         await dispatcher.InvokeAsync(() =>
         {
             request.Query.Output["t8412OutBlock"]=[new(){ ["shcode"]=partial.Symbol }];
-            request.Query.RespondRows("t8412OutBlock1",Enumerable.Range(0,110).Select(i=>new Dictionary<string,string>
+            request.Query.RespondRows("t8412OutBlock1",Enumerable.Range(0,220).Select(i=>new Dictionary<string,string>
             {
                 ["date"]="20261211",["time"]=new TimeOnly(15,30).AddMinutes(-i).ToString("HHmmss"),
                 ["open"]="100",["high"]="103",["low"]="99",["close"]="101",["jdiff_vol"]="4"
@@ -762,7 +778,8 @@ internal static class MarketDataChecks
         }).Task;
         var prepared = await warming;
         var repaired = await service.GetBarsAsync(new(partial,5,21),new(MarketUse.LocalOnly,clock.Now),token);
-        if (prepared[full.Id].Length!=2 || prepared[full.Id].Any(b=>!b.Complete || b.UsableAt(clock.Now)) ||
+        if (!new[]{1,3,5}.All(w=>prepared[full.Id].Any(b=>b.Minutes==w && b.Complete && !b.UsableAt(clock.Now))) ||
+            !new[]{1,3,5,10}.All(w=>prepared[partial.Id].Any(b=>b.Minutes==w && b.Complete && !b.UsableAt(clock.Now))) ||
             repaired.Status!=MarketStatus.Complete || repaired.Items.Length!=21 || sends!=1 || fake.TryTake())
             throw new Exception("pre-open repair or stale history safety");
         var extra = stock with { Id="Stock/KOSPI/991102", Symbol="991102" };

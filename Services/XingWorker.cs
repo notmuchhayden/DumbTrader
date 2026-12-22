@@ -39,7 +39,8 @@ internal sealed class XingWorker(Dispatcher owner, StreamWriter output)
                 while (input.ReadLine() is { } line)
                 {
                     var command = JsonSerializer.Deserialize<XingCall>(line)!;
-                    dispatcher.Invoke(() => worker.Execute(command),DispatcherPriority.Normal);
+                    var queued = Stopwatch.GetTimestamp();
+                    dispatcher.Invoke(() => worker.Execute(command,queued),DispatcherPriority.Normal);
                 }
             }
             catch (Exception ex) { XingDiagnostics.Write($"worker_pipe_closed {ex.GetType().Name}"); }
@@ -50,8 +51,9 @@ internal sealed class XingWorker(Dispatcher owner, StreamWriter output)
 
     private void Emit(XingPacket packet) => output.WriteLine(JsonSerializer.Serialize(packet));
 
-    private void Execute(XingCall call)
+    private void Execute(XingCall call,long queued)
     {
+        var started = Stopwatch.GetTimestamp();
         try
         {
             var result = Invoke(call);
@@ -60,6 +62,11 @@ internal sealed class XingWorker(Dispatcher owner, StreamWriter output)
         catch (Exception error)
         {
             Emit(new(call.Id, "error", error.GetBaseException().GetType().Name));
+        }
+        finally
+        {
+            if (Stopwatch.GetElapsedTime(queued).TotalSeconds>=1)
+                XingDiagnostics.Write($"worker_slow id={call.Id} method={call.Method} queue_ms={Stopwatch.GetElapsedTime(queued,started).TotalMilliseconds:F0} execution_reply_ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}");
         }
     }
 

@@ -83,7 +83,7 @@ internal sealed partial class MonitoringResearch
             var futureDaily = result.TrCode == "o3108";
             var time = futureDaily ? Text(row, "mk_etime") : daily ? "153000" : Text(row, "tradeTime");
             var date = Text(row, futureDaily ? "date" : "tradeDate");
-            var closed = daily ? Time(date,time,zone) : LocalMarketReader.BrokerClose(result.TrCode,date,time,minutes,zone);
+            var closed = daily ? Time(date,time,zone) : LocalMarketReader.BrokerClose(result.TrCode,date,time,minutes,zone,result.InstrumentId);
             if (closed is not { } at || at > received ||
                 zone == MarketTime.Seoul && !Regular(time) ||
                 zone == MarketTime.Seoul && TimeZoneInfo.ConvertTime(at, zone).TimeOfDay > TimeSpan.FromHours(15.5) ||

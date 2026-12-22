@@ -55,7 +55,7 @@ internal sealed class XingTrafficLog : IDisposable
         var at = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, MarketTime.Seoul);
         var label = action switch
         {
-            "analysis_window" => $"분석 후보 · 5분봉 {rows}개 · {coverage}",
+            "analysis_window" => $"분석 후보 · {minutes}분봉 {rows}개 · {coverage}",
             "analysis_result" => $"분석 {minutes}분봉 최종 {rows}개 · {coverage}",
             "preload" => $"1분봉 선조회 결과 {rows}개",
             "local_5m" => $"5분봉 로컬 충족 · 집계 {aggregated}/{rows}개 · 5분봉 전송 없음",

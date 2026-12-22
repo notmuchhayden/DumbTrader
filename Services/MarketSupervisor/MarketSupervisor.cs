@@ -505,6 +505,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             Task.Run(() => ConsumeNoticesAsync(_stop.Token)),
             Task.Run(() => SaveTapeAsync(_stop.Token)),
             Task.Run(() => AnalysisLoopAsync(_stop.Token)),
+            _calendar==null ? Task.CompletedTask : Task.Run(() => RotateMinutesAsync(_stop.Token)),
             Task.Run(() => ReviewLoopAsync(_stop.Token)),
             Task.Run(() => ExecutionLoopAsync(_stop.Token))
         ];
@@ -662,6 +663,54 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
     private bool StockScanAllowed(DateTimeOffset now, bool warm = true) =>
         _calendar == null || StockAnalysisPolicy.ScanAllowed(now,_calendar.StockCalendar(now),warm);
 
+    // Rotate one chart at a time between scans. This loop never evaluates or submits an order.
+    private async Task RotateMinutesAsync(CancellationToken token)
+    {
+        if (_calendar==null || _feedCoordinator==null) return;
+        var last = new Dictionary<string,DateTimeOffset>();
+        var delay = TimeSpan.FromSeconds(5);
+        while (!token.IsCancellationRequested)
+        {
+            await Task.Delay(delay,_clock,token).ConfigureAwait(false);
+            delay = TimeSpan.FromSeconds(5);
+            var config = Volatile.Read(ref _settings);
+            if (config.Analysis is not { } analysis || !IsAnalysisCurrent(config)) continue;
+            var now = _clock.GetUtcNow();
+            bool Quiet() => IsCurrent(config) && !analysis.Token.IsCancellationRequested &&
+                _analyzingAccounts.IsEmpty && _urgentProtection.IsEmpty &&
+                config.Accounts.All(a=>a.Market=="Stock" && !StockScanAllowed(_clock.GetUtcNow()) ||
+                    _analyzed.TryGetValue(a.Key,out var at) &&
+                    StockAnalysisPolicy.NextScan(a.Market,at)>_clock.GetUtcNow().AddSeconds(8));
+            try
+            {
+                if (!Quiet()) continue;
+                var pool = config.Accounts.SelectMany(account=>_feedCoordinator.AnalysisTargets(account.Market))
+                    .Where(i=>!IsManual(i) && (i.Market!="Stock" || StockScanAllowed(now,false)))
+                    .DistinctBy(i=>i.Id).ToArray();
+                foreach (var old in last.Where(x=>now-x.Value>TimeSpan.FromMinutes(10)).ToArray()) last.Remove(old.Key);
+                bool Held(SupervisorInstrument i) => config.Accounts.Any(a=>a.Market==i.Market &&
+                    _lastAccountStates.TryGetValue(a.Key,out var s) && (s.Positions.ContainsKey(i.Symbol) ||
+                        s.Orders.Any(o=>o.Symbol==i.Symbol && o.Remaining>0)));
+                var item = pool.Where(i=>now-last.GetValueOrDefault(i.Id)>=TimeSpan.FromSeconds(55))
+                    .OrderBy(i=>last.GetValueOrDefault(i.Id)).ThenByDescending(Held).ThenBy(i=>i.Id,StringComparer.Ordinal)
+                    .FirstOrDefault();
+                if (item==null) continue;
+                last[item.Id]=now;
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(token,analysis.Token);
+                stop.CancelAfter(TimeSpan.FromSeconds(5));
+                bool Current() => Quiet() && !IsManual(item) && _broker.Epoch==_calendar.Epoch &&
+                    (item.Market!="Stock" || StockScanAllowed(_clock.GetUtcNow(),false));
+                delay = await _calendar.RotateMinuteAsync(item,Current,stop.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                delay = TimeSpan.FromSeconds(20);
+                System.Diagnostics.Trace.TraceWarning("분봉 순환 보류 {0}",ex.GetType().Name);
+            }
+        }
+    }
+
     private async Task AnalysisLoopAsync(CancellationToken token)
     {
         var running = new Dictionary<string, Task>();
@@ -669,7 +718,13 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         async Task RunAccountAsync(Settings settings, SupervisorAccount account, SupervisorUniverse scan)
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, settings.Analysis!.Token);
-            try { await AnalyzeAsync(settings, account, scan, linked.Token).ConfigureAwait(false); }
+            try
+            {
+                if (account.Market=="OFuture" && settings.Accounts.Any(a=>a.Market=="Stock") &&
+                    _analyzingAccounts.Count>0 && _calendar!=null)
+                    await Task.Delay(TimeSpan.FromSeconds(3),_clock,linked.Token).ConfigureAwait(false);
+                if (IsAnalysisCurrent(settings)) await AnalyzeAsync(settings, account, scan, linked.Token).ConfigureAwait(false);
+            }
             catch (OperationCanceledException) when (linked.IsCancellationRequested) { }
             catch (Exception ex) { Report($"{account.Market} 정기 분석", ex); }
         }
@@ -725,7 +780,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                                     .OrderBy(i => i.Id,StringComparer.Ordinal).Take(5);
                                 _feedCoordinator?.Explore(scalpMarkets,nearLimit.Concat(
                                     MarketFeedCoordinator.RankCandidates(universe.Candidates)));
-                                foreach (var account in due)
+                                foreach (var account in due.OrderBy(a=>a.Market=="Stock" ? 0 : 1))
                                 {
                                     if (!IsAnalysisCurrent(config)) break;
                                     if (account.Market=="Stock" && !StockScanAllowed(_clock.GetUtcNow())) continue;
@@ -980,6 +1035,8 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                     ? await _broker.ReadPastOrdersAsync(state,date,budget.Token).ConfigureAwait(false) : state.Orders;
                 if (!_accounts.IsCurrent(state)) return;
                 SupervisorBrokerOrder[]? previous = null;
+                var start = group.Min(o => SupervisorOrderRules.ExecutionStart(o,date));
+                FutureExecution[]? executions = null;
                 foreach (var local in group.Except(held))
                 {
                     if (date == state.TradeDay) continue;
@@ -991,12 +1048,22 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                         if (!_accounts.IsCurrent(state)) return;
                         result = SupervisorOrderRules.RecoverOvernightCancellation(local,state,date,history,previous);
                     }
+                    if (result != local) { Save(result); continue; }
+                    var ledger = history.Concat(previous ?? []).ToArray();
+                    var matches = ledger.Count(o=>o.Symbol==SupervisorOrderRules.FutureSymbol(local) &&
+                        o.Number.TrimStart('0')==local.BrokerNumber!.TrimStart('0'));
+                    var reason = "종결 수량·시각 확인 대기";
+                    if (local.Opening && local.QuantityBeforeScalpOrder==0)
+                    {
+                        executions ??= await _broker.ReadFutureExecutionsAsync(state,start,date,budget.Token).ConfigureAwait(false);
+                        if (!_accounts.IsCurrent(state)) return;
+                        result = SupervisorOrderRules.RecoverClosedEntry(local,state,date,executions,ledger,out reason);
+                    }
                     if (result != local) Save(result);
-                    else RiskLog(account,local.InstrumentId,$"과거 주문 {prior:yyyyMMdd}~{date:yyyyMMdd} · 종결 수량·시각 및 잔고 확인 대기");
+                    else RiskLog(account,local.InstrumentId,$"과거 주문 {prior:yyyyMMdd}~{date:yyyyMMdd} · 원장 일치 {matches}건 · {reason}");
                 }
                 if (held.Length == 0) continue;
-                var start = held.Min(o => SupervisorOrderRules.ExecutionStart(o,date));
-                var executions = await _broker.ReadFutureExecutionsAsync(state,start,date,budget.Token).ConfigureAwait(false);
+                executions ??= await _broker.ReadFutureExecutionsAsync(state,start,date,budget.Token).ConfigureAwait(false);
                 foreach (var local in held)
                 {
                     if (!_accounts.IsCurrent(state)) return;
@@ -1458,7 +1525,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         if (!config.Auto || assignment is null || strategy == null)
         {
             Publish(blocked ? "미체결 또는 접수 대사 대기" :
-                config.Auto && plan?.NeedsBarRefresh == true ? "관망 · 5분봉 보충 대상" :
+                config.Auto && plan?.NeedsBarRefresh == true ? "관망 · 전략 분봉 보충 대상" :
                 config.Auto ? "전략 선택 대기" :
                 config.Analysis is null ? "AI 분석 중지" : "분석 전용");
             return;
@@ -1841,6 +1908,8 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             }
 
             if (IsManual(instrument)) return Block("사용자 관심 목록에 등록되어 AI 운용 제외");
+            if (opening && assignment.StrategyId=="minute-breakout" && !_broker.CanSubmitScalp(account.Account,account.Epoch))
+                return Block("1분 거래량 돌파는 모의투자 전용");
             if (account.Incomplete || opening && account.EntryRestricted) return Block("계좌 평가액·잔고 확인 대기");
             if (account.ConnectionGeneration != _broker.ConnectionGeneration) return Block("통신 복구 후 계좌 재조회 필요");
             if (!IsCurrent(config) || !config.Auto) return Block("자동매매 설정 또는 로그인 변경");
