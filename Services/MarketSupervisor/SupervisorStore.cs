@@ -10,6 +10,9 @@ internal sealed record SupervisorSubmission(string AccountKey, string Instrument
 {
     public string? StrategyId { get; init; }
     public string? Horizon { get; init; }
+    public int? AutoSessions { get; init; }
+    public decimal? ProfitTarget { get; init; }
+    public DateTimeOffset? PlannedExit { get; init; }
     public string? SourceHash { get; init; }
     public DateTimeOffset? PlanIssuedAt { get; init; }
     public string? SignalId { get; init; }

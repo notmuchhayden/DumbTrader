@@ -6,9 +6,19 @@ namespace DumbTrader.Services;
 internal sealed record TradingProfile(string Style, string Horizon, Guid Revision)
 {
     public static readonly TradingProfile Default = new("균형형", "Auto", Guid.Empty);
+    // A null session count identifies an explicit user setting (including unresolved Auto).
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? HoldingSessions { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? TargetR { get; init; }
+    internal TradingProfile Requested => HoldingSessions==null ? this :
+        this with { Horizon="Auto",HoldingSessions=null,TargetR=null };
     internal bool Valid => SupervisorCodexSettings.Styles.Contains(Style) &&
+        (HoldingSessions==null ? TargetR==null : AutoHorizon.Valid(Horizon,HoldingSessions,TargetR)) &&
         Horizon != null && SupervisorCodexSettings.Horizons.ContainsKey(Horizon);
-    internal string Label => Valid ? SupervisorCodexSettings.Horizons[Horizon] : "설정 오류";
+    internal string Label => !Valid ? "설정 오류" : HoldingSessions==null ? SupervisorCodexSettings.Horizons[Horizon] :
+        "자동 → " + (Horizon switch { "Scalp"=>"단타 최대 5분", "Day"=>"당일 세션", _=>$"스윙 최대 {HoldingSessions}거래일" }) +
+        (TargetR is { } r ? $" · 목표 {r:G4}R" : "");
     internal string Description => $"{Style} · {Label}";
 
     internal string Instructions => $"투자 기간은 {Label}이다. Strategies 목록에 있는 전략만 선택한다. " +
@@ -21,10 +31,11 @@ internal sealed record TradingProfile(string Style, string Horizon, Guid Revisio
                 "적합한 전략이 없으면 watch, 기존 보유는 hold로 둔다. 국내주식 short는 금지한다. 최종 신호·청산은 로컬 평가기에 맡긴다.  FeedContext는 배율 미확인 참고 원자료이므로 수치 계산·진입 근거로 사용하지 않는다.",
             "Day" => "해당 세션 내 청산 가능한 완성봉 전략만 고른다.",
             "Swing" => "만기와 이월 가능성을 확인한 추세 전략만 고른다.",
-            _ => "기존 완성봉 기준을 유지한다."
+            _ => AutoHorizon.Guide
         });
 
-    internal bool Allows(SupervisorStrategy strategy) => Valid && strategy.AllowedHorizons.Contains(Horizon)
+    internal bool Allows(SupervisorStrategy strategy) => Valid &&
+        (HoldingSessions!=null ? AutoHorizon.Choices(strategy).Contains(Horizon) : strategy.AllowedHorizons.Contains(Horizon))
         && (strategy.Trigger == "Realtime") == (Horizon == "Scalp");
 }
 

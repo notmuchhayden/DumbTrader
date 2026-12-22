@@ -507,7 +507,11 @@ internal sealed partial class MarketSupervisor
         if (_broker is IRealtimeSimulation simulation) return simulation.WindowFor(item, now);
         if (_calendar == null) return null;
         var sessions = item.Market == "Stock" ? _calendar.StockCalendar(now) : await _calendar.SessionsAsync(item,now,token);
-        return TradingWindow.Resolve(item,profile,sessions.Where(s => s.Source.StartsWith("calendar/open/")),now,Policy);
+        var allowBrokerDay=profile is { Horizon:"Day",HoldingSessions:1 } && item.Market=="OFuture" &&
+            !sessions.Any(s=>s.Source.StartsWith("calendar/")) &&
+            string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DUMBTRADER_MARKET_CALENDAR"));
+        return TradingWindow.Resolve(item,profile,sessions.Where(s => s.Source.StartsWith("calendar/open/") ||
+            allowBrokerDay && s.Source=="o3105"),now,Policy);
     }
 
     private void SyncWatches(Settings config, List<SupervisorInstrument> active)

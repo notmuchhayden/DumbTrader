@@ -15,6 +15,7 @@ internal static class SupervisorChecks
         var catalog = new SupervisorCatalog(Path.Combine(AppContext.BaseDirectory, "strategy", "supervisor"));
         var storePath = Path.Combine(folder, "supervisor.db");
         var store = new SupervisorStore(storePath);
+        await CheckAutoHorizonAsync(catalog,Path.Combine(folder,"auto-horizon.db"));
         await CheckAccountReadsAsync();
         await CheckFutureRecoveryAsync(Path.Combine(folder, "recovery.db"));
         await CheckSignalQualityAsync(catalog, store);
@@ -606,7 +607,7 @@ internal static class SupervisorChecks
             var entry = result.Single(row => row.Selection.InstrumentId == Broker.Equity.Id);
             Check(entry.Evidence.Any(row => row.Id == $"market/{Broker.Equity.Id}" && row.Data.Contains("\"quote\"")),
                 "the stored plan retains full market evidence");
-            Check(entry.Armed && entry.Selection.StrategyId == "trend-long" && entry.Evidence.Any(row => row.Data == "opened article"),
+            Check(entry.Armed && entry.Profile is { Horizon:"Swing",HoldingSessions:2 } && entry.Profile.Requested==saved.Profile("Stock") && entry.Selection.StrategyId == "trend-long" && entry.Evidence.Any(row => row.Data == "opened article"),
                 "Codex response uses catalog selection and fetched evidence");
             var (_, loggedSessions) = reasoningLog.Snapshot();
             Check(loggedSessions.Length == 1 && loggedSessions[0].Status == "완료", "reasoning log captures completed session");
@@ -859,7 +860,7 @@ internal static class SupervisorChecks
             StartDate = (string?)null, EndDate = (string?)null, Category = (string?)null,
             Selections = action == "finish" ? new SupervisorSelection[]
             {
-                new(entry, "buy", "trend-long", "가상 상승", semantic ? [$"market/{entry}", "source/fixture","market/data/2"] : [$"market/{entry}", "source/fixture"]),
+                new(entry, "buy", "trend-long", "가상 상승", semantic ? [$"market/{entry}", "source/fixture","market/data/2"] : [$"market/{entry}", "source/fixture"]) { Horizon="Swing",HoldingSessions=2 },
                 new("Stock/KOSPI/111111", "sell", "defensive", "가상 약세", [])
             } : null
         };
@@ -1259,7 +1260,7 @@ internal static class SupervisorChecks
         }
     }
 
-    private sealed class Broker : ISupervisorBroker
+    private class Broker : ISupervisorBroker
     {
         internal static readonly SupervisorAccount Stock = new("fixture-stock", "주식", "Stock") { Key = "stock" };
         internal static readonly SupervisorAccount Future = new("fixture-future", "선물", "OFuture") { Key = "future" };
@@ -1288,7 +1289,7 @@ internal static class SupervisorChecks
             return ReadAccountAsync(account, token);
         }
 
-        public Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account, CancellationToken token)
+        public virtual Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account, CancellationToken token)
         {
             Interlocked.Increment(ref AccountReads);
             if (PendingRead != null) return PendingRead.Task;
@@ -1328,7 +1329,7 @@ internal static class SupervisorChecks
             return quote with { BestBid=124.5m, BestAsk=125, BookReceivedAt=quote.ObservedAt, AskDepth=100, BidDepth=100 };
         }
 
-        public async Task<SupervisorQuote> ReadQuoteAsync(SupervisorInstrument instrument, int intervalMinutes, CancellationToken token)
+        public virtual async Task<SupervisorQuote> ReadQuoteAsync(SupervisorInstrument instrument, int intervalMinutes, CancellationToken token)
         {
             Interlocked.Increment(ref BookReads);
             await BookWait.WaitAsync(token);
@@ -1345,6 +1346,109 @@ internal static class SupervisorChecks
             Submissions.Enqueue((quote.Instrument.Id, order.Side, order.Quantity));
             return Task.FromResult(new SupervisorDispatch(true, "100"));
         }
+    }
+
+    private sealed class PeriodBroker(SupervisorStore journal) : Broker,IRealtimeSimulation
+    {
+        public TradingWindow? WindowFor(SupervisorInstrument item,DateTimeOffset now) =>
+            new("20261215",now.AddHours(-1),now.AddHours(1),now.AddDays(2),now.AddHours(2));
+
+        public override async Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account,CancellationToken token)
+        {
+            var snapshot=await base.ReadAccountAsync(account,token);
+            if (journal.LastOrder(account.Key,Equity.Id) is not {Opening:true,BrokerNumber:"100"} row) return snapshot;
+            var qty=row.Order.Quantity;
+            return snapshot with
+            {
+                Positions=new Dictionary<string,SupervisorPosition>{{Equity.Symbol,new(Equity.Symbol,qty,0,qty,row.Order.LimitPrice)}},
+                Orders=[new(Equity.Symbol,"100",row.Order.Side,qty,row.Order.LimitPrice,0,row.At){Executed=qty}]
+            };
+        }
+
+        public override async Task<SupervisorQuote> ReadQuoteAsync(SupervisorInstrument item,int intervalMinutes,CancellationToken token)
+        {
+            var quote=await base.ReadQuoteAsync(item,intervalMinutes,token);
+            return journal.LastOrder(Stock.Key,Equity.Id) is {Opening:true,ProfitTarget:decimal target}
+                ? quote with {LastPrice=target,BestBid=target,BestAsk=target+1} : quote;
+        }
+    }
+
+    private sealed class PeriodAnalyst(SupervisorCatalog catalog,TimeProvider clock) : ISupervisorAnalyst
+    {
+        public Task<SupervisorPlan[]> PlanAsync(SupervisorAccountState account,SupervisorUniverse universe,CancellationToken token)
+        {
+            var now=clock.GetUtcNow();
+            var selection=new SupervisorSelection(Broker.Equity.Id,"buy","trend-long","상승 추세",[])
+                { Horizon="Swing",HoldingSessions=3,TargetR=2 };
+            var profile=AutoHorizon.Resolve(TradingProfile.Default,selection);
+            return Task.FromResult<SupervisorPlan[]>([new(account.Account.Key,selection,now,now.AddMinutes(10),[])
+                { Profile=profile,PolicyHash=catalog.PolicyHash(catalog.Strategies["trend-long"],profile) }]);
+        }
+    }
+
+    private static async Task CheckAutoHorizonAsync(SupervisorCatalog catalog,string path)
+    {
+        var at=new DateTimeOffset(2026,12,22,10,0,0,TimeSpan.FromHours(9));
+        var stock=Broker.Equity;
+        var id=stock.Id;
+        var profile=TradingProfile.Default with { Revision=Guid.NewGuid() };
+        var universe=new SupervisorUniverse(new Dictionary<string,SupervisorInstrument>{{id,stock}},[new(stock,1000,2,100)],"fixture");
+        var account=new SupervisorAccountState(Broker.Stock,1,at,new Dictionary<string,SupervisorPosition>(),[]);
+        var proof=new SupervisorEvidence("market/"+id,"test",null,null,at,"ok"){InstrumentId=id,SupportsEntry=true};
+        var choices=catalog.Eligible("Stock",profile).Concat(RealtimeStrategies.All).ToDictionary(s=>s.Id);
+        bool Accept(SupervisorSelection selection)=>CodexSupervisorAnalyst.ValidateSelections([selection],account,universe,[id],
+            new(){{proof.Id,proof}},choices,profile,[],[],out var picks)==null && picks.Length==1;
+        var pick=new SupervisorSelection(id,"buy","trend-long","상승 추세",[proof.Id])
+            { Horizon="Swing",HoldingSessions=3,TargetR=2 };
+        var day=pick with { StrategyId="vwap-reclaim",Horizon="Day",HoldingSessions=1 };
+        var scalp=pick with { StrategyId=RealtimeStrategies.Id,Horizon="Scalp",HoldingSessions=0,TargetR=null };
+        Check(Accept(pick) && Accept(day) && Accept(scalp) && !Accept(pick with {HoldingSessions=11}) &&
+            !Accept(day with {StrategyId="trend-long"}) && !Accept(scalp with { TargetR=1 }) &&
+            !Accept(pick with {Horizon=null}) && !Accept(pick with {TargetR=6}),"automatic period and strategy validation");
+        var swing=AutoHorizon.Resolve(profile,pick);
+        Check(swing.Requested==profile && swing.Requested!=profile with { Revision=Guid.NewGuid() } &&
+            AutoHorizon.Resolve(profile with {Horizon="Day"},pick).Horizon=="Day","manual setting and generation");
+        var policy=ScalpingPolicy.Observation;
+        var first=new TradingSession("KRX","20261222",at.AddHours(-1),at.AddHours(2),"calendar/open/test",at);
+        var segment=first with {StartUtc=at.AddHours(3),EndUtc=at.AddHours(5)};
+        var second=first with {TradingDay="20261223",StartUtc=at.AddHours(23),EndUtc=at.AddHours(29)};
+        var closed=first with {TradingDay="20261224",StartUtc=at.AddDays(2),EndUtc=at.AddDays(2)};
+        var last=first with {TradingDay="20261228",StartUtc=at.AddDays(6).AddHours(-1),EndUtc=at.AddDays(6).AddHours(5)};
+        TradingSession[] calendar=[first,segment,second,closed,last];
+        var window=TradingWindow.Resolve(stock,swing,calendar,at,policy);
+        Check(window?.Flatten==last.EndUtc-policy.FlattenBeforeClose && AutoHorizon.Available(calendar,at)==3 &&
+            TradingWindow.Resolve(stock,swing,calendar[..^1],at,policy)==null &&
+            TradingWindow.Resolve(stock,AutoHorizon.Resolve(profile,day),calendar,at,policy)?.Flatten==first.EndUtc-policy.FlattenBeforeClose,
+            "session breaks, closures, date horizon and missing calendar");
+        var order=new SupervisorScriptOrder(SupervisorOrderSide.Buy,1,1000){StopLossPrice=990};
+        var target=AutoHorizon.Target(swing,order,1);
+        var shortTarget=AutoHorizon.Target(swing,order with {Side=SupervisorOrderSide.Sell,StopLossPrice=1010},1);
+        var book=new SupervisorQuote(stock,at,1021,1,"KRW",0,0,[]){BestBid=1020,BestAsk=1021,BookObservedAt=at};
+        var longPosition=new SupervisorPosition("s",1,0,1,1000);
+        Check(target==1020 && shortTarget==980 && AutoHorizon.Reached(target,longPosition,book,at) &&
+            !AutoHorizon.Reached(target,longPosition,book with {BestBid=1019},at) &&
+            !AutoHorizon.Reached(target,longPosition,book,at.AddSeconds(6)) &&
+            AutoHorizon.Reached(shortTarget,new("s",0,1,0,1000),book with {BestBid=979,BestAsk=980},at) &&
+            AutoHorizon.Target(swing,order with {StopLossPrice=1001},1)==null,"directional risk multiple");
+        var strategy=choices[pick.StrategyId!];
+        var assignment=await catalog.AssignAsync("a",id,strategy,at,default);
+        var saved=assignment with { Profile=swing,ProfitTarget=target,ExitBy=window!.Flatten,PolicyHash=catalog.PolicyHash(strategy,swing) };
+        new SupervisorStore(path).Assign(saved);
+        Check(new SupervisorStore(path).Assignments("a").Single()==saved &&
+            catalog.PolicyHash(strategy,swing with {HoldingSessions=2})!=saved.PolicyHash,"restart retains timing and policy hash");
+        var clock=new TradingHoursClock();
+        var journal=new SupervisorStore(path+".execution");
+        var broker=new PeriodBroker(journal){AccountClock=clock};
+        await using var supervisor=new MarketSupervisor(broker,new PeriodAnalyst(catalog,clock),journal,catalog,clock,new LoggingService());
+        supervisor.Configure([Broker.Stock],true);
+        supervisor.Start();
+        for(int i=0;i<300 && broker.Submissions.Count<2;i++) await Task.Delay(100);
+        var exit=journal.LastOrder(Broker.Stock.Key,id);
+        Check(broker.Submissions.Select(x=>x.Side).SequenceEqual([SupervisorOrderSide.Buy,SupervisorOrderSide.Sell]) &&
+            exit is { Opening:false,Horizon:"Swing",AutoSessions:3,ProfitTarget:>125,Order.Tag:"profit-target" } &&
+            exit.PlannedExit==journal.Assignments(Broker.Stock.Key).Single().ExitBy,
+            "auto entry and target exit: "+string.Join(",",supervisor.GetStatus().Select(s=>s.State)));
+        Console.WriteLine("Automatic per-symbol periods, calendar, targets, strategy constraints and restart passed.");
     }
 
     private static void CheckStopPolicies(string folder)

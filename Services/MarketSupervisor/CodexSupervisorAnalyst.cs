@@ -25,10 +25,23 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
         .Replace("\"QueryId\":{\"type\":[\"string\",\"null\"]},\"Version\":{\"type\":[\"string\",\"null\"]},","")
         .Replace("\"QueryId\",\"Version\",","");
     private static readonly string FinishSchema = CreateFinishSchema();
-    private static string ForProfile(string schema, TradingProfile profile) =>
-        profile.Horizon == "Scalp" ? schema.Replace(
+    internal static string ForProfile(string schema, TradingProfile profile)
+    {
+        if (profile.Horizon=="Auto")
+        {
+            var root=System.Text.Json.Nodes.JsonNode.Parse(schema)!;
+            var item=root["properties"]!["Selections"]!["items"]!;
+            var fields=item["properties"]!;
+            fields["Horizon"]=System.Text.Json.Nodes.JsonNode.Parse("""{"type":["string","null"],"enum":["Scalp","Day","Swing",null]}""");
+            fields["HoldingSessions"]=System.Text.Json.Nodes.JsonNode.Parse("""{"type":["integer","null"],"minimum":0,"maximum":10}""");
+            fields["TargetR"]=System.Text.Json.Nodes.JsonNode.Parse("""{"type":["number","null"],"minimum":1,"maximum":5}""");
+            foreach(var key in new[]{"Horizon","HoldingSessions","TargetR"}) item["required"]!.AsArray().Add(key);
+            return root.ToJsonString();
+        }
+        return profile.Horizon == "Scalp" ? schema.Replace(
             """["buy","sell","short","hold","watch"]""",
             """["monitor_long","monitor_short","hold","watch"]""", StringComparison.Ordinal) : schema;
+    }
     internal static string EvidenceSchema(string schema,IEnumerable<string> allowed)
     {
         var keys=allowed.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
@@ -119,7 +132,11 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
         var schema = ForProfile(semantic ? MarketSchema : Schema, profile);
         var finishSchema = ForProfile(FinishSchema, profile);
         if (!profile.Valid) throw new InvalidOperationException("시장별 매매 성향과 투자 기간을 확인하세요.");
+        var automatic=profile.Horizon=="Auto";
+        var demo=string.Equals(_tools.Service?.EnvironmentId,ViewModels.LoginViewModel.DemoServer.Host,StringComparison.OrdinalIgnoreCase);
+        var assigned=automatic ? store.Assignments(account.Account.Key).ToDictionary(a=>a.InstrumentId) : new Dictionary<string,SupervisorAssignment>();
         var eligible = strategies.Eligible(market, profile)
+            .Concat(automatic && demo ? strategies.Eligible(market,profile with {Horizon="Scalp"}) : [])
             .Where(s=>s.Id!="minute-breakout" || string.Equals(_tools.Service?.EnvironmentId,
                 ViewModels.LoginViewModel.DemoServer.Host,StringComparison.OrdinalIgnoreCase)).ToDictionary(s => s.Id);
         var rules = new Dictionary<string,RealtimeRule>();
@@ -182,7 +199,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
 
         var stockBars = regular && market == "Stock" && profile.Horizon != "Scalp";
         var priorPlans = market=="Stock" && profile.Horizon!="Scalp" ? store.Plans(account.Account.Key)
-            .Where(p => (p.Profile ?? TradingProfile.Default) == profile).ToArray() : [];
+            .Where(p => (p.Profile ?? TradingProfile.Default).Requested == profile).ToArray() : [];
         var revisit = StockAnalysisPolicy.Revisit(stockBars ? priorPlans : [], began, marketCandidates);
         var sliceReviews = new Dictionary<string,StockSlice.Review>();
         if (market=="Stock" && profile.Horizon!="Scalp")
@@ -642,9 +659,23 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                     }
                     // Freeze the exact bars shown to this round, including for its later refresh decision.
                     var shownBars = idsForCall.ToDictionary(id => id,id => prepared.GetValueOrDefault(id));
+                    var maxSessions=new Dictionary<string,int>();
+                    if (automatic && _tools.Service is { } calendarData)
+                    {
+                        foreach(var id in idsForCall)
+                        {
+                            var item=universe.Instruments[id];
+                            var sessions=market=="Stock" ? calendarData.StockCalendar(promptAt) :
+                                await calendarData.SessionsAsync(item,promptAt,token).ConfigureAwait(false);
+                            maxSessions[id]=AutoHorizon.Available(sessions,promptAt);
+                        }
+                    }
                     var candidates = idsForCall.Select(id => universe.Instruments[id]).Select(row => new
                     {
                         row.Id, row.Name, row.Exchange, row.ContractMonth, row.IsEtf,
+                        MaxSwingSessions=maxSessions.GetValueOrDefault(row.Id),
+                        ExistingPolicy=assigned.TryGetValue(row.Id,out var held) && account.Positions.ContainsKey(row.Symbol)
+                            ? new { held.StrategyId,Period=held.Profile?.Label,held.ExitBy,held.ProfitTarget } : null,
                         Quote = movers.GetValueOrDefault(row.Id),
                         BlockedBuyStrategies = universe.Candidates.FirstOrDefault(c => c.Instrument.Id == row.Id)?.ChangePercent >= 15
                             ? BreakoutStrategies : market == "Stock" && StockAnalysisPolicy.OpeningExpired(promptAt)
@@ -652,7 +683,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                         Reevaluate = revisit.Contains(row.Id),
                         UsableIntervals = shownBars.GetValueOrDefault(row.Id)?.Where(b=>b.UsableAt(promptAt))
                             .Select(b=>b.Minutes).ToArray() ?? [],
-                        FeedContext = profile.Horizon == "Scalp" ? universe.FeedContextFor?.Invoke(row,promptAt) : null,
+                        FeedContext = profile.Horizon == "Scalp" || automatic && demo ? universe.FeedContextFor?.Invoke(row,promptAt) : null,
                         OrderBook = books.GetValueOrDefault(row.Id)?.Describe(promptAt),
                         PreparedBars = shownBars.GetValueOrDefault(row.Id)?.Select(b => new
                         {
@@ -668,8 +699,8 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                     }).ToArray();
 
                     var guide = profile.Horizon == "Auto" ? """
-                           - Regime이 Weakness/TrendDown으로 전환됐거나 악재 공시·뉴스가 확인되면 즉시 sell + defensive 전략으로 보호 청산한다.
-                           - 보유 포지션이 충분한 수익권에 안착했고 단기 과열·고점권에 근접했다면 hold(또는 sell) + profit-lock으로 수익 반납을 방어한다.
+                           - ExistingPolicy가 있는 보유분은 최초 기한·손절·전략을 유지한다. 허용된 분할 매수 재평가 외에는 hold로 두고 약세·악재·과열 위험을 Reason에 명시한다.
+                           - 기존 정책이 없는 보유분에 한해 약세·악재 시 defensive, 수익권 과열 시 profit-lock으로 보호 관리를 검토한다.
                            - 상승 추세·눌림목이 유효하면 보유 관리를 지원하는 전략(hold 또는 기존 전략)을 유지한다.
                            - 아래 진입 전략의 보유 관리 시 최초 신호가 사라졌다는 이유만으로 전략을 변경하지 않는다. 해당 방향의 ExitRule과 보호선을 우선 확인하고 신규 반대 방향으로 바로 전환하지 않는다.
                         3. 국면(Regime) × 전략(Strategies) 정밀 매칭 (AvoidWhen 엄수):
@@ -733,7 +764,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                         """.Replace("{DIRECTION_GUIDE}", profile.Horizon == "Scalp"
                             ? "Direction은 monitor_long(롱 감시), monitor_short(해외선물 숏 감시), hold(보유 관리), watch(미배정)만 허용한다. 아래 buy/short 제한과 근거 요건은 각각 롱/숏 감시에 그대로 적용한다. Rationale.Hypothesis는 감시 방향에 따라 buy/short를 쓴다."
                             : "buy와 short는 각각 매수·해외선물 매도 조건 감시 배정이다. sell은 보유 축소·청산 우선, hold는 보유 관리, watch는 관망이다. " +
-                              "성향별 근거 요건과 시장·시간·호가·금지 조건을 먼저 적용한다. 국면과 전략 적합성이 충분하면 최종 신호만 미발생한 종목은 해당 전략을 배정하고 Reason에 대기 조건을 적는다. 실제 진입은 로컬 실행기가 완성봉을 검사한다. " +
+                              "성향별 근거 요건과 시장·시간·호가·금지 조건을 먼저 적용한다. 국면과 전략 적합성이 충분하면 최종 신호만 미발생한 종목은 해당 전략을 배정하고 Reason에 대기 조건을 적는다. 실제 진입은 로컬 실행기가 전략에 따라 완성봉 또는 실시간 신호를 검사한다. " +
                               "체결·호가 정보만으로 완성봉 전략의 실행을 승인하지 않는다. 자료 부족으로 적합성을 검증할 수 없으면 watch로 두고 근거가 있는 경우에만 Recheck를 작성한다. Reevaluate 대상도 최신 근거로 다시 판단한다.")
                             .Replace("{SLICE_GUIDE}",sliceReviews.Count==0 ? "" : """
                            - 국내주식 SliceReview는 이전 분할 주문의 관측 요약이다. FilledPercent는 목표 대비 체결 비중이며 매수 근거가 아니다. 소량 체결만으로 유동성이나 추가 체결을 가정하지 않는다.
@@ -744,7 +775,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                         "\n" + preferences.StyleInstructions(market) + "\n" + profile.Instructions + "\n" + JsonSerializer.Serialize(new
                         {
                             // Stable catalog first, then shared context, batch data and round-specific results.
-                            market, Strategies = catalog, Universe = universe.Status, RecentExperiments = recentExperiments,
+                            market, Strategies = catalog, AutoChoices=automatic ? catalog.ToDictionary(s=>s.Id,AutoHorizon.Choices) : null, Universe = universe.Status, RecentExperiments = recentExperiments,
                             ReviewContext = universe.ReviewContext, ObservedAt = account.ObservedAt,
                             LocalTimeKst = kstTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), AccountFunds = account.Funds,
                             Candidates = candidates,
@@ -818,7 +849,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                         foreach (var pick in step.Selections!)
                         {
                             var id = pick.InstrumentId;
-                            var until = StockAnalysisPolicy.Expiry(market, profile, pick, began, expires);
+                            var until = StockAnalysisPolicy.Expiry(market, AutoHorizon.Resolve(profile,pick), pick, began, expires);
                             var selection = pick;
                             if (until <= clock.GetUtcNow() || warmUntil.HasValue && pick.Direction == "buy")
                             {
@@ -830,17 +861,20 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                             if (selection is { StrategyId:"minute-breakout", Direction:"buy" } &&
                                 shownBars.GetValueOrDefault(id)?.Any(b=>b.ShortReady && b.UsableAt(clock.GetUtcNow()))!=true)
                                 selection=new(id,"watch",null,"1분 거래량 돌파 · 최신 연속 11봉 대기",pick.EvidenceIds);
+                            var execution=AutoHorizon.Resolve(profile,selection);
+                            if (execution.HoldingSessions!=null)
+                                selection=selection with { Reason=$"[{execution.Label}] {selection.Reason}" };
                             var rule = rules.GetValueOrDefault(selection.StrategyId ?? "");
                             decisions.Add(id, new SupervisorPlan(account.Account.Key, selection, began, until,
                                 selection.EvidenceIds.Select(key => evidence[key]).ToArray())
                             {
-                                Profile = profile,
+                                Profile = execution,
                                 NeedsBarRefresh = stockBars && semantic && selection.Direction == "watch" &&
                                     shownBars.GetValueOrDefault(id)?.Any(b => b.UsableAt(dataCutoff) &&
                                         catalog.Any(s=>s.IntervalMinutes==b.Minutes && s.Trigger=="ClosedBar" &&
                                             (s.Id=="minute-breakout" ? b.ShortReady : b.Complete))) != true,
                                 RealtimeSource = rule?.Source,
-                                PolicyHash = selection.StrategyId is { } sid ? strategies.PolicyHash(eligible[sid], profile,rule?.Source) : null,
+                                PolicyHash = selection.StrategyId is { } sid ? strategies.PolicyHash(eligible[sid], execution,rule?.Source) : null,
                                 RuleStrategyId = regimes.GetValueOrDefault(id)?.RecommendedStrategies.FirstOrDefault(),
                                 AnalysisSessionId = sessionId,
                                 DataCutoffUtc = dataCutoff
@@ -901,7 +935,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                                 market == "Stock" ? settings.StockCosts : settings.Costs,
                                 Arm(basicPicks[i.Id].Pick, basicPicks[i.Id].At), Arm(decisions[i.Id].Selection, finished))
                             {
-                                TradingStyle = profile.Style, InvestmentHorizon = profile.Label,
+                                TradingStyle = profile.Style, InvestmentHorizon = decisions[i.Id].Profile?.Label ?? profile.Label,
                                 BookQuality = preAnalysisQuality.GetValueOrDefault(i.Id) ?? "미기록"
                             }));
                         }
@@ -1274,6 +1308,9 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                 !p.EvidenceIds.Any(id => evidence[id].InstrumentId == target.Id && evidence[id].SupportsEntry))
                 return at + "해당 종목의 SupportsEntry=true 근거 필요 · EvidenceIds=[" +
                     string.Join(", ", p.EvidenceIds.Select(id => $"{LogId(id)}(종목={LogId(evidence[id].InstrumentId)}, SupportsEntry={evidence[id].SupportsEntry})")) + "]";
+            if ((profile.Horizon!="Auto" || p.Direction is not ("buy" or "short")) &&
+                (p.Horizon!=null || p.HoldingSessions!=null || p.TargetR!=null))
+                return at+"신규 자동 진입 외에는 Horizon, HoldingSessions, TargetR을 null로 둡니다.";
             if (p.StrategyId is null)
             {
                 if (p.Direction is not ("hold" or "watch")) return at + "StrategyId 누락";
@@ -1282,6 +1319,10 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
             at += $"StrategyId={LogId(p.StrategyId)} · ";
             if (p.Direction == "watch") return at + "watch에서는 StrategyId가 null이어야 합니다.";
             if (!eligible.TryGetValue(p.StrategyId, out var active)) return at + "미등록 전략 또는 투자 기간 불일치";
+            if (profile.Horizon=="Auto" && p.Direction is "buy" or "short" &&
+                (!AutoHorizon.Valid(p.Horizon,p.HoldingSessions,p.TargetR) ||
+                 !AutoHorizon.Choices(active).Contains(p.Horizon)))
+                return at+"자동 기간·전략 불일치. AutoChoices와 HoldingSessions(Scalp 0, Day 1, Swing 2~10), TargetR을 확인하세요.";
             if (p.Direction is "buy" or "short" && universe.Candidates.FirstOrDefault(c => c.Instrument.Id == target.Id) is { } candidate)
             {
                 if (candidate.BestBid is > 0 && candidate.BestAsk is > 0 &&

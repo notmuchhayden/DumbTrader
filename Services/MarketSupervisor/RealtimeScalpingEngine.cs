@@ -313,10 +313,12 @@ internal sealed record TradingWindow(string Session, DateTimeOffset Start, DateT
         var last = first;
         if (profile.Horizon == "Swing")
         {
-            // Only extend over a documented next trading day.
-            var next = known.FirstOrDefault(s => s.TradingDay != first.TradingDay && s.StartUtc >= first.EndUtc);
-            if (next == null) return null;
-            last = known.Last(s => s.TradingDay == next.TradingDay);
+            // Count trading days, never segments (e.g. a lunch break) or calendar days.
+            var count=profile.HoldingSessions ?? 2;
+            var days=known.Select(s=>s.TradingDay).Distinct().Take(count).ToArray();
+            if (days.Length!=count) return null;
+            last=known.Last(s=>s.TradingDay==days[^1]);
+            if (last.StartUtc<first.EndUtc) return null;
         }
         if (item.Market == "OFuture" && (item.MasterTick <= 0 || item.Margin <= 0 ||
             item.TickValue <= 0 || item.ContractMonth == null || MarketTime.FutureZone(item.Exchange) == null)) return null;

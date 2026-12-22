@@ -149,6 +149,9 @@ internal sealed record SupervisorStrategy(string Id, string File, string Label, 
 internal sealed record SupervisorSelection(string InstrumentId, string Direction, string? StrategyId,
     string Reason, string[] EvidenceIds)
 {
+    public string? Horizon { get; init; }
+    public int? HoldingSessions { get; init; }
+    public decimal? TargetR { get; init; }
     public RecheckCondition? Recheck { get; init; }
     public SupervisorRationale? Rationale { get; init; }
 }
@@ -198,6 +201,7 @@ internal sealed record SupervisorAssignment(string AccountKey, string Instrument
     public TradingProfile? Profile { get; init; }
     public string? PolicyHash { get; init; }
     public string? ScalpTradeId { get; init; }
+    public decimal? ProfitTarget { get; init; }
     public decimal? EntryLevel { get; init; }
     public DateTimeOffset? FirstFill { get; init; }
     public DateTimeOffset? ExitBy { get; init; }
