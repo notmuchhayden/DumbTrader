@@ -24,14 +24,35 @@ internal sealed record StockDepth(long Epoch, DateTimeOffset? ObservedAt, DateTi
 internal sealed record StockSlice(int Number, long Target, long Before, long Quantity, long VolumeLimit)
 {
     internal long Cumulative => Before + Quantity;
+    internal decimal? FilledPercent(long filled) => Target>0 && filled>=0 && filled<=Quantity
+        ? Math.Round(100m*(Before+filled)/Target,2) : null;
+
+    internal sealed record Review(string Strategy, int Number, decimal FilledPercent, bool CanReassess);
+
+    // Supply only a bounded summary to the analyst. Order numbers, account IDs,
+    // quantities and the original target stay in the execution journal.
+    internal static Review? ReviewFor(SupervisorSubmission? order, SupervisorPlan? plan, long held,
+        bool pending, DateTimeOffset observed, DateTimeOffset now)
+    {
+        if (order is not { Opening:true, Slice: { Target:>0 } slice, StrategyId:{ } strategy } ||
+            order.At>observed || observed>now || MarketTime.KoreaDay(order.At)!=MarketTime.KoreaDay(now) ||
+            held<=0 || order.KnownFilled<0 || order.KnownFilled>slice.Quantity ||
+            slice.Before+order.KnownFilled!=held) return null;
+        var ready = !pending && plan is { Selection.Direction:"buy", NeedsBarRefresh:false } &&
+            plan.Selection.StrategyId==strategy && plan.ExpiresAt>now &&
+            order.AccountKey==plan.AccountKey && order.InstrumentId==plan.Selection.InstrumentId &&
+            CanContinue(order,held,plan.IssuedAt,strategy,now,plan.BuySince);
+        return new(strategy,slice.Number,slice.FilledPercent(order.KnownFilled)!.Value,ready);
+    }
 
     internal static bool CanContinue(SupervisorSubmission? previous, long held, DateTimeOffset issued,
-        string strategy, DateTimeOffset now) =>
+        string strategy, DateTimeOffset now, DateTimeOffset? buySince=null) =>
         previous is { State:"reconciled", Opening:true, Slice: { Number: 1 or 2 } slice } &&
         !string.IsNullOrWhiteSpace(previous.BrokerNumber) && previous.LastOrderIssue == null &&
         previous.Order.Side == SupervisorOrderSide.Buy && previous.KnownFilled == previous.Order.Quantity &&
         previous.Order.Quantity == slice.Quantity && slice.Cumulative == held && held > 0 && held < slice.Target &&
-        previous.PlanIssuedAt == issued && previous.StrategyId == strategy &&
+        previous.PlanIssuedAt is { } prior && prior >= (buySince ?? issued) && prior <= issued &&
+        issued <= now && previous.StrategyId == strategy &&
         MarketTime.KoreaDay(previous.At) == MarketTime.KoreaDay(now);
 
     internal static StockSlice? Create(long budget, StockDepth depth, SupervisorBar[] bars, int interval,

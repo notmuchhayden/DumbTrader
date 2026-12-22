@@ -86,6 +86,51 @@ internal sealed partial class MarketDataStore(IDbContextFactory<DumbTraderDbCont
                 """;
             db.Database.ExecuteSqlRaw(sql);
         }
+        UpgradeStockMinutes(db);
+    }
+
+    internal const string StockMinuteSpec = "regular/krx-close/v2";
+
+    // Keep v1 intact for rollback. Rebuild only closed t8412 samples, preserving
+    // original receipt, storage and revision order for as-of queries.
+    private static void UpgradeStockMinutes(DumbTraderDbContext db)
+    {
+        using var transaction = db.Database.BeginTransaction();
+        if (db.Database.ExecuteSqlRaw("INSERT OR IGNORE INTO MarketSchema VALUES(2)") == 1)
+        {
+            db.Database.ExecuteSqlRaw("""
+                INSERT OR IGNORE INTO MarketSeries(Environment,Target,Metric,Minutes,Spec)
+                SELECT Environment,Target,Metric,Minutes,{0} FROM MarketSeries
+                WHERE Target LIKE 'Stock/%' AND Metric='bars' AND Minutes IN (1,5,10) AND Spec='regular/v1';
+
+                WITH corrected AS (
+                    SELECT b.*, n.Id AS NewId, b.EventUtc-s.Minutes*600000000 AS StartTick
+                    FROM MarketBars b JOIN MarketSeries s ON b.SeriesId=s.Id
+                    JOIN MarketSeries n ON n.Target=s.Target AND n.Environment=s.Environment
+                      AND n.Metric=s.Metric AND n.Minutes=s.Minutes AND n.Spec={0}
+                    WHERE s.Spec='regular/v1' AND s.Target LIKE 'Stock/%' AND s.Metric='bars'
+                      AND s.Minutes IN (1,5,10) AND b.Source='t8412'
+                      AND b.EndUtc-b.EventUtc=s.Minutes*600000000
+                      AND b.EventUtc%864000000000 BETWEEN s.Minutes*600000000 AND 234000000000
+                      AND (b.ReceivedUtc IS NULL OR b.ReceivedUtc>=b.EventUtc)
+                ), stamps AS (
+                    SELECT *,strftime('%Y-%m-%dT%H:%M:%S+00:00',StartTick/10000000-62135596800,'unixepoch') AS OpenStamp,
+                        strftime('%Y-%m-%dT%H:%M:%S+00:00',EventUtc/10000000-62135596800,'unixepoch') AS CloseStamp
+                    FROM corrected
+                )
+                INSERT INTO MarketBars(SeriesId,EventUtc,EndUtc,ReceivedUtc,StoredUtc,Source,Fingerprint,Payload)
+                SELECT NewId,StartTick,EventUtc,ReceivedUtc,StoredUtc,Source,
+                    json_set(Fingerprint,'$.OpenUtc',OpenStamp,'$.ClosedUtc',CloseStamp),
+                    json_set(Payload,'$.OpenUtc',OpenStamp,'$.ClosedUtc',CloseStamp)
+                FROM stamps ORDER BY Revision;
+
+                INSERT OR IGNORE INTO MarketCoverage
+                SELECT SeriesId,EventUtc,EndUtc,'Observed',max(StoredUtc),NULL,NULL
+                FROM MarketBars JOIN MarketSeries ON SeriesId=Id WHERE Spec={0}
+                GROUP BY SeriesId,EventUtc,EndUtc;
+                """,StockMinuteSpec);
+        }
+        transaction.Commit();
     }
 
     internal static StoredSample Bar(SeriesKey key, MarketBar b) =>
@@ -239,7 +284,7 @@ internal sealed partial class MarketDataStore(IDbContextFactory<DumbTraderDbCont
         await db.Database.OpenConnectionAsync(token).ConfigureAwait(false);
         using var cmd = Command(db, """
             SELECT TradingDay,StartUtc,EndUtc,Source,ReceivedUtc FROM (
-              SELECT *, dense_rank() OVER (PARTITION BY TradingDay ORDER BY ReceivedUtc DESC,Target DESC) AS pos
+              SELECT *, dense_rank() OVER (PARTITION BY TradingDay ORDER BY (Target=$p2) DESC,ReceivedUtc DESC,Target DESC) AS pos
               FROM MarketSessions WHERE Target IN ($p0,$p2) AND ReceivedUtc <= $p1)
             WHERE pos=1 ORDER BY StartUtc DESC,ReceivedUtc DESC LIMIT 8192
             """, target, known.UtcTicks, calendar);

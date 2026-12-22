@@ -153,6 +153,39 @@ internal static class MarketDataChecks
                 db.Stocks.Add(new StockInfo { shcode=stock.Symbol,gubun="1" });
                 await db.SaveChangesAsync();
             }
+            var bell = new DateTimeOffset(2026,12,11,0,0,0,TimeSpan.Zero);
+            using var migrationDb = new SqliteConnection("Data Source=:memory:");
+            migrationDb.Open();
+            var migration = new OpenFactory(migrationDb);
+            using (var db = migration.CreateDbContext()) db.EnsureCreatedAndExtended();
+            var archive = new MarketDataStore(migration);
+            foreach (var width in new[] { 1,5,10 })
+            {
+                var label = bell.AddMinutes(width);
+                var time = $"09{width:00}00";
+                Check(LocalMarketReader.BrokerClose("t8412","20261211",time,width,MarketTime.Seoul)==label &&
+                    LocalMarketReader.BrokerClose("o3103","20261211",time,width,MarketTime.Seoul)==label.AddMinutes(width) &&
+                    LocalMarketReader.BrokerClose("t8412","20261211","090000",width,MarketTime.Seoul)==null,
+                    "KRX broker close label is distinct from future or feed open");
+                var oldKey = key with { Environment="migration", Minutes=width, Spec="regular/v1" };
+                await archive.SaveAsync([MarketDataStore.Bar(oldKey,new(label,label.AddMinutes(width),
+                    100,101,99,100,33,"t8412",friday))],friday,token);
+            }
+            using (var db = migration.CreateDbContext())
+            {
+                db.Database.ExecuteSqlRaw("DELETE FROM MarketSchema WHERE Version=2");
+                db.EnsureCreatedAndExtended();
+                db.EnsureCreatedAndExtended();
+                Check(db.Database.SqlQueryRaw<long>("SELECT count(*) AS Value FROM MarketBars").Single()==6,
+                    "migration preserves originals and does not duplicate on restart");
+            }
+            foreach (var width in new[] { 1,5,10 })
+            {
+                var migrated = await archive.ReadAsync<MarketBar>(key with { Environment="migration", Minutes=width },
+                    MarketTable.MarketBars,ctx,1,token);
+                Check(migrated.Single().Value is { } bar && bar.OpenUtc==bell && bar.ClosedUtc==bell.AddMinutes(width)
+                    && bar.ReceivedUtc==friday && bar.Volume==33,"v1 to v2 close and receipt");
+            }
             var snapshot = new CodexSupervisorAnalyst.BarSnapshot(5,21,friday,105,90,100,50,99,true,0);
             Check(snapshot.UsableAt(friday) && !(snapshot with { Complete=false, Count=7 }).UsableAt(friday) &&
                 !(snapshot with { Complete=false, LiveCount=1 }).UsableAt(friday) &&
@@ -198,6 +231,17 @@ internal static class MarketDataChecks
             await store.SaveAsync([],clock.Now,token,session:night);
             Check(MarketSessionResolver.LastClose(new(contract,5),friday,[night])==friday &&
                 MarketSessionResolver.LastClose(new(contract,5),clock.Now,[night])==night.EndUtc,"overnight session");
+            var hk = new SupervisorInstrument("OFuture/HKEX/HSIZ26@2026-12","OFuture","HSIZ26","fixture","HKEX","2026-12");
+            var outer = new TradingSession("local/"+hk.Id,"20261211",bell.AddHours(1),bell.AddHours(8),"o3105",bell);
+            await store.SaveAsync([],clock.Now,token,session:outer);
+            var hkHours = await service.SessionsAsync(hk,friday,token);
+            Check(hkHours.Length==2 && !hkHours.Any(s=>s.StartUtc<=bell.AddHours(4) && bell.AddHours(4)<s.EndUtc) &&
+                MarketSessionResolver.LastClose(new(hk,5),bell.AddHours(4.5),hkHours)==bell.AddHours(4),
+                "verified HKEX index lunch excluded from chart gaps");
+            await store.SaveAsync([],clock.Now,token,session:outer with { Target="calendar/"+hk.Id,
+                Source="calendar/open/test",EndUtc=bell.AddHours(3), ReceivedUtc=bell.AddMinutes(-1) });
+            Check((await service.SessionsAsync(hk,friday,token)) is [{ Source:"calendar/open/test" }],
+                "authoritative short session beats newer broad contract header");
             var corrected = rows[^1] with { ReceivedUtc=clock.Now, Close=101 };
             await store.SaveAsync([MarketDataStore.Bar(key,corrected)],clock.Now,token);
             await store.SaveAsync([MarketDataStore.Bar(key,corrected),MarketDataStore.Bar(key,rows[^1])],clock.Now,token);
@@ -485,7 +529,7 @@ internal static class MarketDataChecks
                 sent.Query.Output["t8412OutBlock"]=[new(){ ["shcode"]=target.Symbol }];
                 sent.Query.RespondRows("t8412OutBlock1",Enumerable.Range(0,41).Select(i=>new Dictionary<string,string>
                 {
-                    ["date"]="20261211",["time"]=new TimeOnly(15,29).AddMinutes(-i).ToString("HHmmss"),
+                    ["date"]="20261211",["time"]=new TimeOnly(15,30).AddMinutes(-i).ToString("HHmmss"),
                     ["open"]="100",["high"]="103",["low"]="99",["close"]="101",["jdiff_vol"]="4"
                 }).ToArray());
             }).Task;
@@ -619,7 +663,7 @@ internal static class MarketDataChecks
                 page1.Query.Output["t8412OutBlock"]=[new(){ ["shcode"]=paired.Symbol }];
                 page1.Query.RespondRows("t8412OutBlock1",Enumerable.Range(0,110).Select(i=>new Dictionary<string,string>
                 {
-                    ["date"]="20261211",["time"]=new TimeOnly(15,29).AddMinutes(-i).ToString("HHmmss"),
+                    ["date"]="20261211",["time"]=new TimeOnly(15,30).AddMinutes(-i).ToString("HHmmss"),
                     ["open"]="100",["high"]="103",["low"]="99",["close"]="101",["jdiff_vol"]="4"
                 }).ToArray());
             }).Task;
@@ -653,6 +697,9 @@ internal static class MarketDataChecks
             journal.Dispose();
             var lines = logs.GetFiles("chart-*.jsonl").SelectMany(f=>File.ReadLines(f.FullName)).ToArray();
             var events = lines.Select(line=>System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(line)).ToArray();
+            if (!events.Any(e=>e.GetProperty("action").GetString()=="analysis_window" &&
+                e.GetProperty("coverage").GetString()=="Complete" && e.GetProperty("rows").GetInt32()==21))
+                throw new Exception("candidate coverage must include complete five-minute windows");
             var pairEvents = events.Where(e=>e.GetProperty("groupId").GetString()==pairId.ToString() &&
                 e.GetProperty("action").GetString()!="analysis_result").ToArray();
             if (!events.Any(e=>e.GetProperty("groupId").GetString()==pairId.ToString() &&
@@ -709,7 +756,7 @@ internal static class MarketDataChecks
             request.Query.Output["t8412OutBlock"]=[new(){ ["shcode"]=partial.Symbol }];
             request.Query.RespondRows("t8412OutBlock1",Enumerable.Range(0,110).Select(i=>new Dictionary<string,string>
             {
-                ["date"]="20261211",["time"]=new TimeOnly(15,29).AddMinutes(-i).ToString("HHmmss"),
+                ["date"]="20261211",["time"]=new TimeOnly(15,30).AddMinutes(-i).ToString("HHmmss"),
                 ["open"]="100",["high"]="103",["low"]="99",["close"]="101",["jdiff_vol"]="4"
             }).ToArray());
         }).Task;
@@ -729,7 +776,7 @@ internal static class MarketDataChecks
             fiveRequest.Query.Output["t8412OutBlock"]=[new(){ ["shcode"]=extra.Symbol }];
             fiveRequest.Query.RespondRows("t8412OutBlock1",Enumerable.Range(0,21).Select(i=>new Dictionary<string,string>
             {
-                ["date"]="20261211",["time"]=new TimeOnly(15,25).AddMinutes(-5*i).ToString("HHmmss"),
+                ["date"]="20261211",["time"]=new TimeOnly(15,30).AddMinutes(-5*i).ToString("HHmmss"),
                 ["open"]="100",["high"]="103",["low"]="99",["close"]="101",["jdiff_vol"]="40"
             }).ToArray());
         }).Task;

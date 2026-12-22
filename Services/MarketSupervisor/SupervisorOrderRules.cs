@@ -146,6 +146,30 @@ internal static class SupervisorOrderRules
     }
 
     // Absence from today's history, elapsed time and a flat balance are not terminal evidence.
+    // CIDBQ01800 returns a wall clock parsed as KST. An exchange-day lookup is
+    // admissible only for a unique terminal order whose exchange clock matches dispatch.
+    internal static SupervisorSubmission RecoverOvernightCancellation(SupervisorSubmission local,
+        SupervisorAccountState state, DateOnly day, IReadOnlyList<SupervisorBrokerOrder> history, SupervisorBrokerOrder[] previous)
+    {
+        var prior = ExecutionStart(local,day);
+        if (prior>=day || day>=state.TradeDay || !local.Opening || local.KnownFilled!=0 ||
+            local.TradingDay!=day.ToString("yyyyMMdd",System.Globalization.CultureInfo.InvariantCulture) ||
+            FutureSymbol(local) is not { } symbol || ExchangeZone(local) is not { } zone ||
+            local.BrokerNumber?.TrimStart('0') is not { Length:>0 } number) return local;
+        bool Same(SupervisorBrokerOrder r) => r.Symbol==symbol && r.Number.TrimStart('0')==number;
+        var rows = previous.Where(Same).ToArray();
+        if (history.Any(Same) || state.Orders.Any(Same) || rows.Length!=1) return local;
+        var row = rows[0];
+        if (row.ConfirmedDay!=prior || row.SubmittedAt is not { } parsed ||
+            row.Remaining!=0 || row.Executed!=0 || row.Cancelled<0 || row.Rejected<0 ||
+            (decimal)row.Cancelled+row.Rejected!=row.Quantity ||
+            !MarketTime.TryUtc(TimeZoneInfo.ConvertTime(parsed,MarketTime.Seoul).DateTime,zone,out var sent) ||
+            sent < local.At.AddSeconds(-2) || sent > local.At.AddSeconds(30)) return local;
+        var corrected = local with { TradingDay=prior.ToString("yyyyMMdd",System.Globalization.CultureInfo.InvariantCulture) };
+        var result = ReconcileFuture(corrected,state,[row]);
+        return result==corrected ? local : result;
+    }
+
     internal static SupervisorSubmission ReconcileFuture(SupervisorSubmission local, SupervisorAccountState state,
         IReadOnlyList<SupervisorBrokerOrder> history)
     {
@@ -155,7 +179,7 @@ internal static class SupervisorOrderRules
         var symbol = contract.Split('@')[0];
         var row = Match(local, history, symbol);
         if (row == null || row.ConfirmedDay?.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture) != local.TradingDay ||
-            row.Quantity <= 0 || row.Executed > row.Quantity || row.Executed < local.KnownFilled) return local;
+            row.Quantity <= 0 || row.Remaining < 0 || row.Cancelled < 0 || row.Rejected < 0 || row.Executed > row.Quantity || row.Executed < local.KnownFilled) return local;
         if (row.Remaining > 0)
             return row.ConfirmedDay == state.TradeDay
                 ? local with { State = "accepted", BrokerNumber = row.Number, ReportedFilled = row.Executed }

@@ -144,7 +144,7 @@ internal static class MonitoringDecisionObservations
                 interval = category switch { "10" => 10, "1" => 1, _ => 5 };
                 if (zone is null || row.GetValueOrDefault("tradeDate") is not string day ||
                     row.GetValueOrDefault("tradeTime") is not string time ||
-                    SupervisorResearchData.CloseAt(day, time, interval, zone) is not { } end || end > received)
+                    LocalMarketReader.BrokerClose(result.TrCode,day,time,interval,zone) is not { } end || end > received)
                     continue;
                 observed = end;
             }

@@ -61,6 +61,11 @@ internal sealed partial class LocalMarketReader(IDbContextFactory<DumbTraderDbCo
         if (simulation) CheckSize(bars.DistinctBy(b=>b.OpenUtc).Count());
         // Legacy stock bars have no reliable receipt clock. They can never establish replay evidence.
         // A current master cannot prove which expiry an old symbol-only row belonged to.
+        // Filter before TakeLast so an unverified legacy minute cannot displace a
+        // confirmed 1m aggregate or an older, fully observed five-minute bucket.
+        if (ctx.Purpose == MarketUse.LiveAnalysis && q.Minutes is 1 or 5)
+            return bars.Where(b=>!b.DateOnly && b.ReceivedUtc.HasValue).DistinctBy(b=>b.OpenUtc)
+                .OrderBy(b=>b.OpenUtc).TakeLast(count).ToArray();
         if (q.Item.Market=="OFuture" || ctx.KnownAtUtc != null || ctx.Purpose == MarketUse.Replay)
             return bars.DistinctBy(b=>b.OpenUtc).OrderBy(b=>b.OpenUtc).TakeLast(count).ToArray();
         var zone = Zone(q.Item)!;
@@ -101,6 +106,17 @@ internal sealed partial class LocalMarketReader(IDbContextFactory<DumbTraderDbCo
     }
 
     internal static TimeZoneInfo? Zone(SupervisorInstrument i) => i.Market == "Stock" ? MarketTime.Seoul : MarketTime.FutureZone(i.Exchange);
+    // Only KRX t8412 labels the close. Feed buckets and o3103 label the open.
+    internal static DateTimeOffset? BrokerClose(string code, string day, string time, int minutes, TimeZoneInfo zone)
+    {
+        if (code != "t8412") return CloseAt(day,time,minutes,zone);
+        var close = MonitoringResearch.Time(day,time.PadRight(6,'0'),zone);
+        if (close is not { } at) return null;
+        var local = TimeZoneInfo.ConvertTime(at,MarketTime.Seoul).TimeOfDay;
+        return local >= TimeSpan.FromMinutes(540+minutes) && local <= TimeSpan.FromMinutes(930)
+            ? at : null;
+    }
+
     internal static DateTimeOffset? CloseAt(string day, string time, int minutes, TimeZoneInfo zone) => MarketTime.TryTime(day, time.PadRight(6, '0'), out var local) && MarketTime.TryUtc(local, zone, out var open) ? open.AddMinutes(minutes) : null;
     internal async Task<SupervisorBar[]> LegacyMinutesAsync(SupervisorInstrument i, int interval, DateOnly from, DateOnly to, DateTimeOffset available, CancellationToken token, bool requireContract = false)
     {

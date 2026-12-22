@@ -169,6 +169,20 @@ internal sealed record SupervisorPlan(string AccountKey, SupervisorSelection Sel
     internal DateTimeOffset? DataCutoffUtc { get; init; }
     internal bool Omitted { get; init; }
     public bool NeedsBarRefresh { get; init; }
+    // Only uninterrupted, unexpired confirmations of the same buy can carry a slice.
+    public DateTimeOffset? BuySince { get; init; }
+    internal SupervisorPlan ContinueBuy(SupervisorPlan? prior, DateTimeOffset now)
+    {
+        var same = prior != null && AccountKey==prior.AccountKey &&
+            Selection.InstrumentId.StartsWith("Stock/",StringComparison.Ordinal) &&
+            Selection.InstrumentId==prior.Selection.InstrumentId &&
+            Selection.Direction=="buy" && prior.Selection.Direction=="buy" &&
+            Selection.StrategyId!=null && Selection.StrategyId==prior.Selection.StrategyId &&
+            PolicyHash==prior.PolicyHash && Profile==prior.Profile && !NeedsBarRefresh && !prior.NeedsBarRefresh &&
+            !Omitted && !prior.Omitted && prior.IssuedAt<=IssuedAt && prior.ExpiresAt>now &&
+            prior.ExpiresAt>IssuedAt && MarketTime.KoreaDay(prior.IssuedAt)==MarketTime.KoreaDay(IssuedAt);
+        return this with { BuySince=same ? prior!.BuySince ?? prior.IssuedAt : null };
+    }
     internal bool Armed => Profile?.Horizon != "Scalp" && Selection.Direction is "buy" or "short" &&
         Selection.StrategyId != null;
 }

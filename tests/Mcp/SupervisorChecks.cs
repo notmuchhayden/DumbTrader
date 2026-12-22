@@ -932,6 +932,17 @@ internal static class SupervisorChecks
         Check(Recover(extra,first,second)==local,"unattributed extra short must never be covered automatically");
         var overnight = local with { InstrumentId = "OFuture/HKEX/HSIZ26@2026-12",
             At = new DateTimeOffset(2026,12,16,15,3,47,TimeSpan.Zero) };
+        var historic = flat with { TradeDay = flat.TradeDay.AddDays(5) };
+        var cancellation = row with { Symbol="HSIZ26", ConfirmedDay=new(2026,12,16),
+            SubmittedAt=new DateTimeOffset(2026,12,16,23,3,48,TimeSpan.FromHours(9)) };
+        SupervisorSubmission NightCancel(params SupervisorBrokerOrder[] previous) =>
+            SupervisorOrderRules.RecoverOvernightCancellation(overnight,historic,flat.TradeDay,[],previous);
+        Check(NightCancel(cancellation) is { State:"cancelled",TradingDay:"20261216" } &&
+            NightCancel()==overnight && NightCancel(cancellation,cancellation)==overnight &&
+            NightCancel(cancellation with { SubmittedAt=null })==overnight &&
+            NightCancel(cancellation with { Cancelled=1 })==overnight &&
+            NightCancel(cancellation with { Number="43" })==overnight,
+            "overnight cancellation requires unique dated, timed and balanced terminal evidence");
         var hk = exposed with { Positions = new Dictionary<string,SupervisorPosition>
             { ["HSIZ26"] = new("HSIZ26",0,2,0,101) } };
         var nightFill = first with { Symbol="HSIZ26", Day=new(2026,12,16), Quantity=2, Price=101,
@@ -1302,6 +1313,20 @@ internal static class SupervisorChecks
         Check(Allows(prior) && !Allows(prior,27) && !Allows(prior with { State="cancelled" }) &&
             !Allows(prior with { ReportedFilled=27 }) && !Allows(prior with { State="accepted" }) &&
             !Allows(prior with { PlanIssuedAt=now.AddMinutes(-5) }),"only fully reconciled same-plan children continue");
+        var plan = new SupervisorPlan("fixture",new("Stock/KOSPI/005380","buy","vwap-reclaim","test",[]),
+            now,now.AddMinutes(30),[]);
+        var matched = prior with { InstrumentId=plan.Selection.InstrumentId };
+        Check(StockSlice.ReviewFor(matched,plan,100,false,now,now) is { CanReassess:true,Number:1 } &&
+            StockSlice.ReviewFor(matched,plan,100,true,now,now) is { CanReassess:false } &&
+            StockSlice.ReviewFor(matched,plan,99,false,now,now)==null &&
+            StockSlice.ReviewFor(matched,plan,100,false,now.AddSeconds(-1),now)==null,
+            "AI slice review respects actual balance, pending and observation cutoff");
+        var renewal = plan with { IssuedAt=now.AddMinutes(5) };
+        bool Renew(SupervisorPlan old) => StockSlice.CanContinue(prior,100,renewal.IssuedAt,
+            "vwap-reclaim",now.AddMinutes(6),renewal.ContinueBuy(old,now.AddMinutes(6)).BuySince);
+        Check(Renew(plan) && !Renew(plan with { Selection=plan.Selection with { Direction="hold" } }) &&
+            !Renew(plan with { ExpiresAt=now.AddMinutes(2) }) && !Renew(plan with { PolicyHash="changed" }) &&
+            !Renew(plan with { NeedsBarRefresh=true }),"only uninterrupted buy renewals retain slice authority");
         var live = bars.Select(b=>new MarketBar(b.ClosedAt.AddMinutes(-5),b.ClosedAt,
             b.Open,b.High,b.Low,b.Close,b.Volume,"live-analysis",now)).ToArray();
         Check(CodexSupervisorAnalyst.LiveWindowComplete(live,5,now) &&

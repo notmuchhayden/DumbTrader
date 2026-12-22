@@ -5,7 +5,7 @@ using DumbTrader.Models;
 namespace DumbTrader.Services;
 internal sealed partial class SupervisorStore
 {
-    internal bool SaveReviewedPlan(SupervisorPlan next, SupervisorPlan? expected, DateTimeOffset eventAt, string cause)
+    internal bool SaveReviewedPlan(SupervisorPlan next, SupervisorPlan? expected, DateTimeOffset eventAt, string cause, DateTimeOffset? reviewedAt=null)
     {
         using var db = Open();
         using var tx = db.BeginTransaction(deferred: false);
@@ -20,6 +20,7 @@ internal sealed partial class SupervisorStore
         log.Transaction = tx;
         if (log.ExecuteNonQuery() != 1)
             return false;
+        next = next.ContinueBuy(old,reviewedAt ?? eventAt);
         using var write = Sql(db, "INSERT OR REPLACE INTO SupervisorPlans VALUES($a,$i,$b)", ("$a", next.AccountKey), ("$i", key), ("$b", JsonSerializer.Serialize(next)));
         write.Transaction = tx;
         write.ExecuteNonQuery();
@@ -218,7 +219,7 @@ internal sealed partial class MarketSupervisor
                     if (prior?.IssuedAt > plan.IssuedAt || work.Conditional &&
                         (prior?.IssuedAt != work.Previous!.IssuedAt || !Valid(work))) continue;
                     var publications = Monitoring.Prepare(state, limited, [plan]);
-                    if (!_store.SaveReviewedPlan(plan, prior, work.EventAt, work.Cause)) continue;
+                    if (!_store.SaveReviewedPlan(plan, prior, work.EventAt, work.Cause,_clock.GetUtcNow())) continue;
                     _reviewTimes[(account.Key, id)] = work.EventAt;
                     UpdateRecheck(config, account, plan, universe);
                     Monitoring.SetActive(account, plan);

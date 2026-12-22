@@ -795,7 +795,8 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                         throw new InvalidOperationException("만료되거나 현재 계좌·종목 상태와 맞지 않는 분석 응답 제외");
 
                     var publications = Monitoring.Prepare(state, universe, fresh);
-                    var planned = fresh.ToDictionary(p => p.Selection.InstrumentId, StringComparer.Ordinal);
+                    var planned = fresh.ToDictionary(p => p.Selection.InstrumentId,
+                        p => p.ContinueBuy(existing.GetValueOrDefault(p.Selection.InstrumentId),now),StringComparer.Ordinal);
                     if (final)
                     {
                         // Keep the latest stored version of streamed decisions, including subsequent reviews.
@@ -971,18 +972,27 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 string.Join(",",group.Select(o => $"{o.Bar}/{o.State}/{o.KnownFilled}/{o.BrokerNumber}")) +
                 string.Join(",",held.Select(o => state.Positions[SupervisorOrderRules.FutureSymbol(o)!]));
             if (_historyRetry.TryGetValue(key,out var last) && last.Key == fingerprint && last.Until > _clock.GetUtcNow()) continue;
-            _historyRetry[key] = (fingerprint,_clock.GetUtcNow().AddSeconds(30));
+            var repeated = last.Key == fingerprint;
+            _historyRetry[key] = (fingerprint,_clock.GetUtcNow().AddSeconds(repeated && date<state.TradeDay && held.Length==0 ? 180 : 30));
             try
             {
                 var history = date < state.TradeDay
                     ? await _broker.ReadPastOrdersAsync(state,date,budget.Token).ConfigureAwait(false) : state.Orders;
                 if (!_accounts.IsCurrent(state)) return;
+                SupervisorBrokerOrder[]? previous = null;
                 foreach (var local in group.Except(held))
                 {
                     if (date == state.TradeDay) continue;
                     var result = SupervisorOrderRules.ReconcileFuture(local,state,history);
+                    var prior = SupervisorOrderRules.ExecutionStart(local,date);
+                    if (result==local && prior<date && local.Opening && local.KnownFilled==0)
+                    {
+                        previous ??= await _broker.ReadPastOrdersAsync(state,prior,budget.Token).ConfigureAwait(false);
+                        if (!_accounts.IsCurrent(state)) return;
+                        result = SupervisorOrderRules.RecoverOvernightCancellation(local,state,date,history,previous);
+                    }
                     if (result != local) Save(result);
-                    else RiskLog(account,local.InstrumentId,"과거 주문 종결 증거 또는 잔고 일치 확인 대기");
+                    else RiskLog(account,local.InstrumentId,$"과거 주문 {prior:yyyyMMdd}~{date:yyyyMMdd} · 종결 수량·시각 및 잔고 확인 대기");
                 }
                 if (held.Length == 0) continue;
                 var start = held.Min(o => SupervisorOrderRules.ExecutionStart(o,date));
@@ -1286,7 +1296,9 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         var sliceEligible = hasPosition && instrument.Market == "Stock" && !killSwitch &&
             requested is { Trigger: not "Realtime" } && plan?.Selection.Direction == "buy" &&
             assignment?.StrategyId == requested.Id && assignment.Profile == profile && plan.ExpiresAt > now &&
-            StockSlice.CanContinue(storedOrder, position.LongQuantity, plan.IssuedAt, requested.Id, now);
+            !plan.NeedsBarRefresh && storedOrder?.SourceHash==assignment.SourceHash &&
+            storedOrder?.PlanIssuedAt>=config.Analysis?.StartedAt && StockScanAllowed(now,false) &&
+            StockSlice.CanContinue(storedOrder, position.LongQuantity, plan.IssuedAt, requested.Id, now,plan.BuySince);
         if (hasPosition && requested?.Trigger == "Realtime") requested = null;
         if (hasPosition && assignment != null &&
             ((assignment.Profile ?? TradingProfile.Default) != profile || assignment.Profile?.Horizon is "Day" or "Swing" or "Scalp"))
@@ -1377,6 +1389,19 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         var stage = "eligibility";
         void RecordEntry(string reason)
         {
+            if (hasPosition && !continuing && instrument.Market=="Stock" && stage!="submit" &&
+                storedOrder is { Opening:true, Slice: { } child, StrategyId: { } original, PlanIssuedAt: { } issued })
+            {
+                var why = blocked ? "미체결 또는 대사 대기" :
+                    child.Before+storedOrder.KnownFilled>=child.Target ? "목표 수량 도달" :
+                    child.Number>=3 ? "최대 분할 횟수 도달" :
+                    plan?.Selection.Direction!="buy" ? $"AI 판단 변경 · {plan?.Selection.Direction ?? "운용안 없음"}" :
+                    plan.Selection.StrategyId!=original ? "AI 전략 변경" :
+                    !sliceEligible ? "운용안 연속성·보유 수량·진입 시간 확인 필요" :
+                    stage=="strategy" ? "추가 매수 신호·가격·보호 조건 미충족" : reason;
+                _entryLog?.Write(_clock.GetUtcNow(),key.Key,instrument.Id,original,plan?.IssuedAt ?? issued,
+                    "slice-review",why,entryBars,entryInput,entryDepth,child,child.FilledPercent(storedOrder.KnownFilled));
+            }
             if ((!hasPosition || continuing) && plan?.Selection.Direction is "buy" or "short" &&
                 plan.Selection.StrategyId is { } selected && (!realtime || signal != null))
                 _entryLog?.Write(_clock.GetUtcNow(), key.Key, instrument.Id, selected, plan.IssuedAt,

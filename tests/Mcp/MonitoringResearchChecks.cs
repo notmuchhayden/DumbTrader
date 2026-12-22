@@ -74,9 +74,9 @@ internal static class MonitoringResearchChecks
         var bar = new Row { ["tradeDate"] = "20261120", ["tradeTime"] = "101500", ["open"] = 1m,
             ["high"] = 3m, ["low"] = 1m, ["close"] = 2m, ["volume"] = 0m };
         var bars = MonitoringResearch.Bars(result with { TrCode = "t8412", Rows =
-            [bar, new(bar) { ["tradeTime"] = "110900" }, new(bar) { ["tradeTime"] = "095900", ["volume"] = null }] },
+            [bar, new(bar) { ["tradeTime"] = "111500" }, new(bar) { ["tradeTime"] = "095900", ["volume"] = null }] },
             MarketTime.Seoul, 5);
-        Require(bars is [{ Volume: 0 }] && bars[0].AtUtc == DateTimeOffset.Parse("2026-11-20T01:20:00Z"),
+        Require(bars is [{ Volume: 0 }] && bars[0].AtUtc == DateTimeOffset.Parse("2026-11-20T01:15:00Z"),
             "zero volume accepted, incomplete and missing omitted, closes stamped");
         var trade = new Row { ["chetime"] = "101500", ["msvolumetm"] = "30", ["mdvolumetm"] = "50",
             ["chdegree"] = "60", ["close"] = "2" };

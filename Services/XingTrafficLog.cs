@@ -48,12 +48,14 @@ internal sealed class XingTrafficLog : IDisposable
     }
 
     internal void Chart(string code, string action, Guid? groupId = null, int? minutes = null,
-        int? aggregated = null, int? rows = null, string? coverage = null, MarketRange[]? gaps = null)
+        int? aggregated = null, int? rows = null, string? coverage = null, MarketRange[]? gaps = null,
+        string? preparation = null)
     {
         var trace = MarketRequestTrace.Current;
         var at = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, MarketTime.Seoul);
         var label = action switch
         {
+            "analysis_window" => $"분석 후보 · 5분봉 {rows}개 · {coverage}",
             "analysis_result" => $"분석 {minutes}분봉 최종 {rows}개 · {coverage}",
             "preload" => $"1분봉 선조회 결과 {rows}개",
             "local_5m" => $"5분봉 로컬 충족 · 집계 {aggregated}/{rows}개 · 5분봉 전송 없음",
@@ -64,7 +66,7 @@ internal sealed class XingTrafficLog : IDisposable
             "cache_hit" => "차트 응답 캐시 재사용",
             _ => action
         };
-        _events.Writer.TryWrite((at, new { at, runId = _runId, code, action, groupId, minutes, aggregated, rows,
+        _events.Writer.TryWrite((at, new { at, runId = _runId, code, action, groupId, minutes, aggregated, rows, preparation,
             coverage, gapCount = gaps?.Length, missingRanges = gaps?.Take(5).ToArray(), requestId = trace?.Id, purpose = trace?.Purpose.ToString() },
             $"Xing 차트 {code} · {label} · {groupId ?? trace?.Id:N}"));
     }

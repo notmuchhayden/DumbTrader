@@ -85,7 +85,8 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
     internal static SeriesKey BarsKey(string environment, BarQuery query)
     {
         var item=query.Item;
-        var spec=query.Minutes == 1440 ? item.Market=="Stock" ? "adjusted/krx/v1" : "o3108/0/v1" : "regular/v1";
+        var spec=query.Minutes == 1440 ? item.Market=="Stock" ? "adjusted/krx/v1" : "o3108/0/v1" :
+            item.Market=="Stock" ? MarketDataStore.StockMinuteSpec : "regular/v1";
         if (item.Market=="OFuture")
         {
             // A contract's multiplier or price grid may change without a change in symbol or expiry.
@@ -115,8 +116,7 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
             context.Check();
             token.ThrowIfCancellationRequested();
             _metrics[context.Purpose].Record(result);
-            if (context.Purpose == MarketUse.LiveAnalysis && query.Minutes is 1 or 5 &&
-                (result.Source != "DB" || result.Status != MarketStatus.Complete))
+            if (context.Purpose == MarketUse.LiveAnalysis && query.Minutes is 1 or 5)
                 scheduler?.TrafficLog?.Chart(query.Item.Market == "Stock" ? "t8412" : "o3103",
                     "analysis_result", query.MinutePairId, query.Minutes, rows: result.Items.Length,
                     coverage: result.Reason ?? result.Status.ToString(), gaps: result.MissingRanges);
@@ -145,6 +145,15 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
         var count = q.LastSessions ?? q.Count;
         var cacheable = ctx.Purpose == MarketUse.Preview && q.Range == null && ctx.KnownAtUtc == null && count <= 180;
         var sessions = await SessionsAsync(q.Item, ctx.KnownAtUtc ?? now, token).ConfigureAwait(false);
+        if (q.Item.Market=="OFuture" && q.Minutes is 1 or 5 && q.Range==null &&
+            ctx.Purpose==MarketUse.LiveAnalysis && ctx.KnownAtUtc==null && ctx.AllowsRemote &&
+            BackfillEnabled && Mode(q.Item,"AI")==MarketMode.Enabled && catalog!=null && epoch!=null &&
+            !sessions.Any(s=>s.StartUtc<=now && now<s.EndUtc) &&
+            await reader.VerifiedFutureAsync(q.Item,token).ConfigureAwait(false))
+        {
+            await RefreshFutureSessionAsync(q.Item,env,epoch.Value,ctx,Current,token).ConfigureAwait(false);
+            sessions = await SessionsAsync(q.Item,clock.GetUtcNow(),token).ConfigureAwait(false);
+        }
         var version = store.Version;
         MarketBar[] bars;
         string source;
@@ -203,6 +212,18 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
             var attempt = retry?.Reason==reason ? Math.Min(retry.Attempts+1,6) : 1;
             var until = reason is "not_entitled" or "contract_mismatch" or "unsupported" or "UnsupportedHistory"
                 ? DateTimeOffset.MaxValue : now.AddMinutes(Math.Min(60,minutes*(1<<(attempt-1))));
+            // A caller's exhausted allowance is not evidence of a missing chart.
+            // Allow a new budget to repair it, but collapse immediate retries.
+            if (q.Range == null && q.Minutes is 1 or 5)
+            {
+                if (reason is "budget_exhausted" or "busy")
+                    until = now.AddSeconds(reason=="busy" ? 20 : 10);
+                else if (reason is "Stale" or "InsufficientSamples" or "PartialPage" or "MissingRange")
+                {
+                    var span = TimeSpan.FromMinutes(q.Minutes).Ticks;
+                    until = now.AddTicks(span - now.UtcTicks % span).AddSeconds(2);
+                }
+            }
             _retry[retryKey]=new(until,attempt,reason);
             return until;
         }
@@ -275,6 +296,7 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
                 next = next with { RetryAfterUtc = until, Status = merged.Length > 0 ? MarketStatus.Partial : MarketStatus.Empty,
                     Reason = next.Reason ?? "PartialPage" };
             }
+            else _retry.TryRemove(retryKey,out _);
             return next with { Persisted = persisted };
         }
         catch (XingQueryException e)

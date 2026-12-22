@@ -55,7 +55,7 @@ internal sealed partial class CodexSupervisorAnalyst
             {
                 var fresh = new List<SupervisorBar>();
                 foreach (var row in tr.Rows)
-                    if (row.GetValueOrDefault("tradeDate")is string date && row.GetValueOrDefault("tradeTime")is string time && SupervisorResearchData.CloseAt(date, time, interval, zone)is { } closeAt && closeAt <= clock.GetUtcNow() && row.GetValueOrDefault("open")is decimal o && row.GetValueOrDefault("high")is decimal h && row.GetValueOrDefault("low")is decimal l && row.GetValueOrDefault("close")is decimal c && row.GetValueOrDefault("volume")is decimal v && v >= 0 && v <= long.MaxValue && c > 0 && h >= l)
+                    if (row.GetValueOrDefault("tradeDate")is string date && row.GetValueOrDefault("tradeTime")is string time && LocalMarketReader.BrokerClose(tr.TrCode,date,time,interval,zone) is { } closeAt && closeAt <= tr.ReceivedAtUtc && closeAt <= clock.GetUtcNow() && row.GetValueOrDefault("open")is decimal o && row.GetValueOrDefault("high")is decimal h && row.GetValueOrDefault("low")is decimal l && row.GetValueOrDefault("close")is decimal c && row.GetValueOrDefault("volume")is decimal v && v >= 0 && v <= long.MaxValue && c > 0 && h >= l)
                         fresh.Add(new(closeAt, o, h, l, c, (long)v));
                 bars = fresh.Concat(bars).DistinctBy(b => b.ClosedAt).OrderBy(b => b.ClosedAt).ToArray();
             }

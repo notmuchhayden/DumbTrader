@@ -514,8 +514,7 @@ internal sealed partial class XingSupervisorBroker
             var block = code + "OutBlock1";
             return Enumerable.Range(0, q.GetBlockCount(block)).Select(i =>
             {
-                var opened = LocalAt(Text(q, block, "date", i), Text(q, block, "time", i), zone);
-                var closed = opened?.AddMinutes(minutes);
+                var closed = LocalMarketReader.BrokerClose(code,Text(q,block,"date",i),Text(q,block,"time",i),minutes,zone);
                 return closed is { } at && at <= now
                     ? new SupervisorBar(at, Decimal(q, block, "open", i), Decimal(q, block, "high", i),
                         Decimal(q, block, "low", i), Decimal(q, block, "close", i),

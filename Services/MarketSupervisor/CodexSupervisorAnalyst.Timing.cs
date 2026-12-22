@@ -147,6 +147,18 @@ internal sealed partial class CodexSupervisorAnalyst
         }
         catch (OperationCanceledException) when (budget.IsCancellationRequested && !token.IsCancellationRequested) { }
         token.ThrowIfCancellationRequested();
+        // Count every requested symbol exactly once per preparation, including
+        // local hits, live aggregation and symbols left out by the time/TR budget.
+        if (scheduler?.TrafficLog is { } log)
+            foreach (var target in targets.Where(t=>t.Minutes==5))
+            {
+                var item = target.Item;
+                snapshots.TryGetValue((item.Id,5),out var window);
+                log.Chart(item.Market=="Stock" ? "t8412" : "o3103","analysis_window",minutes:5,
+                    rows:window?.Count ?? 0,coverage:window==null ? "Unavailable" :
+                        window.Complete ? "Complete" : "Partial",
+                    preparation:fiveOnly ? "supplement" : warmUntil!=null ? "warmup" : "regular");
+            }
         return snapshots.GroupBy(p => p.Key.Id).ToDictionary(g => g.Key, g => g.Select(p => p.Value)
             .OrderBy(b => b.Minutes).ToArray());
     }

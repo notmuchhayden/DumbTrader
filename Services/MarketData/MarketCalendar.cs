@@ -195,9 +195,65 @@ internal sealed partial class MarketDataService
         finally { _calendarGate.Release(); }
     }
 
-    internal Task<TradingSession[]> SessionsAsync(SupervisorInstrument item,DateTimeOffset known,CancellationToken token) =>
-        store.SessionsAsync(EnvironmentId+"/"+item.Id,known,token,
-            item.Market=="Stock" ? "calendar/KRX" : "calendar/"+item.Id);
+    internal async Task<TradingSession[]> SessionsAsync(SupervisorInstrument item,DateTimeOffset known,CancellationToken token)
+    {
+        var rows = await store.SessionsAsync(EnvironmentId+"/"+item.Id,known,token,
+            item.Market=="Stock" ? "calendar/KRX" : "calendar/"+item.Id).ConfigureAwait(false);
+        if (item.Exchange is not ("HKEX" or "HKFE") || item.Market!="OFuture") return rows;
+        // o3105 reports an outer span. Apply the existing index-only break to
+        // coverage as well as candidate selection. Explicit calendars stay intact.
+        List<TradingSession> segments = [];
+        foreach (var row in rows)
+        {
+            var noon = new DateTimeOffset(row.EndUtc.ToOffset(TimeSpan.FromHours(8)).Date.AddHours(12),TimeSpan.FromHours(8));
+            if (row.Source=="o3105" && row.StartUtc<noon && row.EndUtc>noon.AddHours(1) &&
+                CodexSupervisorAnalyst.IndexBreak(item,noon))
+            {
+                segments.Add(row with { StartUtc=noon.AddHours(1).ToUniversalTime() });
+                segments.Add(row with { EndUtc=noon.ToUniversalTime() });
+            }
+            else segments.Add(row);
+        }
+        return segments.ToArray();
+    }
+
+    private readonly Dictionary<(string Environment,long Epoch,string Contract),DateTimeOffset> _sessionRetry = [];
+
+    private async Task RefreshFutureSessionAsync(SupervisorInstrument item,string env,long epoch,
+        MarketReadContext ctx,Func<bool> current,CancellationToken token)
+    {
+        var key = (env,epoch,item.Id);
+        var now = clock.GetUtcNow();
+        lock (_sessionRetry)
+        {
+            if (_sessionRetry.GetValueOrDefault(key)>now) return;
+            if (_sessionRetry.Count>=512) _sessionRetry.Remove(_sessionRetry.MinBy(p=>p.Value).Key);
+            _sessionRetry[key] = now.AddSeconds(30);
+        }
+        try
+        {
+            // The catalog checks the symbol, exchange and contract month against the response.
+            var result = await catalog!.RunAsync("future.contract_info",BrokerQueryCatalog.Version,
+                new(item.Id,null,null,null),()=>current() && (ctx.Reserve?.Invoke() ?? true),token,current)
+                .ConfigureAwait(false);
+            var zone = MarketTime.FutureZone(item.Exchange);
+            if (!current() || result.Status!="ok" || result.ReceivedAtUtc is not { } seen ||
+                zone==null || result.Rows.FirstOrDefault() is not { } row ||
+                item.MasterTick>0 && !Equals(row.GetValueOrDefault("tickSize"),item.MasterTick) ||
+                !string.IsNullOrEmpty(item.Currency) && !Equals(row.GetValueOrDefault("currency"),item.Currency) ||
+                !string.IsNullOrEmpty(item.BaseProductCode) && !Equals(row.GetValueOrDefault("baseProduct"),item.BaseProductCode) ||
+                !MonitoringResearch.TrySession(row,zone,out var start,out var end) ||
+                start is not { } open || end is not { } close || close<=now) return;
+            var day = MarketTime.DateKey(TimeZoneInfo.ConvertTime(close,zone).Date);
+            var session = new TradingSession(env+"/"+item.Id,day,open,close,"o3105",seen);
+            if (await SaveAsync([],current,token,session).ConfigureAwait(false))
+                lock (_sessionRetry) _sessionRetry[key] = now.AddMinutes(5);
+        }
+        catch (XingQueryException ex)
+        {
+            System.Diagnostics.Trace.TraceWarning("해외선물 세션 확인 보류 {0}",ex.GetType().Name);
+        }
+    }
 
     internal async Task<DateTimeOffset?> LastCloseAsync(BarQuery q,DateTimeOffset now,CancellationToken token) =>
         MarketSessionResolver.LastClose(q,now,await SessionsAsync(q.Item,now,token).ConfigureAwait(false));
