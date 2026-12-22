@@ -10,6 +10,7 @@ internal static class SupervisorChecks
     {
         StockAnalysisChecks.Run();
         CheckStockEntryDepth();
+        CheckStopPolicies(folder);
         VerifyTokenUsage(folder);
         var catalog = new SupervisorCatalog(Path.Combine(AppContext.BaseDirectory, "strategy", "supervisor"));
         var storePath = Path.Combine(folder, "supervisor.db");
@@ -1344,6 +1345,51 @@ internal static class SupervisorChecks
             Submissions.Enqueue((quote.Instrument.Id, order.Side, order.Quantity));
             return Task.FromResult(new SupervisorDispatch(true, "100"));
         }
+    }
+
+    private static void CheckStopPolicies(string folder)
+    {
+        var at=new DateTimeOffset(2026,12,22,9,15,0,TimeSpan.FromHours(9));
+        var signal=new SupervisorBar(at,7600,7700,7540,7680,100);
+        string? Reject(int seconds,decimal price,SupervisorBar? minute=null) =>
+            StockEntrySignal.Reject("vwap-reclaim",signal,at.AddSeconds(seconds),price,7349.54m,minute);
+        Check(Reject(20,7680)==null && Reject(20,7470)!=null && Reject(176,7680)!=null &&
+            Reject(78,7680)!=null && Reject(78,7680,signal with {ClosedAt=at.AddMinutes(1)})==null,
+            "reject stale signals, drawdown and missing minute confirmation");
+        var bars=Enumerable.Range(-14,15).Select(i=>new SupervisorBar(at.AddMinutes(i),999,1001,999,1000,100)).ToList();
+        var study=new StockStopStudy();
+        var buy=new SupervisorScriptOrder(SupervisorOrderSide.Buy,1,1000){ StopLossPrice=995,TrailingStopPercent=1 };
+        var adaptive=study.Step(bars,buy,false,1,3).Single(x=>x.Policy=="adaptive");
+        Check(adaptive.InitialStop==994 && adaptive.SizeRatio==5m/6,"wider stop reduces size");
+        bars.Add(new(at.AddMinutes(1),1000,1006,999,1004,100));
+        study.Step(bars,null,false,1,3);
+        bars.Add(new(at.AddMinutes(2),1004,1004,995.5m,999,100));
+        var events=study.Step(bars,null,false,1,3);
+        Check(events.Any(x=>x.Policy=="original" && x.Reason=="trail") &&
+            !events.Any(x=>x.Policy=="trail-1"),"activation threshold delays trailing");
+        bars.Add(new(at.AddMinutes(3),990,991,989,990,100));
+        Check(study.Step(bars,null,false,1,3).Any(x=>x.Policy=="confirm-5" && x.Reason=="hard" && x.Price==990),
+            "hard stop does not wait for confirmation");
+        var shadow=new StockStopStudy();
+        shadow.Step(bars.Take(15).ToArray(),buy,false,1,3,observeClose:true);
+        Check(shadow.Step(bars.Take(16).ToArray(),null,false,1,3,observeClose:true)
+            .All(e=>e.Event=="expired") && !shadow.Holding,"late intrabar touches cannot fill in live observation");
+        var path=Path.Combine(folder,"reviews.db");
+        var store=new SupervisorStore(path);
+        var order=new SupervisorSubmission("test","Stock/KOSPI/000001",1,at,
+            new(SupervisorOrderSide.Sell,2,990){Tag="hard-stop-loss"},"42","accepted")
+            {EntryBasis=1000,ReviewEnvironment="test"};
+        ExecutionNotice Fill(string id,decimal price)=>new("Stock","","000001","20261222","SC1","42","",id,1,price,"1",false,at);
+        Check(store.Reserve(order) && store.ApplyNotice(order,Fill("1",988)) &&
+            !store.ApplyNotice(order,Fill("1",988)) && store.PendingStops("test","test").Count==0 &&
+            store.ApplyNotice(order,Fill("2",992)), "review only after final execution");
+        var filled=store.PendingStops("test","test").Single().Order;
+        var one=StopReview.Measure(filled,1,bars.ToArray(),at.AddMinutes(1))!;
+        Check(one.Exit==990 && one.Recovered==true && store.SaveStopReview(filled,one) &&
+            !store.SaveStopReview(filled,one) && new SupervisorStore(path).PendingStops("test","test").Single().Remaining.Length==4,
+            "volume weighted exit and persistent review deduplication");
+        Check(StopReview.Measure(filled,3,[bars[^1]],at.AddMinutes(3)) is {Complete:false,Recovered:null},
+            "incomplete range is not a failed recovery");
     }
 
     private static void CheckStockEntryDepth()

@@ -162,6 +162,11 @@ try
         await ScalpingChecks.RunAsync(folder);
         return;
     }
+    if (args is ["--stop-study",var studyPath])
+    {
+        await MinuteComparison.RunAsync(studyPath,true);
+        return;
+    }
     if (args is ["--minute-compare",var database])
     {
         await MinuteComparison.RunAsync(database);

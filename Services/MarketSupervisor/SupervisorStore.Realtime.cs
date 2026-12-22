@@ -66,6 +66,10 @@ internal sealed partial class SupervisorStore
             notice.Rejected && prior.Length == 0 && number == incoming && total == 0 ? "rejected" : order.State;
         var next = order with
         {
+            ExitAmount = fill && !order.Opening && notice.Code=="SC1"
+                ? order.ExitAmount+notice.Quantity*notice.Price : order.ExitAmount,
+            ExitAt = fill && !order.Opening && notice.Code=="SC1" && (order.ExitAt==null || notice.At>order.ExitAt)
+                ? notice.At : order.ExitAt,
             ScalpFills = fill && order.ScalpTradeId != null
                 ? [..order.ScalpFills, new(notice.At, notice.Price, notice.Quantity, incoming, notice.Execution)]
                 : order.ScalpFills,

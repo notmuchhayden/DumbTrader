@@ -80,6 +80,7 @@ internal sealed partial class MarketSupervisor
         var feed=_feedCoordinator!;
         var data=_calendar!;
         var states=new Dictionary<string,MinutePaper>();
+        var studies=new Dictionary<string,StockStopStudy>();
         AnalysisRun? session=null;
         SupervisorAssignment? strategy=null;
         var directory=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DumbTrader","supervisor");
@@ -92,6 +93,7 @@ internal sealed partial class MarketSupervisor
                 if (config.Analysis!=session)
                 {
                     states.Clear();
+                    studies.Clear();
                     session=config.Analysis;
                     strategy=null;
                 }
@@ -104,23 +106,54 @@ internal sealed partial class MarketSupervisor
                 if (!states.TryGetValue(symbol,out var paper)) states[symbol]=paper=new();
                 strategy??=await _catalog.AssignAsync("paper","paper",_catalog.Strategies["minute-breakout"],now,token).ConfigureAwait(false);
                 var book=feed.AnalysisBook(item,epoch);
-                var bars=feed.AnalysisBars(item,1,epoch,now).Where(b=>b.ClosedAt<=bar.ClosedAt).TakeLast(11).ToArray();
-                if (bars.Length<11 || bars[0].ClosedAt!=bar.ClosedAt.AddMinutes(-10))
+                var bars=feed.AnalysisBars(item,1,epoch,now).Where(b=>b.ClosedAt<=bar.ClosedAt).TakeLast(15).ToArray();
+                if (bars.Length<15 || bars[0].ClosedAt!=bar.ClosedAt.AddMinutes(-14))
                 {
-                    var stored=await data.GetBarsAsync(new(item,1,11),new(MarketUse.LocalOnly,now),token).ConfigureAwait(false);
+                    var stored=await data.GetBarsAsync(new(item,1,15),new(MarketUse.LocalOnly,now),token).ConfigureAwait(false);
                     bars=bars.Concat(stored.Items.Where(b=>b.Valid && b.ReceivedUtc<=now && b.ClosedUtc<=bar.ClosedAt)
                         .Select(b=>new SupervisorBar(b.ClosedUtc,b.Open,b.High,b.Low,b.Close,b.Volume)))
-                        .DistinctBy(b=>b.ClosedAt).OrderBy(b=>b.ClosedAt).TakeLast(11).ToArray();
+                        .DistinctBy(b=>b.ClosedAt).OrderBy(b=>b.ClosedAt).TakeLast(15).ToArray();
                 }
                 if (!IsAnalysisCurrent(config) || data.Epoch!=epoch || bars.LastOrDefault()?.ClosedAt!=bar.ClosedAt) continue;
-                var result=await paper.StepAsync(_catalog,strategy,item,bars,book,now,token).ConfigureAwait(false);
+                var original=bars.TakeLast(11).ToArray();
+                var result=await paper.StepAsync(_catalog,strategy,item,original,book,now,token).ConfigureAwait(false);
                 if (result==null || !IsAnalysisCurrent(config)) continue;
                 Directory.CreateDirectory(directory);
                 var day=MarketTime.KoreaDay(now);
-                var line=JsonSerializer.Serialize(new { at=now, instrument=item.Id, bar=bar.ClosedAt, count=bars.Length,
+                var line=JsonSerializer.Serialize(new { at=now, instrument=item.Id, bar=bar.ClosedAt, count=original.Length,
                     strategy=strategy.StrategyId,hash=strategy.SourceHash,simulation=true,costPercent=MinutePaper.RoundTripPercent,
                     result.Event,result.Reason,result.Price,result.NetPercent },JsonSerializerOptions.Web);
                 await File.AppendAllTextAsync(Path.Combine(directory,$"minute-paper-{day:yyyyMMdd}.jsonl"),line+Environment.NewLine,token).ConfigureAwait(false);
+                // Independent shadow accounts. Do not let study failure discard the original paper position.
+                try
+                {
+                    if (now-bar.ClosedAt>=TimeSpan.FromMinutes(1) || bar.Volume<=0)
+                    { studies.Remove(symbol); continue; }
+                    if (!studies.TryGetValue(symbol,out var study)) studies[symbol]=study=new();
+                    var tick=SupervisorOrderRules.StockTick(bar.Close,item.IsEtf);
+                    bool valid=book!=null && book.Recent(now) && book.AsOfUtc<=now && book.ReceivedUtc<=now;
+                    var bid=valid?book!.Bid??0:0;
+                    var ask=valid?book!.Ask??0:0;
+                    SupervisorScriptInput Input(int held)=>new(original,bar.Close,tick,held,0,held,0,0,
+                        held*bar.Close,held==0,false){Market="Stock",Symbol=symbol,BestBid=bid,BestAsk=ask};
+                    var buy=bid>0 && ask>=bid && bars.Length==15
+                        ? await _catalog.EvaluateAsync(strategy,Input(0),token).ConfigureAwait(false) : null;
+                    var sell=study.Holding &&
+                        (await _catalog.EvaluateAsync(strategy,Input(1),token).ConfigureAwait(false))?.Side==SupervisorOrderSide.Sell;
+                    if (!IsAnalysisCurrent(config) || data.Epoch!=epoch) continue;
+                    var events=study.Step(bars,buy,sell,tick,ask-bid,observeClose:true);
+                    if (events.Count==0) continue;
+                    var report=JsonSerializer.Serialize(new {at=now,instrument=item.Id,bar=bar.ClosedAt,
+                        strategy=strategy.StrategyId,hash=strategy.SourceHash,simulation=true,
+                        costPercent=MinutePaper.RoundTripPercent,bid,ask,tick,events},JsonSerializerOptions.Web);
+                    await File.AppendAllTextAsync(Path.Combine(directory,$"stop-study-{day:yyyyMMdd}.jsonl"),
+                        report+Environment.NewLine,token).ConfigureAwait(false);
+                }
+                catch(Exception ex) when(!token.IsCancellationRequested)
+                {
+                    studies.Remove(symbol);
+                    XingDiagnostics.Write($"stop_study_error type={ex.GetType().Name}");
+                }
             }
             catch(OperationCanceledException) when(token.IsCancellationRequested) { return; }
             catch(Exception ex)

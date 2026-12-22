@@ -2,6 +2,31 @@ using DumbTrader.Models;
 
 namespace DumbTrader.Services;
 
+internal static class StockEntrySignal
+{
+    // A new bar is needed once the original recovery is stale or has lost
+    // half its original room to the protective price. Never move the stop down.
+    internal static string? Reject(string strategy,SupervisorBar signal,DateTimeOffset now,decimal price,
+        decimal? stop,SupervisorBar? minute)
+    {
+        if (strategy is not ("vwap-reclaim" or "minute-breakout")) return null;
+        var age=now-signal.ClosedAt;
+        if (age<TimeSpan.Zero || age>=TimeSpan.FromSeconds(strategy=="minute-breakout"?60:120))
+            return "진입 신호 기한 경과 · 새 완성봉 대기";
+        if (price<=0 || signal.Close<=0 || stop is not >0 || stop>=signal.Close)
+            return "진입 신호 가격·보호선 미확인";
+        var floor=Math.Max(signal.Close*0.99m,(signal.Close+stop.Value)/2m);
+        if (price<floor) return "신호 종가 대비 하락 · 진입 보류";
+        if (age<TimeSpan.FromMinutes(1)) return null;
+        if (minute==null || minute.ClosedAt<=signal.ClosedAt || minute.ClosedAt>now ||
+            now-minute.ClosedAt>=TimeSpan.FromMinutes(1) || minute.Volume<=0)
+            return "진입 재확인용 최신 1분봉 대기";
+        if (minute.Close<floor || minute.Low<=stop || minute.Close<minute.Open && price<minute.Close)
+            return "1분봉 지지 이탈 · 새 신호 대기";
+        return null;
+    }
+}
+
 internal sealed record StockDepth(long Epoch, DateTimeOffset? ObservedAt, DateTimeOffset ReceivedAt,
     decimal Bid, decimal Ask, long BidSize, long AskSize)
 {

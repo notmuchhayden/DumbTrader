@@ -7,7 +7,7 @@ using Microsoft.Data.Sqlite;
 // Historical OHLCV replay, independent of receipt latency. No broker, accounts or live orders.
 internal static class MinuteComparison
 {
-    internal static async Task RunAsync(string database)
+    internal static async Task RunAsync(string database,bool study=false)
     {
         using var db = new SqliteConnection(new SqliteConnectionStringBuilder {
             DataSource=database, Mode=SqliteOpenMode.ReadOnly, Pooling=false }.ToString());
@@ -48,6 +48,11 @@ internal static class MinuteComparison
         {
             var strategy=catalog.Strategies[id];
             var assignment=await catalog.AssignAsync("offline","offline",strategy,DateTimeOffset.UtcNow,default);
+            if (study)
+            {
+                await StudyAsync(catalog,assignment,strategy.IntervalMinutes,sample);
+                continue;
+            }
             int signals=0, filled=0, forced=0;
             var returns=new List<decimal>();
             foreach(var run in sample)
@@ -88,6 +93,46 @@ internal static class MinuteComparison
             Console.WriteLine($"{id} signals={signals} fills={filled} endOfRun={forced}");
             foreach(decimal cost in new[]{0m,0.20m,0.35m})
                 if(returns.Count>0) Console.WriteLine($"cost={cost}% mean={returns.Average()-cost:F3}% worst={returns.Min()-cost:F3}% losses={returns.Count(r=>r<cost)}/{returns.Count}");
+        }
+    }
+
+    private static async Task StudyAsync(SupervisorCatalog catalog,SupervisorAssignment strategy,int width,List<SupervisorBar>[] sample)
+    {
+        var outcomes=new List<StockStopStudy.Observation>();
+        foreach(var run in sample)
+        {
+            var study=new StockStopStudy();
+            var completed=new List<SupervisorBar>();
+            var history=new List<SupervisorBar>();
+            for(int i=0;i<run.Count;i++)
+            {
+                var b=run[i];
+                history.Add(b);
+                SupervisorScriptOrder? buy=null;
+                bool sell=false;
+                var tick=SupervisorOrderRules.StockTick(b.Close,false);
+                if ((i+1)%width==0)
+                {
+                    var group=run.GetRange(i+1-width,width);
+                    completed.Add(new(b.ClosedAt,group[0].Open,group.Max(x=>x.High),group.Min(x=>x.Low),b.Close,group.Sum(x=>x.Volume)));
+                    if (i<59) continue;
+                    SupervisorScriptInput Input(int held)=>new(completed.ToArray(),b.Close,tick,held,0,held,0,0,
+                        held*b.Close,held==0,false) { Market="Stock",Symbol="STUDY",BestBid=b.Close,BestAsk=b.Close+tick };
+                    buy=await catalog.EvaluateAsync(strategy,Input(0),default);
+                    if (study.Holding)
+                        sell=(await catalog.EvaluateAsync(strategy,Input(1),default))?.Side==SupervisorOrderSide.Sell;
+                }
+                if(i>=59) outcomes.AddRange(study.Step(history,buy,sell,tick,tick,i==run.Count-1));
+            }
+        }
+        Console.WriteLine(strategy.StrategyId);
+        foreach(var p in StockStopStudy.Policies)
+        {
+            var trades=outcomes.Where(o=>o.Policy==p.Name && o.Event=="exit").ToArray();
+            if (trades.Length==0) { Console.WriteLine($"{p.Name} trades=0"); continue; }
+            Console.WriteLine($"{p.Name} n={trades.Length} forced={trades.Count(t=>t.Reason=="end")} "+
+                $"mean={trades.Average(t=>t.NetPercent):F3}% worst={trades.Min(t=>t.NetPercent):F3}% "+
+                $"scaled={trades.Average(t=>t.NetPercent*t.SizeRatio):F3}% loss={trades.Count(t=>t.NetPercent<0)}");
         }
     }
 }

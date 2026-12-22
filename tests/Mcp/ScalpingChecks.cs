@@ -115,12 +115,13 @@ internal static class ScalpingChecks
         public Task<SupervisorBrokerOrder[]> ReadPastOrdersAsync(SupervisorAccountState state,DateOnly day,CancellationToken token) =>
             Task.FromResult<SupervisorBrokerOrder[]>([new("OTHER","52",SupervisorOrderSide.Buy,1,999,0,null)
                 { ConfirmedDay=day,Cancelled=1 }]);
-        public Task<FutureExecution[]> ReadFutureExecutionsAsync(SupervisorAccountState snapshot,DateOnly start,DateOnly day,CancellationToken token)
+        public async Task<FutureExecution[]> ReadFutureExecutionsAsync(SupervisorAccountState snapshot,DateOnly start,DateOnly day,CancellationToken token)
         {
             Interlocked.Increment(ref DetailReads);
-            return Task.FromResult<FutureExecution[]>(MissingProof ? [] :
+            if (RecoverShort && !MissingProof) await Task.Delay(4200,token); // exceed the old shared 4 s deadline
+            return MissingProof ? [] :
                 [new(day,"42","11",Item.Symbol,SupervisorOrderSide.Sell,2,998,1,999),
-                 new(day,"42","12",Item.Symbol,SupervisorOrderSide.Sell,2,998,1,1001)]);
+                 new(day,"42","12",Item.Symbol,SupervisorOrderSide.Sell,2,998,1,1001)];
         }
         internal long Held;
         public long? Epoch { get; private set; } = 1;

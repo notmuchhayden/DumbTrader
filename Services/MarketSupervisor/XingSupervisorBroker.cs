@@ -288,6 +288,9 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
         static DateTime? Timestamp(string value) => DateTime.TryParseExact(value,
             ["yyyyMMddHHmmssfff", "yyyyMMddHHmmss"], CultureInfo.InvariantCulture, DateTimeStyles.None,
             out var at) ? at : null;
+        var rows=BlockCount(q,block);
+        int zeroBefore=zeroFills?.Count??0;
+        XingDiagnostics.Write($"future_detail stage=header rows={rows}");
         var echo = Text(q, header, "AcntNo");
         if (echo.Length == 0 || Text(q, header, "QrySrtDt") != DateKey(start ?? date) || Text(q, header, "QryEndDt") != DateKey(date))
             throw new InvalidOperationException("해외선물 체결 조회 계좌 또는 기간 불일치");
@@ -329,6 +332,8 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
                 Decimal(q, block, "AbrdFutsExecPrc", i), Timestamp(Text(q, block, "OrdSndDttm", i)),
                 Timestamp(Text(q, block, "ExecDttm", i))));
         }
+        var zero=(zeroFills?.Count??0)-zeroBefore;
+        XingDiagnostics.Write($"future_detail stage=parsed executions={fills.Count} zero={zero} skipped={rows-fills.Count-zero}");
         return (fills.ToArray(), NextBlockB(q));
     }
 
@@ -454,6 +459,8 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
             CheckEpoch(epoch);
             rows.Add(page.Value);
             cursor = page.Continuation;
+            if (code is "CIDBQ01800" or "CIDBQ02400")
+                XingDiagnostics.Write($"future_page code={code} page={rows.Count} parsed={(page.Value as Array)?.Length??0} more={cursor!=null}");
             if (cursor is not null && ((cursor.Length > 0 && !seen.Add(cursor)) || rows.Count >= 20))
                 throw new InvalidOperationException($"{code} 연속 조회가 완료되지 않았습니다.");
             return cursor is not null;

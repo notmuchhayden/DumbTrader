@@ -30,6 +30,10 @@ internal sealed record SupervisorSubmission(string AccountKey, string Instrument
     public long? QuantityBeforeScalpOrder { get; init; }
     public long BalanceConfirmedFills { get; init; }
     public DateTimeOffset? FirstFill { get; init; }
+    public decimal? EntryBasis { get; init; }
+    public decimal ExitAmount { get; init; }
+    public DateTimeOffset? ExitAt { get; init; }
+    public string? ReviewEnvironment { get; init; }
     public int ReplaceAttempts { get; init; }
 }
 
@@ -94,6 +98,9 @@ internal sealed partial class SupervisorStore
             CREATE TABLE IF NOT EXISTS SupervisorSignals (Id TEXT PRIMARY KEY, Reserved INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS SupervisorExecutions (Account TEXT, Instrument TEXT, Execution TEXT,
                 PRIMARY KEY(Account, Instrument, Execution));
+            CREATE TABLE IF NOT EXISTS SupervisorStopReviews (
+                Account TEXT, Instrument TEXT, Bar INTEGER, Minutes INTEGER, Body TEXT NOT NULL,
+                PRIMARY KEY(Account,Instrument,Bar,Minutes));
             CREATE TABLE IF NOT EXISTS SupervisorOrders (
                 Account TEXT NOT NULL, Instrument TEXT NOT NULL, Bar INTEGER NOT NULL, At INTEGER NOT NULL,
                 Body TEXT NOT NULL, PRIMARY KEY (Account, Instrument, Bar));
