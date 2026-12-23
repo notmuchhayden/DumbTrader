@@ -1036,6 +1036,34 @@ internal static class SupervisorChecks
                 Reconcile([half,open,other],one,two with { Executed=0 })==submission &&
                 Reconcile([half,open,other],one,two,two)==submission,
                 "multiple cover orders require individual terminal proof even across midnight");
+            var split = cover with { Quantity=qty/2 };
+            var tail = split with { ExecutionNumber="89",OrderQuantity=0,LimitPrice=0 };
+            var full = proof with { Side=cover.Side,Number="66" };
+            Check(Reconcile([open,split,tail],full).State=="reconciled" &&
+                Reconcile([open,split,tail])==submission &&
+                Reconcile([open,split,tail with { OrderQuantity=qty+1 }],full)==submission &&
+                Reconcile([open,split,tail with { LimitPrice=99 }],full)==submission,
+                "only independently proved split fills may omit repeated order fields");
+            var add = open with { OrderNumber="67",ExecutionNumber="90",
+                SentLocal=open.FilledLocal!.Value.AddSeconds(1),FilledLocal=open.FilledLocal.Value.AddSeconds(2) };
+            var larger = cover with { OrderQuantity=qty*2,Quantity=qty*2 };
+            var addRow = proof with { Number="67" };
+            var largerRow = full with { Quantity=qty*2,Executed=qty*2 };
+            SupervisorSubmission Additional(FutureExecution[] trades,out string reason,params SupervisorBrokerOrder[] ledger) =>
+                SupervisorOrderRules.RecoverClosedEntry(submission,historic,flat.TradeDay,
+                    [open,..trades],[proof,..ledger],out reason);
+            Check(Additional([larger,add],out _,addRow,largerRow) is { State:"reconciled" } scaled &&
+                scaled.KnownFilled==qty &&
+                Additional([larger,add],out var why,largerRow)==submission && why.Contains("#2") &&
+                !why.Contains("00042") && Additional([add,larger],out _,addRow,largerRow,one)==submission &&
+                Additional([add,larger],out _,addRow,largerRow with { Remaining=1 })==submission &&
+                Additional([cover,add,larger with { OrderNumber="68",Quantity=qty,OrderQuantity=qty,
+                    ExecutionNumber="91",FilledLocal=cover.FilledLocal!.Value.AddSeconds(4) }],out _,full,addRow,
+                    full with { Number="68" }).State=="reconciled" &&
+                Additional([cover,add with { FilledLocal=cover.FilledLocal!.Value.AddSeconds(1) },
+                    cover with { OrderNumber="68",ExecutionNumber="91",FilledLocal=cover.FilledLocal.Value.AddSeconds(2) }],
+                    out _,full,addRow,full with { Number="68" })==submission,
+                "verified additions close only a single continuous position with a complete ledger");
         }
         SupervisorSubmission Night(params FutureExecution[] fills) =>
             SupervisorOrderRules.RecoverFutureEntry(overnight,hk,fills,out _);
@@ -1593,6 +1621,10 @@ internal static class SupervisorChecks
         int Repair(params CodexSupervisorAnalyst.BarSnapshot[] windows) =>
             CodexSupervisorAnalyst.RepairInterval(windows,now,true,true);
         Check(Repair()==1 && Repair(sparse with { ClosedAt=now.AddMinutes(-3) })==1 &&
+            CodexSupervisorAnalyst.RepairInterval([],now,true,true,true)==10 &&
+            CodexSupervisorAnalyst.RepairInterval([],now,true,true,true,width=>width==10)==5 &&
+            CodexSupervisorAnalyst.RepairInterval([],now,false,true,true)==5 &&
+            CodexSupervisorAnalyst.RepairInterval([],now,false,true,true,_=>true)==0 &&
             Repair(sparse)==10 && Repair(minute,Snapshot(5))==10 && Repair(minute,Snapshot(10))==5 &&
             Repair(minute,Snapshot(5),Snapshot(10))==0 &&
             CodexSupervisorAnalyst.RepairInterval([minute],now,false,true)==5 &&

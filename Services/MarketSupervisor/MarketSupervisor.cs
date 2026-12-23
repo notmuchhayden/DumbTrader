@@ -696,7 +696,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 if (!Quiet()) continue;
                 if (now.Second<2) { delay=TimeSpan.FromSeconds(2); continue; }
                 var pool = config.Accounts.SelectMany(account=>_feedCoordinator.AnalysisTargets(account.Market))
-                    .Where(i=>!IsManual(i) && (i.Market!="Stock" || StockScanAllowed(now,false)))
+                    .Where(i=>!IsManual(i) && (i.Market!="Stock" || StockScanAllowed(now)))
                     .DistinctBy(i=>i.Id).ToArray();
                 foreach (var old in last.Where(x=>now-x.Value>TimeSpan.FromMinutes(10)).ToArray()) last.Remove(old.Key);
                 bool Held(SupervisorInstrument i) => config.Accounts.Any(a=>a.Market==i.Market &&
@@ -720,7 +720,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 using var stop = CancellationTokenSource.CreateLinkedTokenSource(token,analysis.Token);
                 stop.CancelAfter(TimeSpan.FromSeconds(5));
                 bool Current() => Quiet() && !IsManual(item) && _broker.Epoch==_calendar.Epoch &&
-                    (item.Market!="Stock" || StockScanAllowed(_clock.GetUtcNow(),false));
+                    (item.Market!="Stock" || StockScanAllowed(_clock.GetUtcNow()));
                 delay = await _calendar.RotateMinuteAsync(item,Current,stop.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { }

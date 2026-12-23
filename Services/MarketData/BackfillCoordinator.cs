@@ -141,9 +141,17 @@ internal sealed class BackfillCoordinator(XingQueryExecutor archive, TimeProvide
                 if (archive.SessionEpoch != epoch || !current())
                     throw new InvalidOperationException("과거 자료 조회 중 세션 변경");
                 if (!reserve()) throw new XingQueryException("budget_exhausted","과거 조회 예산 소진");
-                XingTrInput.Set(q, input, ("shcode", item.Symbol), ("ncnt", interval.ToString(CultureInfo.InvariantCulture)), (stock ? "qrycnt" : "readcnt", "1000"), ("cts_date", dateKey), ("cts_time", timeKey));
+                // Set clears the entire block. Include the cursor and symbol on every page.
+                var width=interval.ToString(CultureInfo.InvariantCulture);
                 if (stock)
-                    XingTrInput.Set(q, input, ("nday", "0"), ("sdate", from.ToString("yyyyMMdd")), ("stime", ""), ("edate", to.ToString("yyyyMMdd")), ("etime", ""), ("comp_yn", "N"), ("krx_mmk_gubun", "K"));
+                    XingTrInput.Set(q,input,("shcode",item.Symbol),("ncnt",width),("qrycnt","1000"),
+                        ("cts_date",dateKey),("cts_time",timeKey),("nday","0"),
+                        ("sdate",from.ToString("yyyyMMdd",CultureInfo.InvariantCulture)),("stime",""),
+                        ("edate",to.ToString("yyyyMMdd",CultureInfo.InvariantCulture)),("etime",""),
+                        ("comp_yn","N"),("krx_mmk_gubun","K"));
+                else
+                    XingTrInput.Set(q,input,("shcode",item.Symbol),("ncnt",width),("readcnt","1000"),
+                        ("cts_date",dateKey),("cts_time",timeKey));
             }, q => new XingTrResponse(code, q, fields: fields, maxRows: 1000), response =>
             {
                 var count = response.GetBlockCount(output);

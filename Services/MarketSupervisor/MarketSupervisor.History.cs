@@ -157,7 +157,8 @@ internal sealed partial class MarketSupervisor
                             changed=true;
                         }
                         RiskLog(account,o.InstrumentId,$"과거 주문 {day:yyyyMMdd} · 원장 일치 {same}건 · 비교 {mismatch} · "+
-                            (result==o?reason:$"종결 {result.State} · 체결 {result.KnownFilled}"));
+                            (result==o?reason:$"종결 {result.State} · 체결 {result.KnownFilled}" +
+                                (result.State=="reconciled" && !Held(o,fresh) && o.Opening ? $" · {reason}" : "")));
                     }
                     _historyRetry[key]=(fingerprint,_clock.GetUtcNow().AddSeconds(day<fresh.TradeDay && !group.Any(o=>Held(o,fresh)) ? 180 : 30));
                 }

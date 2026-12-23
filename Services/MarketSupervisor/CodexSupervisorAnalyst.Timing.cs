@@ -36,6 +36,7 @@ internal sealed partial class CodexSupervisorAnalyst
     internal sealed record BarSnapshot(int Minutes, int Count, DateTimeOffset ClosedAt, decimal? High,
         decimal? Low, decimal Close, long Volume, decimal? Average20, bool Complete, int LiveCount)
     {
+        internal int TodayCount { get; init; }
         internal int Consecutive { get; init; }
         internal decimal? BreakoutHigh10 { get; init; }
         internal decimal? VolumeRatio10 { get; init; }
@@ -80,14 +81,16 @@ internal sealed partial class CodexSupervisorAnalyst
 
     // Spend at most one planned chart request per symbol in each pass. A full
     // minute page can supply all intervals. Sparse contracts may need native bars.
-    internal static int RepairInterval(BarSnapshot[] windows, DateTimeOffset now, bool future, bool supplement)
+    internal static int RepairInterval(BarSnapshot[] windows, DateTimeOffset now, bool future, bool supplement,
+        bool minuteDeferred=false, Func<int,bool>? deferred=null)
     {
         bool Ready(int width) => windows.Any(b=>b.Minutes==width && b.UsableAt(now));
         var recentMinute = windows.Any(b=>b.Minutes==1 && b.ClosedAt<=now && now-b.ClosedAt<TimeSpan.FromMinutes(1));
-        if (!Ready(1) && !(supplement && recentMinute)) return 1;
-        if (future && !Ready(10)) return 10;
-        if (!Ready(5)) return 5;
-        return !Ready(10) ? 10 : 0;
+        if (!Ready(1) && !minuteDeferred && !(supplement && recentMinute)) return 1;
+        bool Needed(int width)=>!Ready(width) && deferred?.Invoke(width)!=true;
+        if (future && Needed(10)) return 10;
+        if (Needed(5)) return 5;
+        return Needed(10) ? 10 : 0;
     }
 
     internal async Task<Dictionary<string, BarSnapshot[]>> PrepareBarsAsync(SupervisorInstrument[] items, long epoch,
@@ -114,6 +117,12 @@ internal sealed partial class CodexSupervisorAnalyst
             if (remote && !Allowed()) return;
             try
             {
+                if (remote && warmUntil!=null && minutes==1 &&
+                    await service.RepairPreviousStockAsync(item,now,Allowed,sends.Reserve,ct).ConfigureAwait(false))
+                {
+                    remote=false;
+                    now=clock.GetUtcNow();
+                }
                 var result = await service.GetBarsAsync(new(item, minutes, 21) { MinutePairId = pairId },
                     new(remote ? MarketUse.LiveAnalysis : MarketUse.LocalOnly, now, KnownAtUtc: remote ? null : now, Reserve: sends.Reserve,
                         Authorized: remote ? Allowed : current, Lifetime: ct), ct).ConfigureAwait(false);
@@ -130,15 +139,17 @@ internal sealed partial class CodexSupervisorAnalyst
                     item.Market == "Stock" ?
                         LiveWindowComplete(bars,minutes,await service.LastCloseAsync(new(item,minutes,21),now,ct).ConfigureAwait(false)) :
                         FutureLiveWindow(new(item,minutes,21),bars,now,await service.SessionsAsync(item,now,ct).ConfigureAwait(false));
-                var recent = minutes==1 && item.Market=="Stock" && bars.Length>=11
-                    ? RecentMinutes(bars,await service.LastCloseAsync(new(item,1,11),now,ct).ConfigureAwait(false)) : 0;
+                var today = item.Market=="Stock" ?
+                    bars.Where(b=>MarketTime.KoreaDay(b.OpenUtc)==MarketTime.KoreaDay(now)).ToArray() : [];
+                var recent = minutes==1 && today.Length>0
+                    ? RecentMinutes(today,await service.LastCloseAsync(new(item,1,11),now,ct).ConfigureAwait(false)) : 0;
                 var lastTen = prior.TakeLast(10).ToArray();
                 snapshots[(item.Id, minutes)] = new(minutes, bars.Length, last.ClosedUtc, prior.Max(b => (decimal?)b.High),
                     prior.Min(b => (decimal?)b.Low), last.Close, last.Volume,
                     bars.Length >= 20 ? bars.TakeLast(20).Average(b => b.Close) : null,
                     complete,liveCount)
                 {
-                    Consecutive=recent,
+                    TodayCount=today.Length,Consecutive=recent,
                     BreakoutHigh10=recent>=11 ? lastTen.Max(b=>b.High) : null,
                     VolumeRatio10=recent>=11 ? last.Volume/lastTen.Average(b=>(decimal)b.Volume) : null
                 };
@@ -164,7 +175,7 @@ internal sealed partial class CodexSupervisorAnalyst
                     var now = clock.GetUtcNow();
                     var width = fiveOnly ? (windows.Any(b=>b.UsableAt(now)) ? 0 : 5) :
                         warmUntil.HasValue ? new[]{1,5}.FirstOrDefault(w=>!windows.Any(b=>b.Minutes==w && b.Complete)) :
-                        RepairInterval(windows,now,item.Market=="OFuture",supplement);
+                        service.RepairWidth(item,windows,now,supplement);
                     if (width==0) continue;
                     var code = BarCode(item);
                     var ahead = missing.Count(p => BarCode(p.Item) == code);
@@ -204,7 +215,8 @@ internal sealed partial class CodexSupervisorAnalyst
                 log.Chart(item.Market=="Stock" ? "t8412" : "o3103","analysis_window",minutes:target.Minutes,
                     rows:window?.Count ?? 0,coverage:window==null ? "Unavailable" :
                         window.Complete ? "Complete" : window.ShortReady ? "ShortReady" : "Partial",
-                    preparation:fiveOnly || supplement ? "supplement" : warmUntil!=null ? "warmup" : "regular");
+                    preparation:fiveOnly || supplement ? "supplement" : warmUntil!=null ? "warmup" : "regular",
+                    consecutive:target.Minutes==1 && item.Market=="Stock" ? window?.Consecutive : null);
             }
         return snapshots.GroupBy(p => p.Key.Id).ToDictionary(g => g.Key, g => g.Select(p => p.Value)
             .OrderBy(b => b.Minutes).ToArray());

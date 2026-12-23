@@ -246,7 +246,7 @@ internal static class SupervisorOrderRules
         var entry = fills.Where(e=>e.OrderNumber.TrimStart('0')==number).ToArray();
         var others = fills.Where(e=>e.OrderNumber.TrimStart('0')!=number).ToArray();
         var exit = others.Where(e=>!EarlierFill(e,local)).ToArray();
-        var summary = $"상세 체결 {fills.Length}건 · 진입 일치 {entry.Length}건 · 이전 제외 {fills.Length-entry.Length-exit.Length}건 · 청산 후보 {exit.Length}건";
+        var summary = $"상세 체결 {fills.Length}건 · 진입 일치 {entry.Length}건 · 이전 제외 {fills.Length-entry.Length-exit.Length}건 · 후속 후보 {exit.Length}건";
         var start = ExecutionStart(local,day);
         var qty = local.Order.Quantity;
         reason = $"{summary} · 체결 식별·일자·수량 또는 시각 불명";
@@ -265,31 +265,68 @@ internal static class SupervisorOrderRules
             rows[0].Remaining!=0 || rows[0].Executed!=qty || rows[0].Cancelled!=0 || rows[0].Rejected!=0 ||
             rows[0].Modified!=0) return local;
         var lastEntry = entry.Max(e=>e.FilledLocal);
-        reason = $"{summary} · 진입 이후 반대 방향 체결 확인 대기";
-        if (exit.Length==0 || exit.Any(e=>e.Side==local.Order.Side || e.FilledLocal<=lastEntry ||
-            e.FilledLocal<e.SentLocal || e.Day<entry[0].Day)) return local;
-        var closed = exit.Sum(e=>(decimal)e.Quantity);
-        reason = $"{summary} · 청산 합계 {closed}/{qty}계약 불일치";
-        if (closed!=qty) return local;
-        var groups = exit.GroupBy(e=>e.OrderNumber.TrimStart('0')).ToArray();
-        reason = $"{summary} · 청산 주문별 원장·체결 수량 불일치";
+        var groups = exit.OrderBy(e=>e.FilledLocal).GroupBy(e=>e.OrderNumber.TrimStart('0')).ToArray();
+        // Number groups locally. Do not log account, broker order or execution identifiers.
+        string Describe(IGrouping<string,FutureExecution> group,int index)
+        {
+            var first = group.First();
+            var orders = ledger[group.Key].ToArray();
+            var detail = orders.Length==1 ? $"{orders[0].Side} {orders[0].Executed}/{orders[0].Quantity} 잔{orders[0].Remaining} 취{orders[0].Cancelled} 거{orders[0].Rejected} 정{orders[0].Modified}" :
+                $"{orders.Length}건";
+            return $"#{index+1} {first.Side} {first.Day:MMdd} 발송 {first.SentLocal:MMdd-HHmmss.fff} 체결 {first.FilledLocal:MMdd-HHmmss.fff}~{group.Last().FilledLocal:HHmmss.fff} {group.Sum(e=>(decimal)e.Quantity)}/{first.OrderQuantity} 원장 {detail}";
+        }
+        summary += $" · 진입 {local.Order.Side} {lastEntry:MMdd-HHmmss.fff} {qty}계약 · " +
+            string.Join(" · ",groups.Take(4).Select(Describe));
+        reason = $"{summary} · 후속 체결 없음";
+        if (exit.Length==0) return local;
+        reason = $"{summary} · 진입 이전·동시 체결 또는 발송/체결 순서 불일치";
+        if (exit.Any(e=>e.FilledLocal<=lastEntry || e.FilledLocal<e.SentLocal || e.Day<entry[0].Day)) return local;
+        var added = exit.Any(e=>e.Side==local.Order.Side);
+        var allDetails = fills.ToLookup(e=>e.OrderNumber.TrimStart('0'));
         foreach (var group in groups)
         {
             var first = group.First();
             var executed = group.Sum(e=>(decimal)e.Quantity);
-            if (others.Count(e=>e.OrderNumber.TrimStart('0')==group.Key)!=group.Count() ||
-                group.Any(e=>e.Day!=first.Day || e.OrderQuantity!=first.OrderQuantity ||
-                e.LimitPrice!=first.LimitPrice) || executed>first.OrderQuantity) return local;
+            reason = $"{summary} · 주문 내 방향·일자 충돌 또는 진입 전후 체결 혼재";
+            if (allDetails[group.Key].Count()!=group.Count() ||
+                group.Any(e=>e.Day!=first.Day || e.Side!=first.Side)) return local;
             var matches = ledger[group.Key].ToArray();
-            // A single fully filled cover can still be proved by the detail ledger alone.
-            // Split exits and cancelled remainders need independent terminal rows.
-            if (matches.Length==0 && groups.Length==1 && first.Day==entry[0].Day && executed==first.OrderQuantity) continue;
-            if (matches.Length!=1 || matches[0] is not { Remaining:0, Modified:0, Cancelled:>=0, Rejected:>=0 } proof ||
-                proof.Side!=first.Side || proof.ConfirmedDay!=first.Day || proof.Quantity!=first.OrderQuantity ||
-                proof.Price!=first.LimitPrice ||
+            if (matches.Length==0 && !added && groups.Length==1 && first.Day==entry[0].Day &&
+                group.All(e=>e.OrderQuantity==executed && e.LimitPrice==first.LimitPrice)) continue;
+            reason = $"{summary} · 후속 원장 누락·중복 또는 방향·일자 불일치";
+            if (matches.Length!=1 || matches[0] is not { } proof ||
+                proof.Side!=first.Side || proof.ConfirmedDay!=first.Day) return local;
+            reason = $"{summary} · 후속 미종결·정정 또는 체결 합계 불일치";
+            if (proof.Remaining!=0 || proof.Modified!=0 || proof.Cancelled<0 || proof.Rejected<0 ||
                 proof.Executed!=executed || executed+proof.Cancelled+proof.Rejected!=proof.Quantity) return local;
+            // Subsequent executions of one order may omit its order fields. Require
+            // at least one full match and never overwrite conflicting nonzero values.
+            reason = $"{summary} · 후속 주문 수량·지정가 불일치";
+            if (!group.Any(e=>e.OrderQuantity==proof.Quantity && e.LimitPrice==proof.Price) ||
+                group.Any(e=>e.OrderQuantity!=0 && e.OrderQuantity!=proof.Quantity ||
+                    e.LimitPrice!=0 && e.LimitPrice!=proof.Price)) return local;
         }
-        reason = "전량 진입·청산 및 잔고 확인";
+        if (added)
+        {
+            // A scale-in needs a fully accounted ledger, including trades before
+            // dispatch. Never pair a close with an unrelated later re-entry.
+            reason = $"{summary} · 추가 진입 전후 원장·상세 체결 귀속 불명";
+            if (exit.Any(e=>e.SentLocal==null || e.SentLocal<=lastEntry) ||
+                ledger.Any(g=>g.Any(o=>o.Executed>0) &&
+                    (g.Count()!=1 || g.First().Executed!=allDetails[g.Key].Sum(e=>(decimal)e.Quantity))) ||
+                fills.Any(e=>!ledger[e.OrderNumber.TrimStart('0')].Any(o=>o.ConfirmedDay==e.Day && o.Side==e.Side)) ||
+                fills.Sum(e=>e.Side==local.Order.Side ? (decimal)e.Quantity : -e.Quantity)!=0) return local;
+        }
+        decimal balance=qty;
+        foreach (var at in exit.GroupBy(e=>e.FilledLocal).OrderBy(g=>g.Key))
+        {
+            reason = $"{summary} · 청산 후 재진입·방향 반전 또는 동시 양방향 체결";
+            if (balance<=0 || at.Any(e=>e.Side!=at.First().Side)) return local;
+            balance += at.Sum(e=>e.Side==local.Order.Side ? (decimal)e.Quantity : -e.Quantity);
+        }
+        reason = $"{summary} · 후속 체결 반영 후 잔량 {balance}계약";
+        if (balance!=0) return local;
+        reason = $"{summary} · 전량 진입·청산 및 잔고 확인";
         return local with { State="reconciled", ReportedFilled=qty, BalanceConfirmedFills=qty, LastOrderIssue=null };
     }
 

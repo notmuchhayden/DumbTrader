@@ -11,6 +11,28 @@ internal sealed class XingTrafficLog : IDisposable
     private readonly Channel<(DateTimeOffset At, object Data, string? ChartMessage)> _events =
         Channel.CreateUnbounded<(DateTimeOffset, object, string?)>(new() { SingleReader = true });
     private readonly Task _writer;
+    private readonly Dictionary<(string Code,string Action,int? Minutes,string? Coverage),
+        (DateTimeOffset At,int Skipped)> _displayed = [];
+
+    // Only collapse the UI stream. Keep every per-request record in chart JSONL.
+    internal string DisplayChart(string code,string action,int? minutes,string? coverage,
+        DateTimeOffset at,string message)
+    {
+        if (coverage is not ("Partial" or "MissingRange" or "InsufficientSamples" or "Unavailable" or "NotCollected"))
+            return message;
+        var key=(code,action,minutes,coverage);
+        lock (_displayed)
+        {
+            var prior=_displayed.GetValueOrDefault(key);
+            if (at>=prior.At && at-prior.At<TimeSpan.FromMinutes(1))
+            {
+                _displayed[key]=(prior.At,prior.Skipped+1);
+                return "";
+            }
+            _displayed[key]=(at,0);
+            return prior.Skipped==0 ? message : $"{message} · 같은 유형 {prior.Skipped}건 생략";
+        }
+    }
 
     internal XingTrafficLog(string? directory = null, LoggingService? display = null)
     {
@@ -23,7 +45,7 @@ internal sealed class XingTrafficLog : IDisposable
                 try
                 {
                     Directory.CreateDirectory(directory);
-                    if (message != null) display?.Log(message);
+                    if (!string.IsNullOrEmpty(message)) display?.Log(message);
                     var prefix = message == null ? "tr" : "chart";
                     var file = Path.Combine(directory, $"{prefix}-{at:yyyyMMdd}.jsonl");
                     await File.AppendAllTextAsync(file, JsonSerializer.Serialize(data) + Environment.NewLine);
@@ -49,7 +71,7 @@ internal sealed class XingTrafficLog : IDisposable
 
     internal void Chart(string code, string action, Guid? groupId = null, int? minutes = null,
         int? aggregated = null, int? rows = null, string? coverage = null, MarketRange[]? gaps = null,
-        string? preparation = null)
+        string? preparation = null, int? consecutive = null)
     {
         var trace = MarketRequestTrace.Current;
         var at = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, MarketTime.Seoul);
@@ -66,9 +88,9 @@ internal sealed class XingTrafficLog : IDisposable
             "cache_hit" => "차트 응답 캐시 재사용",
             _ => action
         };
-        _events.Writer.TryWrite((at, new { at, runId = _runId, code, action, groupId, minutes, aggregated, rows, preparation,
+        _events.Writer.TryWrite((at, new { at, runId = _runId, code, action, groupId, minutes, aggregated, rows, preparation, consecutive,
             coverage, gapCount = gaps?.Length, missingRanges = gaps?.Take(5).ToArray(), requestId = trace?.Id, purpose = trace?.Purpose.ToString() },
-            $"Xing 차트 {code} · {label} · {groupId ?? trace?.Id:N}"));
+            DisplayChart(code,action,minutes,coverage,at,$"Xing 차트 {code} · {label} · {groupId ?? trace?.Id:N}")));
     }
 
     public void Dispose()

@@ -52,7 +52,7 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
             if (calendar.Any(s => s.StartUtc <= now && now < s.EndUtc)) return false;
             if (calendar.Any(s => s.TradingDay == tradingDay)) return true;
         }
-        if (scheduledBreak) return true;
+        if (scheduledBreak || MarketCalendar.CusBreak(item,now)) return true;
         if (sessions.Any(s=>s.StartUtc<=now && s.EndUtc>now)) return false;
         var previous = sessions.Where(s=>s.EndUtc<=now).MaxBy(s=>s.EndUtc);
         return previous != null && sessions.Any(s=>s.StartUtc>now) && now-previous.EndUtc<=TimeSpan.FromDays(7);
@@ -66,14 +66,25 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
         var now = clock.GetUtcNow();
         if (item.Market=="OFuture" && !(await SessionsAsync(item,now,token).ConfigureAwait(false))
             .Any(s=>s.StartUtc<=now && now<s.EndUtc)) return TimeSpan.FromSeconds(5);
+        var used = 0;
+        bool Reserve() => current() && Interlocked.Increment(ref used)==1;
+        if (item.Market=="Stock" && StockAnalysisPolicy.PreOpen(now,StockCalendar(now))!=null)
+        {
+            await RepairPreviousStockAsync(item,now,current,Reserve,token).ConfigureAwait(false);
+            return TimeSpan.FromSeconds(5);
+        }
         // The broker exposes a latest-page query. Repair a recent tail with
         // its ordinary 40-row page, reserving full preloads for deeper gaps.
         var local = await GetBarsAsync(new(item,1,210),new(MarketUse.LocalOnly,now,KnownAtUtc:now,Lifetime:token),token).ConfigureAwait(false);
         if (local.Status==MarketStatus.Complete || !current()) return TimeSpan.FromSeconds(5);
-        var shallow = TailRepair(local.Items,now);
-        var used = 0;
-        bool Reserve() => current() && Interlocked.Increment(ref used)==1;
-        var read = await GetBarsAsync(shallow ? new(item,1,39) : new(item,1,210) { MinutePairId=Guid.NewGuid() },
+        if (item.Market=="Stock" && local.Items.Count(b=>MarketTime.KoreaDay(b.OpenUtc)==MarketTime.KoreaDay(now))<210 &&
+            await RepairPreviousStockAsync(item,now,current,Reserve,token).ConfigureAwait(false))
+            return TimeSpan.FromSeconds(5);
+        if (MinuteDeferred(item,now)) return TimeSpan.FromSeconds(5);
+        var opening=item.Market=="Stock" && backfill!=null ? OpeningMinuteCount(StockCalendar(now),now) : null;
+        if (opening==0) return TimeSpan.FromSeconds(5);
+        var read = await GetBarsAsync(opening is { } elapsed ? new(item,1,elapsed) :
+            TailRepair(local.Items,now) ? new(item,1,39) : new(item,1,210) { MinutePairId=Guid.NewGuid() },
             new(MarketUse.LiveAnalysis,now,Reserve:Reserve,Authorized:current,Lifetime:token),token).ConfigureAwait(false);
         return read.Reason is "busy" or "budget_exhausted" or "ProviderError" || scheduler.ChartPaused
             ? pause : TimeSpan.FromSeconds(5);
@@ -149,6 +160,7 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
             context.Check();
             token.ThrowIfCancellationRequested();
             _metrics[context.Purpose].Record(result);
+            if (context.Purpose==MarketUse.LiveAnalysis) TrackMinuteGap(query,result,clock.GetUtcNow());
             if (context.Purpose == MarketUse.LiveAnalysis && query.Minutes is 1 or 5 or 10)
                 scheduler?.TrafficLog?.Chart(query.Item.Market == "Stock" ? "t8412" : "o3103",
                     "analysis_result", query.MinutePairId, query.Minutes, rows: result.Items.Length,
@@ -178,6 +190,10 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
         var count = q.LastSessions ?? q.Count;
         var cacheable = ctx.Purpose == MarketUse.Preview && q.Range == null && ctx.KnownAtUtc == null && count <= 180;
         var sessions = await SessionsAsync(q.Item, ctx.KnownAtUtc ?? now, token).ConfigureAwait(false);
+        if (ctx.Purpose==MarketUse.LiveAnalysis && q.Range==null && q.Minutes<1440 &&
+            MarketCalendar.CusBreak(q.Item,now) && !sessions.Any(s=>s.Source.StartsWith("calendar/open/") &&
+                s.StartUtc<=now && now<s.EndUtc))
+            return new([],MarketStatus.Unavailable,"calendar","SessionBreak");
         if (q.Item.Market=="OFuture" && q.Minutes is 1 or 5 or 10 && q.Range==null &&
             ctx.Purpose==MarketUse.LiveAnalysis && ctx.KnownAtUtc==null && ctx.AllowsRemote &&
             BackfillEnabled && Mode(q.Item,"AI")==MarketMode.Enabled && catalog!=null && epoch!=null &&

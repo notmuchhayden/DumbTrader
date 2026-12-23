@@ -498,6 +498,12 @@ internal sealed partial class MarketSupervisor
         }
         var day = account.TradeDay == default ? MarketTime.KoreaDay(now) : account.TradeDay;
         var segment = new TradingSession(item.Id,day.ToString("yyyyMMdd"),open,close,"xing-demo",now);
+        if (calendar.Length==0 && MarketCalendar.IsCus(item))
+        {
+            var active=MarketCalendar.CusSegments(segment).SingleOrDefault(s=>s.StartUtc<=now && now<s.EndUtc);
+            if (active==null) return (null,null,now.AddSeconds(30));
+            segment=active;
+        }
         return (TradingWindow.Resolve(item,plan.Profile!,[segment],now,Policy),basis,default);
     }
 

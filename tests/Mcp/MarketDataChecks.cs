@@ -267,6 +267,27 @@ internal static class MarketDataChecks
                 LocalMarketReader.BrokerClose("o3103","20261211","092000",5,MarketTime.FutureZone("HKEX")!,hk.Id)==bell.AddMinutes(80) && !hkHours.Any(s=>s.StartUtc<=bell.AddHours(4) && bell.AddHours(4)<s.EndUtc) &&
                 MarketSessionResolver.LastClose(new(hk,5),bell.AddHours(4.5),hkHours)==bell.AddHours(4),
                 "verified HKEX index lunch excluded from chart gaps");
+            var cus=hk with { Symbol="CUSF27",Id="OFuture/HKEX/CUSF27@2027-01",ContractMonth="2027-01" };
+            var cusOuter=outer with { Target="local/"+cus.Id,StartUtc=bell.AddHours(-13),
+                EndUtc=bell.AddHours(10.5),ReceivedUtc=bell.AddHours(-14) };
+            await store.SaveAsync([],clock.Now,token,session:cusOuter);
+            var cusHours=await service.SessionsAsync(cus,bell,token);
+            Check(cusHours.Length==2 && cusHours[0].StartUtc==bell.AddMinutes(30) &&
+                cusHours[0].EndUtc==cusOuter.EndUtc && cusHours[1].StartUtc==cusOuter.StartUtc &&
+                cusHours[1].EndUtc==bell.AddHours(-5) &&
+                await service.IsClosedAsync(cus,bell.AddMinutes(13),token) &&
+                !await service.IsClosedAsync(cus,bell.AddMinutes(30),token) &&
+                !await service.IsClosedAsync(cus,bell.AddHours(4),token) &&
+                MarketCalendar.CusBreak(cus,bell.AddHours(10.5)) && !MarketCalendar.CusBreak(cus,bell.AddHours(11)) &&
+                MarketSessionResolver.LastClose(new(cus,1),bell,cusHours)==bell.AddHours(-5),
+                "CUS breaks 04:00-09:30 and 19:30-20:00 KST, no index lunch");
+            var sessionEdge=new[] { bell.AddHours(-5),bell.AddMinutes(31) }.Select(end=>
+                new MarketBar(end.AddMinutes(-1),end,1,1,1,1,1,"o3103",end)).ToArray();
+            Check(CoveragePlanner.Assess(new(cus,1,2),new(MarketUse.LocalOnly,bell.AddMinutes(31)),
+                sessionEdge,cusHours,"DB").Status==MarketStatus.Complete,
+                "do not mark CUS intermission as missing minutes");
+            Check(MarketCalendar.CusSegments(cusOuter with { EndUtc=bell.AddHours(3) }).First().EndUtc==bell.AddHours(3),
+                "CUS cut-off cannot extend a shortened contract session");
             await store.SaveAsync([],clock.Now,token,session:outer with { Target="calendar/"+hk.Id,
                 Source="calendar/open/test",EndUtc=bell.AddHours(3), ReceivedUtc=bell.AddMinutes(-1) });
             Check((await service.SessionsAsync(hk,friday,token)) is [{ Source:"calendar/open/test" }],
@@ -533,6 +554,12 @@ internal static class MarketDataChecks
             var fake = new XingQueryChecks.FakeBroker();
             var logs = Directory.CreateTempSubdirectory("chart-events-");
             using var journal = new XingTrafficLog(logs.FullName);
+            if (journal.DisplayChart("t8412","analysis_result",1,"MissingRange",clock.Now,"first")!="first" ||
+                journal.DisplayChart("t8412","analysis_result",1,"MissingRange",clock.Now.AddSeconds(5),"again")!="" ||
+                journal.DisplayChart("o3103","analysis_result",1,"MissingRange",clock.Now,"other")!="other" ||
+                journal.DisplayChart("t8412","analysis_result",1,"Complete",clock.Now,"ok")!="ok" ||
+                !journal.DisplayChart("t8412","analysis_result",1,"MissingRange",clock.Now.AddMinutes(1),"next").Contains("1건 생략"))
+                throw new Exception("chart display coalescing must preserve recoveries and separate markets");
             var scheduler = new XingTrQuerySchedulerService { TrafficLog = journal };
             using var executor = await dispatcher.InvokeAsync(() => new XingQueryExecutor(scheduler,session,
                 new LoggingService(),dispatcher,fake.CreateQuery)).Task;
@@ -847,6 +874,61 @@ internal static class MarketDataChecks
             b.Minutes==width && b.Complete && b.UsableAt(clock.Now))))
             throw new Exception("one native repair should complete the analysis windows");
         Console.WriteLine("Native 10m supplement completed all four analysis windows with one request.");
+        await VerifyPreviousSessionAsync(factory,stock,executor,session,scheduler,dispatcher,fake,epoch,token);
+    }
+
+    private static async Task VerifyPreviousSessionAsync(Factory factory,SupervisorInstrument stock,
+        XingQueryExecutor executor,IXASessionService session,XingTrQuerySchedulerService scheduler,
+        Dispatcher dispatcher,XingQueryChecks.FakeBroker fake,long epoch,CancellationToken token)
+    {
+        var open=MarketTime.KoreaStart(new DateOnly(2026,12,23)).AddHours(9);
+        var clock=new Clock(open.AddMinutes(-15));
+        var catalog=new BrokerQueryCatalog(executor,clock);
+        using var service=new MarketDataService(new(factory),new(factory),clock,catalog,session,
+            scheduler:scheduler,backfill:new(executor,clock));
+        var sessions=MarketCalendar.Bundled(clock.Now);
+        if (MarketDataService.OpeningMinuteCount(sessions,open.AddMinutes(13))!=13 ||
+            MarketDataService.OpeningMinuteCount(sessions,open.AddMinutes(39))!=null ||
+            MarketDataService.PreviousStockSession(sessions,open)?.TradingDay!="20261222" ||
+            MarketDataService.PreviousStockSession(sessions,open.AddDays(5))?.TradingDay!="20261224" ||
+            MarketDataService.PreviousStockSession(sessions.Where(s=>s.TradingDay!="20261222").ToArray(),open)!=null)
+            throw new Exception("previous session must respect holidays and unknown weekdays");
+        await service.Store.SaveAsync([],clock.Now,token,calendar:sessions);
+        var item=stock with { Id="Stock/KOSPI/991104",Symbol="991104" };
+        int sends=0;
+        bool Reserve()=>Interlocked.Increment(ref sends)==1;
+        var repair=service.RepairPreviousStockAsync(item,clock.Now,()=>true,Reserve,token);
+        var request=await fake.NextAsync(token);
+        if (request.Code!="t8412" || request.Input["shcode"]!=item.Symbol ||
+            request.Input["qrycnt"]!="1000" || request.Input["sdate"]!="20261222" ||
+            request.Input["edate"]!="20261222" || request.Input["ncnt"]!="1")
+            throw new Exception("previous-session repair needs an explicit trading date");
+        await dispatcher.InvokeAsync(()=>
+        {
+            request.Query.Output["t8412OutBlock"]=[new(){["shcode"]=item.Symbol}];
+            request.Query.RespondRows("t8412OutBlock1",Enumerable.Range(0,220).Select(i=>new Dictionary<string,string>
+            {
+                ["date"]="20261222",["time"]=new TimeOnly(15,20).AddMinutes(-i).ToString("HHmmss"),
+                ["open"]="100",["high"]="103",["low"]="99",["close"]="101",["jdiff_vol"]="40"
+            }).ToArray());
+        }).Task;
+        if (!await repair || await service.RepairPreviousStockAsync(item,clock.Now,()=>true,Reserve,token) ||
+            sends!=1 || fake.TryTake()) throw new Exception("duplicate previous session page");
+        var key=MarketDataService.BarsKey(service.EnvironmentId,new(item,1));
+        clock.Now=open.AddMinutes(11);
+        await service.Store.SaveAsync(Enumerable.Range(0,11).Select(i=>MarketDataStore.Bar(key,
+            new(open.AddMinutes(i),open.AddMinutes(i+1),100,103,99,101,4,"t8412",clock.Now))),clock.Now,token);
+        using var news=new SupervisorNews(clock);
+        var root=Directory.CreateTempSubdirectory("minute-recovery-");
+        var options=new StrategyCandidateRepository(root.FullName);
+        var analyst=new CodexSupervisorAnalyst(new(options),options,new(catalog,service),
+            new(Path.Combine(AppContext.BaseDirectory,"strategy","supervisor")),news,clock,
+            new(Path.Combine(root.FullName,"minute.db")));
+        var prepared=await analyst.PrepareBarsAsync([item],epoch,()=>true,Reserve,token);
+        if (prepared[item.Id].Single(b=>b.Minutes==1) is not
+            { Count:21,TodayCount:11,Consecutive:11,Complete:true,ShortReady:true } || sends!=1)
+            throw new Exception("prior history must restore long windows without inflating intraday counts");
+        Console.WriteLine("Explicit prior KRX session repair, retry suppression and current 11m tail passed.");
     }
 
     private static async Task CaptureAndReconnectAsync(Factory factory,Clock clock,SupervisorInstrument stock,

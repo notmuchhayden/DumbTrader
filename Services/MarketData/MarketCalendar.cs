@@ -11,6 +11,38 @@ internal sealed record MarketSessionSegment(DateTime StartUtc,DateTime EndUtc);
 
 internal static class MarketCalendar
 {
+    // HKEX USD/CNH futures (CUS), Hong Kong local time. Only intersect a
+    // broker-supplied span; this schedule never establishes an open date.
+    internal static bool IsCus(SupervisorInstrument item) =>
+        item.Market=="OFuture" && item.Exchange is "HKEX" or "HKFE" &&
+        (item.BaseProductCode=="CUS" || item.Symbol is { Length:6 } symbol &&
+            symbol.StartsWith("CUS",StringComparison.Ordinal) && "FGHJKMNQUVXZ".Contains(symbol[3]) &&
+            char.IsAsciiDigit(symbol[4]) && char.IsAsciiDigit(symbol[5]));
+
+    internal static IEnumerable<TradingSession> CusSegments(TradingSession outer)
+    {
+        var hk=TimeSpan.FromHours(8);
+        var date=new DateTimeOffset(outer.EndUtc.ToOffset(hk).Date,hk);
+        for (; date.AddHours(27)>outer.StartUtc; date=date.AddDays(-1))
+        {
+            foreach (var (from,to) in new[]{(19d,27d),(8.5,18.5)})
+            {
+                var start=date.AddHours(from);
+                var end=date.AddHours(to);
+                if (start<outer.StartUtc) start=outer.StartUtc;
+                if (end>outer.EndUtc) end=outer.EndUtc;
+                if (start<end) yield return outer with { StartUtc=start.ToUniversalTime(),EndUtc=end.ToUniversalTime() };
+            }
+        }
+    }
+
+    internal static bool CusBreak(SupervisorInstrument item,DateTimeOffset now)
+    {
+        if (!IsCus(item)) return false;
+        var minute=now.ToOffset(TimeSpan.FromHours(8)).TimeOfDay.TotalMinutes;
+        return minute is >=180 and <510 or >=1110 and <1140;
+    }
+
     // KRX cash market, 2026 year-end notice (KIF ControlNo 371144).
     // Never extrapolate a session beyond the reviewed dates.
     internal static TradingSession[] Bundled(DateTimeOffset received)
@@ -200,11 +232,15 @@ internal sealed partial class MarketDataService
         var rows = await store.SessionsAsync(EnvironmentId+"/"+item.Id,known,token,
             item.Market=="Stock" ? "calendar/KRX" : "calendar/"+item.Id).ConfigureAwait(false);
         if (item.Exchange is not ("HKEX" or "HKFE") || item.Market!="OFuture") return rows;
-        // o3105 reports an outer span. Apply the existing index-only break to
-        // coverage as well as candidate selection. Explicit calendars stay intact.
+        // o3105 reports an outer span. Explicit calendars stay intact.
         List<TradingSession> segments = [];
         foreach (var row in rows)
         {
+            if (row.Source=="o3105" && MarketCalendar.IsCus(item))
+            {
+                segments.AddRange(MarketCalendar.CusSegments(row));
+                continue;
+            }
             var noon = new DateTimeOffset(row.EndUtc.ToOffset(TimeSpan.FromHours(8)).Date.AddHours(12),TimeSpan.FromHours(8));
             if (row.Source!="o3105" || !CodexSupervisorAnalyst.IndexBreak(item,noon))
             {
