@@ -721,6 +721,8 @@ internal static class SupervisorChecks
             }
             Check(Denied([monitor with { Direction="buy" }],reference,universe) &&
                 Denied([monitor with { Direction="monitor_short" }],reference,universe) &&
+                Denied([monitor],reference with { InstrumentId=held.Id },universe) &&
+                Denied([monitor with { Rationale=new("buy",[],["unknown"],null) }],reference,universe) &&
                 Denied([monitor],reference with { SupportsEntry=false },universe) &&
                 Denied([monitor,monitor],reference,universe) &&
                 Denied([monitor with { Rationale=new("buy",[reference.Id],[reference.Id],null) }],reference,universe) &&
@@ -787,6 +789,32 @@ internal static class SupervisorChecks
         var body = input.Split('\n', StringSplitOptions.RemoveEmptyEntries).Last(line => line.StartsWith('{'));
         using var json = JsonDocument.Parse(body);
         var payload = json.RootElement;
+        // Inspect the actual CLI inputs for tool calls, finish-only batches and repairs.
+        var schemaText = await File.ReadAllTextAsync(args[Array.IndexOf(args, "--output-schema") + 1]);
+        using var schema = JsonDocument.Parse(schemaText);
+        var fields = schema.RootElement.GetProperty("properties").GetProperty("Selections")
+            .GetProperty("items").GetProperty("properties");
+        var rationale = fields.GetProperty("Rationale").GetProperty("properties");
+        foreach (var list in new[] { fields.GetProperty("EvidenceIds"), rationale.GetProperty("Support"), rationale.GetProperty("Oppose") })
+        {
+            var items = list.GetProperty("items");
+            Check(items.GetProperty("type").GetString() == "string" && !items.TryGetProperty("enum", out _),
+                "batch evidence must not change the structured output prefix");
+        }
+        const string marker = "허용 목록=";
+        var tail = input.LastIndexOf(marker, StringComparison.Ordinal);
+        Check(tail > input.IndexOf(body, StringComparison.Ordinal), "evidence scope follows the candidate payload");
+        using var allowed = JsonDocument.Parse(input[(tail + marker.Length)..]);
+        var subjects = payload.GetProperty("candidates").EnumerateArray().Select(c=>c.GetProperty("id").GetString()!).ToHashSet();
+        Check(subjects.SetEquals(allowed.RootElement.EnumerateObject().Select(p=>p.Name)), "only current candidates in evidence scope");
+        foreach (var source in payload.GetProperty("sources").EnumerateArray())
+        {
+            var key = source.GetProperty("id").GetString();
+            var owner = source.GetProperty("instrumentId").GetString();
+            foreach (var subject in subjects)
+                Check(allowed.RootElement.GetProperty(subject).EnumerateArray().Any(x=>x.GetString()==key) ==
+                    (owner == null || owner == subject), "prompt preserves per-instrument evidence ownership");
+        }
         var strategyIds = payload.GetProperty("strategies").EnumerateArray().Select(s => s.GetProperty("id").GetString()!).ToArray();
         Check(body.Contains("양방향") && strategyIds.SequenceEqual(strategyIds.Order(StringComparer.Ordinal)) &&
             body.IndexOf("\"strategies\":", StringComparison.Ordinal) < body.IndexOf("\"observedAt\":", StringComparison.Ordinal),
@@ -867,7 +895,6 @@ internal static class SupervisorChecks
         var response=JsonSerializer.SerializeToNode(result)!.AsObject();
         if (payload.GetProperty("reviewContext").GetString() is "scalp-mixed" or "scalp-watch")
         {
-            var schemaText = await File.ReadAllTextAsync(args[Array.IndexOf(args, "--output-schema") + 1]);
             Check(schemaText.Contains("monitor_long") && schemaText.Contains("monitor_short") &&
                 input.Contains("실시간 감시 대상을 선정"), "explicit monitoring directions in the scalp request");
             var key = $"market/{entry}";
@@ -1100,12 +1127,6 @@ internal static class SupervisorChecks
         restart.RecordOrder(recovered);
         Check(restart.Reserve(exit) && !new SupervisorStore(path + ".verified").Reserve(exit with { Bar = 3 }),
             "verified entry allows one protective order, never a duplicate across restart");
-        using var scoped=JsonDocument.Parse(CodexSupervisorAnalyst.EvidenceSchema(
-            CodexSupervisorAnalyst.MarketSchema,["tr/example","tr/example","market/one"]));
-        var fields=scoped.RootElement.GetProperty("properties").GetProperty("Selections").GetProperty("items").GetProperty("properties");
-        Check(fields.GetProperty("EvidenceIds").GetProperty("items").GetProperty("enum").GetArrayLength()==2 &&
-            fields.GetProperty("Rationale").GetProperty("properties").GetProperty("Support").GetProperty("items").GetProperty("enum")[0].GetString()=="market/one",
-            "schema limits evidence and rationale to the current batch");
         var watch = new SupervisorSelection("Stock/KOSDAQ/271160", "watch", null, "관망", ["market/1"])
             { Rationale = new("buy", [], [], null) };
         Check(CodexSupervisorAnalyst.NormalizeWatch(watch, "Stock").Rationale == null &&

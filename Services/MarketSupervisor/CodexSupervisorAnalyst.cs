@@ -42,19 +42,6 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
             """["buy","sell","short","hold","watch"]""",
             """["monitor_long","monitor_short","hold","watch"]""", StringComparison.Ordinal) : schema;
     }
-    internal static string EvidenceSchema(string schema,IEnumerable<string> allowed)
-    {
-        var keys=allowed.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-        // Keep the schema bounded for large research contexts. Validation always
-        // checks instrument scope and entry eligibility independently of the model.
-        if (keys.Length==0 || keys.Length>120 || keys.Sum(k=>k.Length)>3500) return schema;
-        var root=System.Text.Json.Nodes.JsonNode.Parse(schema)!;
-        var pick=root["properties"]!["Selections"]!["items"]!["properties"]!;
-        var rationale=pick["Rationale"]!["properties"]!;
-        foreach (var field in new[]{pick["EvidenceIds"],rationale["Support"],rationale["Oppose"]})
-            field!["items"]!["enum"]=JsonSerializer.SerializeToNode(keys);
-        return root.ToJsonString();
-    }
 
     private static string CreateFinishSchema()
     {
@@ -576,12 +563,14 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                     var rejected = new HashSet<string>(StringComparer.Ordinal);
                     var diagnostics = new List<string>();
                     SupervisorSelection[] accepted = [];
-                    var byInstrument = ids.ToDictionary(id=>id,id=>sources.Where(kv=>kv.Value.InstrumentId==null ||
+                    // Structured output is part of the cache prefix. Keep batch-specific IDs
+                    // in the prompt tail and enforce ownership in ValidateSelections.
+                    var byInstrument = ids.Order(StringComparer.Ordinal).ToDictionary(id=>id,id=>sources.Where(kv=>kv.Value.InstrumentId==null ||
                         kv.Value.InstrumentId==id).Select(kv=>kv.Key).Order(StringComparer.Ordinal).ToArray());
                     input += "\n종목별 허용 근거 ID 목록. 목록에서 그대로 선택하고 Support·Oppose는 EvidenceIds의 부분집합으로만 쓴다. 관망 시 분류가 불확실하면 Rationale=null. 허용 목록=" +
                         JsonSerializer.Serialize(byInstrument);
-                    var scopedSchema = EvidenceSchema(finishOnly ? finishSchema : schema,byInstrument.Values.SelectMany(v=>v));
-                    var result = await client.ExecuteAsync<ToolStep>(runId, input, callSettings, effort, scopedSchema, 64 * 1024,
+                    var result = await client.ExecuteAsync<ToolStep>(runId, input, callSettings, effort,
+                        finishOnly ? finishSchema : schema, 64 * 1024,
                         step =>
                         {
                             var error = step.Action == "finish"
@@ -832,12 +821,9 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                         correcting ? prompt + "\n직전 조회가 거부됐다. toolResults의 사유와 validIds를 확인하고 정확한 종목 ID로 수정하여 재요청한다. 대상을 특정할 수 없다면 추측하지 않는다." : prompt;
                     if (retrying && idsForCall.Overlaps(repair))
                     {
-                        var allowed = evidence.Where(pair => pair.Value.InstrumentId == null ||
-                            idsForCall.Contains(pair.Value.InstrumentId)).Select(pair => pair.Key);
-                        input += "\n근거 ID 교정 요청 (1회). EvidenceIds는 아래 ID만 정확히 복사한다. " +
+                        input += "\n근거 ID 교정 요청 (1회). EvidenceIds는 아래 종목별 허용 목록에서만 정확히 복사한다. " +
                             "Rationale.Support와 Oppose에는 해당 선택의 EvidenceIds에 있는 ID만 넣는다. " +
-                            "설명은 Reason에만 쓰고 근거 구분이 불확실하면 Rationale은 null로 둔다.\n" +
-                            JsonSerializer.Serialize(allowed);
+                            "설명은 Reason에만 쓰고 근거 구분이 불확실하면 Rationale은 null로 둔다.";
                     }
                     var dataCutoff = clock.GetUtcNow();
                     ToolStep step;
