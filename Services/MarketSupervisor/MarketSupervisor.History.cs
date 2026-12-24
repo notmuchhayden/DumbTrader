@@ -80,7 +80,7 @@ internal sealed partial class MarketSupervisor
             if (!manual && _historyRetry.TryGetValue(key,out var last) && last.Key==fingerprint && last.Until>_clock.GetUtcNow()) continue;
             var stage="orders";
             using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);
-            budget.CancelAfter(TimeSpan.FromSeconds(80)); // up to three independent 25s paged requests
+            budget.CancelAfter(TimeSpan.FromSeconds(80)); // Shared limit, including optional next-day evidence.
             var ct=budget.Token;
             var start=group.Min(o=>SupervisorOrderRules.ExecutionStart(o,day));
             try
@@ -91,7 +91,7 @@ internal sealed partial class MarketSupervisor
                 stage="previous";
                 SupervisorBrokerOrder[] previous=[];
                 if (day<initial.TradeDay && start<day && group.Any(o=>!Held(o,initial) && o.Opening &&
-                    o.KnownFilled==0 && SupervisorOrderRules.ExecutionStart(o,day)<day))
+                    (o.KnownFilled==0 || o.QuantityBeforeScalpOrder==0) && SupervisorOrderRules.ExecutionStart(o,day)<day))
                     previous=await _broker.ReadPastOrdersAsync(initial,start,ct).ConfigureAwait(false);
                 if (!Current()) throw new OperationCanceledException();
                 var ledger=history.Concat(previous).ToArray();
@@ -107,6 +107,23 @@ internal sealed partial class MarketSupervisor
                 if (group.Any(o=>Held(o,initial) || day<initial.TradeDay && o.Opening &&
                     o.QuantityBeforeScalpOrder==0 && Direct(o,initial)==o))
                     details=await _broker.ReadFutureLedgerAsync(initial,start,day,ct).ConfigureAwait(false);
+                var following = details==null || initial.TradeDay.DayNumber-day.DayNumber<=1 ? [] :
+                    group.Where(o=>!Held(o,initial) && Direct(o,initial)==o &&
+                        SupervisorOrderRules.NeedsFollowingLedger(o,day,details.Fills)).ToArray();
+                SupervisorBrokerOrder[] extendedOrders=[];
+                FutureExecution[] extendedFills=[];
+                if (following.Length>0 && details!=null)
+                {
+                    if (!Current()) throw new OperationCanceledException();
+                    stage="next_day";
+                    var next=day.AddDays(1);
+                    var nextOrders=await _broker.ReadPastOrdersAsync(initial,next,ct).ConfigureAwait(false);
+                    if (!Current()) throw new OperationCanceledException();
+                    var nextDetails=await _broker.ReadFutureLedgerAsync(initial,next,next,ct).ConfigureAwait(false);
+                    extendedOrders=[..ledger,..nextOrders];
+                    extendedFills=[..details.Fills,..nextDetails.Fills];
+                    XingDiagnostics.Write($"future_history stage=next_day day={next:yyyyMMdd} orders={nextOrders.Length} fills={nextDetails.Fills.Length}");
+                }
                 XingDiagnostics.Write($"future_history stage=loaded day={day:yyyyMMdd} orders={history.Count} prior={previous.Length} fills={details?.Fills.Length??0} zero={details?.ZeroFills.Length??0}");
                 if (!Current()) throw new OperationCanceledException();
                 stage="balance";
@@ -138,7 +155,9 @@ internal sealed partial class MarketSupervisor
                                 result=SupervisorOrderRules.RecoverTerminalStatus(o,fresh,day,ledger,details.Fills,out var terminal,details.ZeroFills);
                                 if (result==o)
                                 {
-                                    result=SupervisorOrderRules.RecoverClosedEntry(o,fresh,day,details.Fills,ledger,out reason);
+                                    result=following.Contains(o)
+                                        ? SupervisorOrderRules.RecoverClosedEntry(o,fresh,day,extendedFills,extendedOrders,out reason,day.AddDays(1))
+                                        : SupervisorOrderRules.RecoverClosedEntry(o,fresh,day,details.Fills,ledger,out reason);
                                     reason=$"{terminal} · {reason}";
                                 }
                             }

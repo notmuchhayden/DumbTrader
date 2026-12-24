@@ -19,7 +19,7 @@ public sealed class SignalWindow
     private sealed class History
     {
         public readonly List<Bar> Bars = [];
-        public DateTime LastSignal;
+        public DateTime LastEntrySignal, LastExitSignal;
         public int Side, Quantity, Age;
         public double Entry, Extreme, Stop;
     }
@@ -193,7 +193,10 @@ public sealed class SignalWindow
         bool expired = holding && history.Age >= maxBars;
         int order = holding ? (exit || stopped || expired ? -Side : 0)
             : (filter && Atr > 0 && (!stock || direction == 1) ? direction : 0);
-        if (history.LastSignal == this[0].Time) order = 0;
+        // A confirmed fill can require protection before the next bar. An
+        // exit still suppresses both repeated exits and same-bar re-entry.
+        if (history.LastExitSignal == this[0].Time || !holding && history.LastEntrySignal == this[0].Time)
+            order = 0;
 
         int count = holding ? history.Quantity : 0;
         if (!holding && sizing is not null)
@@ -222,7 +225,8 @@ public sealed class SignalWindow
         }
         if (order != 0)
         {
-            history.LastSignal = this[0].Time;
+            if (holding) history.LastExitSignal = this[0].Time;
+            else history.LastEntrySignal = this[0].Time;
             log?.Log($"[{strategy}] {symbol} {action} {count} · {Price:G} · {reason} · {detail}");
         }
         return new(true, action, order == 0 ? 0 : count)

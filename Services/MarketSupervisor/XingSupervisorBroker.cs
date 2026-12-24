@@ -330,7 +330,8 @@ internal sealed partial class XingSupervisorBroker(IXASessionService session, Ac
             fills.Add(new(orderDay, number, execution, symbol, side == "2" ? SupervisorOrderSide.Buy : SupervisorOrderSide.Sell,
                 Integer(q, block, "OrdQty", i), Decimal(q, block, "OvrsDrvtOrdPrc", i), qty,
                 Decimal(q, block, "AbrdFutsExecPrc", i), Timestamp(Text(q, block, "OrdSndDttm", i)),
-                Timestamp(Text(q, block, "ExecDttm", i))));
+                Timestamp(Text(q, block, "ExecDttm", i)))
+                { OriginalNumber=Text(q,block,"OvrsFutsOrgOrdNo",i).TrimStart('0') });
         }
         var zero=(zeroFills?.Count??0)-zeroBefore;
         XingDiagnostics.Write($"future_detail stage=parsed executions={fills.Count} zero={zero} skipped={rows-fills.Count-zero}");

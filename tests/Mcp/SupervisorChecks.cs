@@ -15,6 +15,7 @@ internal static class SupervisorChecks
         var catalog = new SupervisorCatalog(Path.Combine(AppContext.BaseDirectory, "strategy", "supervisor"));
         var storePath = Path.Combine(folder, "supervisor.db");
         var store = new SupervisorStore(storePath);
+        await CheckDayRecoveryAsync(catalog, folder);
         await CheckAutoHorizonAsync(catalog,Path.Combine(folder,"auto-horizon.db"));
         await CheckAccountReadsAsync();
         await CheckFutureRecoveryAsync(Path.Combine(folder, "recovery.db"));
@@ -437,6 +438,19 @@ internal static class SupervisorChecks
 
     private static async Task VerifyConcurrentReviewsAsync(string folder, SupervisorCatalog catalog)
     {
+        var at=DateTimeOffset.UtcNow;
+        var input=new SupervisorAccountState(Broker.Stock,1,at,new Dictionary<string,SupervisorPosition>
+            {{Broker.Equity.Symbol,new(Broker.Equity.Symbol,7,0,7,125)}},[]);
+        var regular=new SupervisorPlan(Broker.Stock.Key,new(Broker.Equity.Id,"sell","profit-lock","정기",[]),at,at.AddMinutes(10),[]);
+        var review=regular with {IssuedAt=at.AddSeconds(1), Selection=regular.Selection with {Direction="hold"}};
+        string? Conflict(SupervisorPlan plan,SupervisorPlan? current,bool urgent,SupervisorAccountState snapshot) =>
+            MarketSupervisor.PlanConflict(plan,current,urgent,Broker.Equity.Symbol,input,snapshot,input.ConnectionGeneration);
+        Check(Conflict(regular,review,false,input)!=null && Conflict(review,regular,true,input)==null &&
+            Conflict(regular with {IssuedAt=review.IssuedAt},review,false,input)!=null &&
+            Conflict(review,regular with {IssuedAt=review.IssuedAt},true,input)==null &&
+            Conflict(regular with {IssuedAt=at.AddMinutes(1)},review,false,input)==null &&
+            Conflict(review,regular,true,input with {ObservedAt=at.AddSeconds(2),Positions=new Dictionary<string,SupervisorPosition>()})!=null,
+            "regular and event results follow observation order and reject stale holdings");
         var items = Enumerable.Range(0, 7).Select(i => Broker.Equity with
             { Symbol = $"12345{i}", Id = $"Stock/KOSPI/12345{i}" }).ToArray();
         var scanned = items.Append(Broker.Equity).ToArray();
@@ -1066,6 +1080,43 @@ internal static class SupervisorChecks
             var split = cover with { Quantity=qty/2 };
             var tail = split with { ExecutionNumber="89",OrderQuantity=0,LimitPrice=0 };
             var full = proof with { Side=cover.Side,Number="66" };
+            if (symbol=="HSIZ26")
+            {
+                var amended=full with {Executed=1,Modified=1};
+                var childOrder=one with {Number="67",OriginalNumber="00066"};
+                var childFill=half with {OrderNumber="67",ExecutionNumber="89",OriginalNumber="66",
+                    SentLocal=cover.FilledLocal!.Value.AddSeconds(1),FilledLocal=cover.FilledLocal.Value.AddSeconds(2)};
+                Check(Reconcile([open,split,childFill],amended,childOrder).State=="reconciled" &&
+                    Reconcile([open,split,childFill],amended,childOrder with {OriginalNumber=null})==submission &&
+                    Reconcile([open,split,childFill with {OriginalNumber=""}],amended,childOrder)==submission &&
+                    Reconcile([open,split,childFill],amended with {Executed=2},childOrder)==submission &&
+                    Reconcile([open,split,childFill],amended,childOrder with {Remaining=1})==submission &&
+                    Reconcile([open,split,childFill],amended,childOrder with {OriginalNumber="67"})==submission &&
+                    Reconcile([open,split,childFill],amended,childOrder,one with {Number="68"})==submission &&
+                    Reconcile([open,split,childFill,childFill],amended,childOrder)==submission,
+                    "HSI correction requires a unique ordered parent/child and noncumulative executions");
+            }
+            if (symbol=="HMHZ26")
+            {
+                var next=flat.TradeDay.AddDays(1);
+                var later=open with {Day=flat.TradeDay,OrderNumber="67",ExecutionNumber="90",Quantity=9,OrderQuantity=9,
+                    SentLocal=new(2026,12,18,0,4,0),FilledLocal=new(2026,12,18,0,4,1)};
+                var back=later with {Day=next,OrderNumber="68",ExecutionNumber="91",Side=cover.Side,
+                    SentLocal=new(2026,12,18,0,6,0),FilledLocal=new(2026,12,18,0,6,1)};
+                var laterRow=proof with {Number="67",Quantity=9,Executed=9,ConfirmedDay=flat.TradeDay};
+                var backRow=laterRow with {Number="68",Side=cover.Side,ConfirmedDay=next};
+                SupervisorSubmission Replay(params FutureExecution[] rest) =>
+                    SupervisorOrderRules.RecoverClosedEntry(submission,historic,flat.TradeDay,
+                        [open,cover,..rest],[proof,full,laterRow,backRow],out _,next);
+                Check(SupervisorOrderRules.NeedsFollowingLedger(submission,flat.TradeDay,[open,cover,later]) &&
+                    !SupervisorOrderRules.NeedsFollowingLedger(submission,flat.TradeDay,[open,cover]) &&
+                    SupervisorOrderRules.RecoverClosedEntry(submission,historic,flat.TradeDay,
+                        [open,cover,later],[proof,full,laterRow],out _)==submission &&
+                    Replay(later,back).State=="reconciled" && Replay(later)==submission &&
+                    Replay(later with {SentLocal=cover.FilledLocal},back)==submission &&
+                    Replay(later,back with {Quantity=8})==submission && Replay(later,back,back)==submission,
+                    "HMH subsequent nine contracts need an independent flat boundary and proven terminal fills");
+            }
             Check(Reconcile([open,split,tail],full).State=="reconciled" &&
                 Reconcile([open,split,tail])==submission &&
                 Reconcile([open,split,tail with { OrderQuantity=qty+1 }],full)==submission &&
@@ -1407,7 +1458,7 @@ internal static class SupervisorChecks
 
         internal Task BookWait = Task.CompletedTask;
         internal int BookReads;
-        public async Task<SupervisorQuote> ReadScalpQuoteAsync(SupervisorInstrument instrument,long epoch,CancellationToken token)
+        public virtual async Task<SupervisorQuote> ReadScalpQuoteAsync(SupervisorInstrument instrument,long epoch,CancellationToken token)
         {
             var quote = await ReadQuoteAsync(instrument,1,token);
             return quote with { BestBid=124.5m, BestAsk=125, BookReceivedAt=quote.ObservedAt, AskDepth=100, BidDepth=100 };
@@ -1423,12 +1474,91 @@ internal static class SupervisorChecks
             { Tradable = true, EntryMargin = 1, BestBid = 125, BestAsk = 125, BookObservedAt = now };
         }
 
+        public virtual Task<SupervisorDispatch> ModifyAsync(SupervisorAccountState account, SupervisorQuote quote,
+            SupervisorBrokerOrder pendingOrder, decimal newLimitPrice, Func<bool> stillCurrent, CancellationToken token) =>
+            Task.FromResult(new SupervisorDispatch(false,null));
+
         public Task<SupervisorDispatch> SubmitAsync(SupervisorAccountState account, SupervisorQuote quote,
             SupervisorScriptOrder order, Func<bool> stillCurrent, CancellationToken token)
         {
             if (!stillCurrent()) return Task.FromResult(new SupervisorDispatch(false, null));
             Submissions.Enqueue((quote.Instrument.Id, order.Side, order.Quantity));
             return Task.FromResult(new SupervisorDispatch(true, "100"));
+        }
+    }
+
+    private sealed class DeadlineBroker(string mode) : Broker, IRealtimeSimulation
+    {
+        internal int Replacements;
+        public override Task<SupervisorDispatch> ModifyAsync(SupervisorAccountState account, SupervisorQuote quote,
+            SupervisorBrokerOrder pendingOrder, decimal newLimitPrice, Func<bool> stillCurrent, CancellationToken token)
+        {
+            Check(stillCurrent() && pendingOrder.Remaining==2 && newLimitPrice==125,"verified pending exit only");
+            Interlocked.Increment(ref Replacements);
+            return Task.FromResult(new SupervisorDispatch(true,"43"));
+        }
+        public TradingWindow? WindowFor(SupervisorInstrument item, DateTimeOffset now) =>
+            new("20261215",now.AddHours(-1),now.AddHours(1),now.AddHours(2),now.AddHours(3));
+
+        public override async Task<SupervisorAccountState> ReadAccountAsync(SupervisorAccount account,CancellationToken token)
+        {
+            var state=await base.ReadAccountAsync(account,token);
+            return state with
+            {
+                StockOrdersVerified=mode!="unverified", TradeDay=new(2026,12,15),
+                Positions=new Dictionary<string,SupervisorPosition>{{Equity.Symbol,new(Equity.Symbol,7,0,5,125)}},
+                Orders=mode is "pending" or "replace" ? [new(Equity.Symbol,"42",SupervisorOrderSide.Sell,2,126,2,
+                    state.ObservedAt.AddMinutes(-1))] : []
+            };
+        }
+
+        public override Task<SupervisorQuote> ReadQuoteAsync(SupervisorInstrument item,int minutes,CancellationToken token) =>
+            throw new InvalidOperationException("분봉 미수신");
+
+        public override Task<SupervisorQuote> ReadScalpQuoteAsync(SupervisorInstrument item,long epoch,CancellationToken token)
+        {
+            var at=AccountClock.GetUtcNow();
+            return Task.FromResult(new SupervisorQuote(item,at,125,1,"KRW",0,0,[])
+            { Tradable=mode!="closed", BestBid=125,BestAsk=126,BookObservedAt=mode=="stale" ? at.AddMinutes(-1) : at,
+                SessionClose=mode=="ended" ? at : at.AddHours(1) });
+        }
+    }
+
+    private static async Task CheckDayRecoveryAsync(SupervisorCatalog catalog,string folder)
+    {
+        foreach (var mode in new[]{"restart","journal","stop","off","pending","replace","unverified","closed","ended","stale"})
+        {
+            var clock=new TradingHoursClock();
+            var broker=new DeadlineBroker(mode){AccountClock=clock};
+            var path=Path.Combine(folder,"day-"+mode+".db");
+            var first=clock.GetUtcNow().AddDays(-1);
+            var due=first.AddHours(2);
+            var saved=await catalog.AssignAsync(Broker.Stock.Key,Broker.Equity.Id,catalog.Strategies["breakout"],first,default);
+            var before=new SupervisorStore(path);
+            before.Assign(saved with {Profile=TradingProfile.Default with {Horizon="Day"},FirstFill=first,
+                ExitBy=mode=="journal" ? null : due});
+            if (mode=="journal")
+                Check(before.Reserve(new(Broker.Stock.Key,Broker.Equity.Id,first.UtcTicks,first,
+                    new(SupervisorOrderSide.Buy,7,125),"77","reconciled")
+                    {Opening=true,Horizon="Day",Filled=7,StrategyId=saved.StrategyId,SourceHash=saved.SourceHash,PlannedExit=due}),
+                    "confirmed entry journal");
+            if (mode=="stop") before.SaveProtection(new(Broker.Stock.Key,Broker.Equity.Id,126,null,130,125,first));
+            if (mode=="replace")
+                Check(before.Reserve(new(Broker.Stock.Key,Broker.Equity.Id,first.UtcTicks,clock.GetUtcNow().AddMinutes(-1),
+                    new(SupervisorOrderSide.Sell,2,126),"42","accepted")
+                    {Horizon="Day",TradingDay="20261215",PlannedExit=due}),"pending deadline exit");
+            var journal=new SupervisorStore(path);
+            await using var supervisor=new MarketSupervisor(broker,new WatchAnalyst(clock),journal,catalog,clock,new LoggingService());
+            supervisor.Configure([Broker.Stock],mode!="off");
+            supervisor.Start();
+            for (int i=0;i<100 && !supervisor.GetStatus().Any();i++) await Task.Delay(50);
+            var last=journal.LastOrder(Broker.Stock.Key,Broker.Equity.Id);
+            Check(supervisor.GetStatus().Any() && journal.Assignments(Broker.Stock.Key).Single().ExitBy==due &&
+                broker.Replacements==(mode=="replace" ? 1 : 0) &&
+                (mode is "restart" or "journal" or "stop" ? broker.Submissions.Count==1 && last is {Opening:false,Order.Quantity:5}
+                    && last.Order.Tag==(mode=="stop" ? "hard-stop-loss" : "holding-deadline") && last.PlannedExit==due
+                    : broker.Submissions.IsEmpty),
+                "Day recovery "+mode+" · "+string.Join(",",supervisor.GetStatus().Select(x=>x.State)));
         }
     }
 

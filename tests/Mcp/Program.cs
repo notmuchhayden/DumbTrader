@@ -15,6 +15,19 @@ if (args is ["--scalping-ovc-check", var ovcPath])
     return;
 }
 
+if (args is ["--xing-worker"])
+{
+    XingWorkerChecks.RunPipeFixture();
+    return;
+}
+
+if (args is ["--xing-ipc-check"])
+{
+    try { XingWorkerChecks.CheckPipe(); }
+    catch (Exception error) { Console.Error.WriteLine(error); Environment.ExitCode = 1; }
+    return;
+}
+
 if (args is ["--xing-worker-check"])
 {
     try { XingWorkerChecks.Run(); }

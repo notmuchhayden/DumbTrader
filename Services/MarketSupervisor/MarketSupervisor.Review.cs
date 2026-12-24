@@ -160,6 +160,33 @@ internal sealed partial class MarketSupervisor
         await Task.WhenAll(running.Select(r => r.Task)).ConfigureAwait(false);
     }
 
+    // IssuedAt is the analysis start, not the time the response arrived.
+    // At equal timestamps the event review wins regardless of delivery order.
+    internal static string? PlanConflict(SupervisorPlan candidate, SupervisorPlan? prior, bool review,
+        string symbol, SupervisorAccountState input, SupervisorAccountState? latest, long generation)
+    {
+        if (input.ConnectionGeneration!=generation) return "분석 중 연결 변경";
+        if (latest!=null && latest.Epoch==input.Epoch && latest.Account==input.Account &&
+            latest.ObservedAt>=input.ObservedAt && (latest.ConnectionGeneration!=generation ||
+            latest.TradeDay!=input.TradeDay || latest.Positions.GetValueOrDefault(symbol)!=input.Positions.GetValueOrDefault(symbol)))
+            return "분석 중 거래일·보유 상태 변경";
+        if (prior!=null && (prior.IssuedAt>candidate.IssuedAt || !review && prior.IssuedAt==candidate.IssuedAt))
+            return $"기존 {prior.Selection.Direction} 유지 · 기준 {prior.IssuedAt:O}";
+        return null;
+    }
+
+    private bool CanApplyPlan(string kind, SupervisorPlan plan, SupervisorPlan? prior, bool review,
+        SupervisorInstrument item, SupervisorAccountState state)
+    {
+        var reason=PlanConflict(plan,prior,review,item.Symbol,state,
+            _lastAccountStates.GetValueOrDefault(state.Account.Key),_broker.ConnectionGeneration);
+        if (reason==null) return true;
+        var message=$"{kind} {plan.Selection.Direction} 제외 · 기준 {plan.IssuedAt:O} · {reason}";
+        Monitoring.Record(state.Account,item.Id,"판단 충돌",message);
+        _log.Log($"[AI 운용 판단 충돌] {item.Id} · {message}");
+        return false;
+    }
+
     private async Task RunReviewAsync(Settings config, SupervisorUniverse universe, Review[] batch, CancellationToken token)
     {
         var account = batch[0].Account;
@@ -216,7 +243,7 @@ internal sealed partial class MarketSupervisor
                     if (!CurrentProfile(plan, account.Market) || !active.TryGetValue(id, out var work) || plan.AccountKey != account.Key ||
                         plan.ExpiresAt <= _clock.GetUtcNow() || plan.IssuedAt < config.Analysis.StartedAt) continue;
                     var prior = current.GetValueOrDefault(id);
-                    if (prior?.IssuedAt > plan.IssuedAt || work.Conditional &&
+                    if (!CanApplyPlan(kind,plan,prior,true,work.Instrument,state) || work.Conditional &&
                         (prior?.IssuedAt != work.Previous!.IssuedAt || !Valid(work))) continue;
                     var publications = Monitoring.Prepare(state, limited, [plan]);
                     if (!_store.SaveReviewedPlan(plan, prior, work.EventAt, work.Cause,_clock.GetUtcNow())) continue;

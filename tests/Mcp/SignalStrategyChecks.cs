@@ -77,6 +77,7 @@ internal static class SignalStrategyChecks
         live = SignalWindow.Stock("test", 14, stock, tick, db, state, false, 0, null)!;
         if (live.Mean(14, 1) != 100 || Enter(live, 1) is not { Message: "BUY", Count: 5 })
             throw new Exception("Stock warmup or live sizing");
+        if (Enter(live,1).Count!=0) throw new Exception("Unfilled entry repeated on the same tick");
         state["HasPosition"] = true;
         state["PositionQuantity"] = 5L;
         new ScriptRiskSettings(new(), shares, new(), 10000, 102).Attach(state);
@@ -84,6 +85,14 @@ internal static class SignalStrategyChecks
         live = SignalWindow.Stock("test", 14, stock, tick, null, state, false, 0, null)!;
         if (live.Side != 1 || live[1].Close != 100 || live.Price != 102 || Enter(live, 1).Count != 0)
             throw new Exception("Tick replacement or duplicate stock entry");
+        state["PositionQuantity"]=2L;
+        tick.price=90;
+        SignalWindow CurrentStock() => SignalWindow.Stock("test",14,stock,tick,null,state,false,0,null)!;
+        if (Enter(CurrentStock(),1) is not {Message:"SELL",Count:2} || Enter(CurrentStock(),1).Count!=0)
+            throw new Exception("Same-day stop must close the confirmed quantity once");
+        state["HasPosition"]=false;
+        state["PositionQuantity"]=0L;
+        if (Enter(CurrentStock(),1).Count!=0) throw new Exception("Re-entry after same-day stop");
 
         var contract = new OFutureContract { Symbol = "F" };
         var trade = new OFutureRealData { OverseasDate = today.ToString("yyyyMMdd"), Price = 100, TotalQuantity = 20 };
@@ -97,6 +106,9 @@ internal static class SignalStrategyChecks
             throw new Exception("Future warmup or live short");
         filled = true;
         _ = Future(null);
+        trade.Price=110;
+        if (Enter(Future(null)!,-1) is not {Message:"BUY",Count:1} || Enter(Future(null)!,-1).Count!=0)
+            throw new Exception("Same-bar ATR stop must cover the short once");
         trade.OverseasDate = today.AddDays(1).ToString("yyyyMMdd");
         trade.Price = 110;
         if (Enter(Future(null)!, -1).Message != "BUY")

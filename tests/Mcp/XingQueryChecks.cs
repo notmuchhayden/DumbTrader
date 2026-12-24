@@ -1235,10 +1235,10 @@ internal static class XingQueryChecks
         output["CIDBQ02400OutBlock1"] = [new() { ["AcntNo"] = account.Number,
             ["QrySrtDt"] = "20261209", ["QryEndDt"] = "20261209" }];
         output["CIDBQ02400OutBlock2"] = [new() { ["OrdDt"] = "20261209", ["IsuCodeVal"] = "LHCZ26",
-            ["OvrsFutsOrdNo"] = "00012", ["OvrsFutsExecNo"] = "00023", ["BnsTpCode"] = "1",
+            ["OvrsFutsOrdNo"] = "00012", ["OvrsFutsExecNo"] = "00023", ["BnsTpCode"] = "1", ["OvrsFutsOrgOrdNo"]="00007",
             ["OrdQty"] = "2", ["OvrsDrvtOrdPrc"] = "85.10", ["ExecQty"] = "1", ["AbrdFutsExecPrc"] = "85.25" }];
         Check(XingSupervisorBroker.ParseFutureExecutions(detail,account,tradeDay).Rows is
-            [{ OrderNumber: "12", ExecutionNumber: "23", Side: SupervisorOrderSide.Sell, Price: 85.25m }],
+            [{ OrderNumber: "12", ExecutionNumber: "23", OriginalNumber:"7", Side: SupervisorOrderSide.Sell, Price: 85.25m }],
             "CIDBQ02400 retains execution identity, order limit and fill price");
         var detailRow=output["CIDBQ02400OutBlock2"][0];
         detailRow["ExecQty"]="0";

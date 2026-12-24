@@ -41,7 +41,10 @@ internal sealed record FutureLedger(FutureExecution[] Fills, SupervisorBrokerOrd
 
 internal sealed record FutureExecution(DateOnly Day, string OrderNumber, string ExecutionNumber,
     string Symbol, SupervisorOrderSide Side, long OrderQuantity, decimal LimitPrice, long Quantity, decimal Price,
-    DateTime? SentLocal = null, DateTime? FilledLocal = null);
+    DateTime? SentLocal = null, DateTime? FilledLocal = null)
+{
+    internal string OriginalNumber { get; init; } = "";
+}
 
 internal sealed record SupervisorAccountState(SupervisorAccount Account, long Epoch, DateTimeOffset ObservedAt,
     IReadOnlyDictionary<string, SupervisorPosition> Positions, IReadOnlyList<SupervisorBrokerOrder> Orders)

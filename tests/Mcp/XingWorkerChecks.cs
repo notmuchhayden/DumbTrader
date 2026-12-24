@@ -1,11 +1,109 @@
 using System.IO;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Windows.Threading;
 using DumbTrader.Services;
 
 internal static class XingWorkerChecks
 {
+    private const int Burst = 1654;
+
+    // Only the test executable acts as this worker. No COM, credentials or network.
+    internal static void RunPipeFixture()
+    {
+        void Emit(XingPacket packet) => Console.WriteLine(JsonSerializer.Serialize(packet));
+        while (Console.ReadLine() is { } line)
+        {
+            var call = JsonSerializer.Deserialize<XingCall>(line)!;
+            if (call.Method == "silent") continue;
+            if (call.Method == "GetAccountListCount")
+            {
+                for (int i = 0; i < Burst; i++) Emit(new(call.Id, "Login", new[]{"test",i.ToString()}));
+                Emit(new(call.Id, "reply", 2));
+            }
+            else if (call.Method == "ping") Emit(new(call.Id, "reply", Environment.ProcessId));
+            else Emit(new(call.Id, "reply"));
+        }
+    }
+
+    internal static void CheckPipe()
+    {
+        CheckBurst(true);
+        CheckBurst(false);
+    }
+
+    private static void CheckBurst(bool afterWrite)
+    {
+        var dispatcher = Dispatcher.CurrentDispatcher;
+        var lost = false;
+        using var bridge = new XingBridge(Environment.ProcessPath!, dispatcher, () => lost = true);
+        var session = bridge.Create<IXASessionService>("session");
+        var received = new List<string>();
+        var frame = new DispatcherFrame();
+        session.AddLoginEventHandler((_,code) =>
+        {
+            received.Add(code);
+            if (received.Count == Burst) frame.Continue = false;
+        });
+
+        // Keep the only pool worker occupied while the UI is synchronously waiting.
+        // A watchdog releases it so even a broken bridge cannot hang the test.
+        ThreadPool.GetMinThreads(out var min, out var minIo);
+        ThreadPool.GetMaxThreads(out var max, out var maxIo);
+        using var ready = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var done = new ManualResetEventSlim();
+        var watchdog = false;
+        void OccupyPool()
+        {
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                ready.Set();
+                watchdog = !release.Wait(TimeSpan.FromSeconds(4));
+                done.Set();
+            });
+            Check(ready.Wait(TimeSpan.FromSeconds(5)), "pool setup");
+        }
+        // The first event cannot be posted until the worker has read the command.
+        // Block the shared pool here to exercise the reply phase independently.
+        void Posted(object? sender, DispatcherHookEventArgs args)
+        {
+            if (!ready.IsSet && !dispatcher.CheckAccess()) OccupyPool();
+        }
+        try
+        {
+            Check(ThreadPool.SetMinThreads(1,minIo) && ThreadPool.SetMaxThreads(1,maxIo),"fixture pool configuration");
+            if (afterWrite) dispatcher.Hooks.OperationPosted += Posted;
+            else OccupyPool();
+            Check(session.GetAccountListCount()==2 && received.Count==0,"reply before UI drain");
+        }
+        finally
+        {
+            if (afterWrite) dispatcher.Hooks.OperationPosted -= Posted;
+            release.Set();
+            if (ready.IsSet) done.Wait(TimeSpan.FromSeconds(5));
+            ThreadPool.SetMaxThreads(max,maxIo);
+            ThreadPool.SetMinThreads(min,minIo);
+        }
+        Check(ready.IsSet && done.IsSet && !watchdog, $"GetAccountListCount waited for a shared pool thread (afterWrite={afterWrite})");
+        var timeout = new DispatcherTimer { Interval=TimeSpan.FromSeconds(5) };
+        timeout.Tick += (_,_) => frame.Continue=false;
+        timeout.Start();
+        Dispatcher.PushFrame(frame);
+        timeout.Stop();
+        Check(!lost && !bridge.Closed && received.SequenceEqual(Enumerable.Range(0,Burst).Select(i=>i.ToString())),
+            "missing, reordered or duplicated IPC events");
+        Console.WriteLine($"Account reply with occupied thread pool (afterWrite={afterWrite}) and {Burst} ordered events passed.");
+        if (!afterWrite) return;
+        try { bridge.Call(0,"silent"); throw new Exception("missing IPC timeout"); }
+        catch (XingTransportException e) when (e.InnerException is TimeoutException) { }
+        Check(bridge.Closed && !session.IsConnected,"silent worker must invalidate the session");
+        try { bridge.Call(0,"ping"); throw new Exception("call after timeout"); }
+        catch (XingTransportException) { }
+        Console.WriteLine("Nonresponsive worker timed out and subsequent calls were blocked.");
+    }
+
     [DllImport("user32.dll")]
     private static extern uint GetGuiResources(IntPtr process, uint flags);
 

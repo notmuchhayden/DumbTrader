@@ -164,7 +164,7 @@ internal sealed class SupervisorOrderManager(SupervisorStore store, LoggingServi
         SupervisorRiskSettings rawSettings,
         DateTimeOffset now,
         Func<bool> stillCurrent,
-        CancellationToken token, bool deadline = false)
+        CancellationToken token, bool deadline = false, TimeProvider? clock = null)
     {
         if (storedOrder is null || symbolOrders.Length == 0 || !SupervisorOrderRules.InFlight(storedOrder) ||
             string.IsNullOrEmpty(storedOrder.BrokerNumber?.TrimStart('0')) ||
@@ -219,8 +219,16 @@ internal sealed class SupervisorOrderManager(SupervisorStore store, LoggingServi
         if (!account.Incomplete && ageSeconds >= settings.UnfilledExitReplaceSeconds && storedOrder.ReplaceAttempts < 3)
         {
             var scalp = storedOrder.ScalpTradeId != null;
-            var quote = scalp ? await broker.ReadScalpQuoteAsync(instrument, account.Epoch, token).ConfigureAwait(false)
+            var dueStock = deadline && instrument.Market=="Stock" && storedOrder.Horizon=="Day";
+            if (dueStock && (!account.StockOrdersVerified || !stillCurrent() ||
+                matched.Side!=SupervisorOrderSide.Sell || matched.Remaining>position.LongQuantity))
+                return (storedOrder,"당일 청산 정정 보류 · 잔고와 미체결 확인 필요");
+            var quote = scalp || dueStock ? await broker.ReadScalpQuoteAsync(instrument, account.Epoch, token).ConfigureAwait(false)
                 : await broker.ReadQuoteAsync(instrument, 5, token).ConfigureAwait(false);
+            bool CanReplace() => stillCurrent() && (!dueStock ||
+                SupervisorOrderRules.DayExitBookReady(quote,instrument,clock?.GetUtcNow() ?? now));
+            if (dueStock && !CanReplace())
+                return (storedOrder,"당일 청산 정정 보류 · 최신 매수 호가 확인 필요");
             if (scalp && (quote.BestBid <= 0 || quote.BestAsk <= quote.BestBid ||
                 quote.BookObservedAt is not { } observed || now-observed > ScalpingPolicy.Observation.MaxBookAge ||
                 !stillCurrent())) return (storedOrder,null);
@@ -241,7 +249,7 @@ internal sealed class SupervisorOrderManager(SupervisorStore store, LoggingServi
 
             if (snapped > 0 && snapped != matched.Price)
             {
-                var mod = await broker.ModifyAsync(account, quote, matched, snapped, stillCurrent, token).ConfigureAwait(false);
+                var mod = await broker.ModifyAsync(account, quote, matched, snapped, CanReplace, token).ConfigureAwait(false);
                 if (!mod.Attempted && mod.Reason != null)
                     return RecordIssue($"청산 정정 미전송 · {mod.Reason}", storedOrder);
                 if (mod.Attempted)

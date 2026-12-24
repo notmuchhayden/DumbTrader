@@ -862,14 +862,21 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                     if (Profile(account.Market) != profile || values.Any(p => !CurrentProfile(p, account.Market))) return;
                     var now = _clock.GetUtcNow();
                     var existing = _store.Plans(account.Key).ToDictionary(p => p.Selection.InstrumentId);
-                    // A newer event review wins only for its own instrument.
                     var fresh = values.Where(p => !applied.Contains(p.Selection.InstrumentId) &&
-                        (!existing.TryGetValue(p.Selection.InstrumentId, out var prior) || prior.IssuedAt <= p.IssuedAt)).ToArray();
+                        !excluded.Contains(p.Selection.InstrumentId)).ToArray();
                     if (fresh.Any(p => p.AccountKey != account.Key || p.ExpiresAt <= now ||
                         p.IssuedAt < config.Analysis!.StartedAt ||
                         !universe.Instruments.TryGetValue(p.Selection.InstrumentId, out var item) || item.Market != account.Market))
                         throw new InvalidOperationException("만료되거나 현재 계좌·종목 상태와 맞지 않는 분석 응답 제외");
 
+                    fresh = fresh.Where(p =>
+                    {
+                        var id=p.Selection.InstrumentId;
+                        if (CanApplyPlan("정기 분석",p,existing.GetValueOrDefault(id),false,universe.Instruments[id],state))
+                            return true;
+                        excluded.Add(id);
+                        return false;
+                    }).ToArray();
                     var publications = Monitoring.Prepare(state, universe, fresh);
                     var planned = fresh.ToDictionary(p => p.Selection.InstrumentId,
                         p => p.ContinueBuy(existing.GetValueOrDefault(p.Selection.InstrumentId),now),StringComparer.Ordinal);
@@ -901,7 +908,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                     Monitoring.UpdateStage(account.Market, !final ? $"분석 중 · {applied.Count}건 반영" :
                         excluded.Count == 0 ? "분석 완료" : $"부분 완료 · {applied.Count}건 반영 · {excluded.Count}건 제외");
                     SetMessage(final
-                        ? $"{universe.Status} · {account.Market} 선정 {values.Count(v => v.Selection.Direction != "watch")}건 (전체 검토 {values.Length}건)"
+                        ? $"{universe.Status} · {account.Market} 선정 {planned.Values.Count(v => v.Selection.Direction != "watch")}건 (전체 검토 {values.Length}건)"
                         : $"{universe.Status} · {account.Market} 분석 중 · {applied.Count}건 반영");
                 }
                 WakeExecution();
@@ -1022,7 +1029,8 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         _riskLogs[key] = (now, reason);
         if (instrument.StartsWith("OFuture/",StringComparison.Ordinal) && reason.StartsWith("과거 주문",StringComparison.Ordinal))
             XingDiagnostics.Write($"future_history symbol={instrument.Split('/').Last().Split('@')[0]} {reason}");
-        _log.Log($"[AI 운용 해외선물 대사] {instrument} · {reason}");
+        var category = instrument.StartsWith("Stock/",StringComparison.Ordinal) ? "주식 청산" : "해외선물 대사";
+        _log.Log($"[AI 운용 {category}] {instrument} · {reason}");
     }
 
     private async Task<SupervisorInstrument[]> ProcessAccountAsync(Settings config, SupervisorUniverse universe, SupervisorAccount account,
@@ -1103,7 +1111,11 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             var interrupted = !future && force
                 ? _store.UnresolvedOrders(account.Key).Select(o => o.InstrumentId)
                 : Enumerable.Empty<string>();
-            var ids = positions.Concat(exposed).Concat(interrupted).Concat(shadow.Keys).Concat(plans.Keys).Concat(assignments.Keys).Distinct().ToArray();
+            // The in-memory timers are empty on restart. Service expired holdings before
+            // scans and new entries, even when an earlier position needs chart data.
+            var ids = positions.Concat(exposed).Concat(interrupted).Concat(shadow.Keys).Concat(plans.Keys).Concat(assignments.Keys)
+                .Distinct().OrderByDescending(id => assignments.GetValueOrDefault(id)?.ExitBy <= now &&
+                    universe.Instruments.TryGetValue(id,out var item) && state.Positions.ContainsKey(item.Symbol)).ToArray();
 
             foreach (var old in _rows.Keys.Where(row => row.Account == account.Key &&
                 (!ids.Contains(row.Instrument) || !universe.Instruments.ContainsKey(row.Instrument))).ToArray())
@@ -1198,13 +1210,30 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 };
                 _store.RecordOrder(storedOrder);
             }
-            else if (storedOrder!.State == "accepted" && storedOrder.SignalId == null && (storedOrder.ScalpTradeId == null || !hasPosition && !account.Incomplete) && now - storedOrder.At > TimeSpan.FromSeconds(45) && orders.All(o => o.Remaining == 0))
+            else if (storedOrder!.State == "accepted" && storedOrder.SignalId == null && !account.Incomplete &&
+                account.StockOrdersVerified && (storedOrder.ScalpTradeId == null || !hasPosition) &&
+                now - storedOrder.At > TimeSpan.FromSeconds(45) && orders.All(o => o.Remaining == 0))
             {
                 // 당일 미체결 목록에 더 이상 남아있지 않고 충분한 대사 시간이 지난 주문은 정리 완료 처리
                 storedOrder = storedOrder with { State = "reconciled" };
                 _store.RecordOrder(storedOrder);
             }
         }
+
+        // A crash can leave the order journal ahead of the assignment. Never
+        // recompute a confirmed Day entry's original deadline from today's session.
+        if (hasPosition && instrument.Market=="Stock" && assignment is { Profile.Horizon:"Day", ExitBy:null } &&
+            storedOrder is { Opening:true, Horizon:"Day", KnownFilled:>0, PlannedExit:{ } originalExit } &&
+            storedOrder.At >= assignment.AppliedAt && storedOrder.StrategyId==assignment.StrategyId &&
+            storedOrder.SourceHash==assignment.SourceHash)
+        {
+            assignment=assignment with { ExitBy=originalExit };
+            _store.Assign(assignment);
+        }
+        var expiredDay = hasPosition && instrument.Market=="Stock" && assignment?.Profile?.Horizon=="Day" &&
+            assignment.ExitBy <= now;
+        if (expiredDay)
+            RiskLog(key.Key,key.Id,$"당일 청산 기한 경과 · {assignment!.ExitBy:O} · 보유 {position.LongQuantity} · 미체결 {pendingBuy+pendingSell} · 자동주문 {config.Auto}");
 
         // Start the holding clock from the first execution even when balances lag SC1/TC3.
         var entryFill = storedOrder is { Opening:true, KnownFilled: >0 } &&
@@ -1240,7 +1269,7 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             _accounts.Invalidate(key.Key);
             var (managedOrder, actionStatus) = await _orderManager.ManageUnfilledOrderAsync(
                 _broker, account, instrument, position, orders, storedOrder, risk, now,
-                CanManageOrder, token, assignment?.ExitBy <= now).ConfigureAwait(false);
+                CanManageOrder, token, assignment?.ExitBy <= now, _clock).ConfigureAwait(false);
             storedOrder = managedOrder;
             if (!IsCurrent(config) || IsManual(instrument)) return;
             if (actionStatus is not null)
@@ -1414,6 +1443,8 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             if (signal != null && signal.Outcome == null) signal.Outcome = status;
             if (IsManual(instrument)) return;
             if (stage != "submit") RecordEntry(status);
+            if (expiredDay && config.Auto && stage!="submit")
+                status = $"당일 청산 기한 경과 · {status} · 다음 계좌 점검 시 재확인";
             _rows[key] = Status(account, instrument, plan, assignment, position, protection, observedPrice ?? currentLivePrice, status, storedOrder);
         }
 
@@ -1548,8 +1579,11 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         stage = "quote";
         var quote = scalpOrder
             ? await ScalpQuoteAsync(instrument,account.Epoch,signal,token).ConfigureAwait(false)
+            : expiredDay
+            ? await _broker.ReadScalpQuoteAsync(instrument,account.Epoch,token).ConfigureAwait(false)
             : await ReadSupervisorQuoteAsync(instrument, strategy.IntervalMinutes, token).ConfigureAwait(false);
         if (!IsCurrent(config) || IsManual(instrument)) return;
+        if (quote.Instrument.Id != key.Id) { Publish("시세 종목 불일치"); return; }
         if (signal != null)
         {
             if (await ConfirmSignalAsync(signal, token).ConfigureAwait(false) is not { } observed) return;
@@ -1824,7 +1858,8 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         }
 
         var opening = continuing || position.LongQuantity == 0 && position.ShortQuantity == 0;
-        var verifyExit = !opening && (cachedHolding || instrument.Market == "OFuture");
+        var verifyExit = !opening && (cachedHolding || instrument.Market == "OFuture" ||
+            applied.Horizon=="Day" && assignment.ExitBy <= _clock.GetUtcNow());
         if (verifyExit)
         {
             var check = await _accounts.PreflightAsync(account.Account, token, exit: true).ConfigureAwait(false);
@@ -1872,6 +1907,9 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             if (account.ConnectionGeneration != _broker.ConnectionGeneration) return Block("통신 복구 후 계좌 재조회 필요");
             if (!IsCurrent(config) || !config.Auto) return Block("자동매매 설정 또는 로그인 변경");
             var at = _clock.GetUtcNow();
+            if (!opening && (at < quote.SessionOpen || at >= quote.SessionClose)) return Block("청산 가능 세션 외");
+            if (expiredDay && !SupervisorOrderRules.DayExitBookReady(quote,instrument,at))
+                return Block("당일 청산 보류 · 최신 매수 호가 확인 필요");
             if (scalpOrder)
             {
                 if (!_broker.CanSubmitScalp(account.Account,account.Epoch)) return Block("모의투자 서버·계좌 변경");
@@ -1891,6 +1929,8 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
                 o.State is "pending" or "unknown" && (o.InstrumentId != key.Id || o.Bar != barStamp)))
                 return Block("이전 전송 결과 미확인 · 주문 대사 대기");
             if (_urgentProtection.ContainsKey(key.Key)) return Block("보유 포지션 보호 우선");
+            if (instrument.Market=="Stock" && _deadlines.Any(d=>d.Key.Account==key.Key && d.Value<=at))
+                return Block("청산·취소 기한 경과 건 확인 우선");
             if (accountCurrent?.Invoke() != true) return Block("전송 전 계좌 상태 변경");
             if (!SupervisorOrderRules.FutureBookAllowsEntry(_feedCoordinator?.WithLatestBook(quote) ?? quote,_clock.GetUtcNow()))
                 return Block("해외선물 호가 지연 또는 스프레드 초과");
@@ -1929,7 +1969,11 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         }
 
         if (signal != null && await ConfirmSignalAsync(signal, token).ConfigureAwait(false) is null) return;
-        if (!Current()) return;
+        if (!Current())
+        {
+            if (expiredDay && IsCurrent(config)) Publish("전송 직전 계좌·호가 재확인 필요");
+            return;
+        }
 
         storedOrder = new(key.Key, key.Id, barStamp, _clock.GetUtcNow(), order!, null, "pending")
         { Slice = slice, StrategyId = assignment.StrategyId, Horizon = assignment.Profile?.Horizon, SourceHash = assignment.SourceHash, PlanIssuedAt = plan?.IssuedAt, Opening = opening, SignalId = signal?.SignalId,
