@@ -11,6 +11,67 @@ internal sealed record MarketSessionSegment(DateTime StartUtc,DateTime EndUtc);
 
 internal static class MarketCalendar
 {
+    internal static bool IsHongKongIndex(SupervisorInstrument item)
+    {
+        if (item.Market!="OFuture" || item.Exchange is not ("HKEX" or "HKFE")) return false;
+        var symbol=item.Symbol.ToUpperInvariant();
+        var product=symbol.Length>3 && "FGHJKMNQUVXZ".Contains(symbol[^3]) &&
+            char.IsAsciiDigit(symbol[^2]) && char.IsAsciiDigit(symbol[^1]) ? symbol[..^3] : item.BaseProductCode;
+        return product is "HSI" or "MHI" or "HMH" or "HCEI" or "HHI" or "HMCE" or "MCH" or "HTI" or "HBI";
+    }
+
+    // HKFE MO/DT/247/26, pp. 1–2. Local dates, non-holiday index contracts only.
+    // A half day trades through noon and has no afternoon or evening session.
+    private enum IndexDay { Regular, Half, Closed }
+    private static IndexDay HongKongDay(DateTimeOffset local) => (local.Year,local.Month,local.Day) switch
+    {
+        (2026,12,24 or 31) or (2027,2,5) => IndexDay.Half,
+        (2026,12,25) or (2027,1,1) or (2027,2,8 or 9) => IndexDay.Closed,
+        _ => IndexDay.Regular
+    };
+
+    internal static bool HongKongBreak(SupervisorInstrument item,DateTimeOffset now)
+    {
+        if (!IsHongKongIndex(item)) return CusBreak(item,now);
+        var local=now.ToOffset(TimeSpan.FromHours(8));
+        if (local.Hour<3 && HongKongDay(local.AddDays(-1))!=IndexDay.Regular) return true;
+        return HongKongDay(local) switch
+        {
+            IndexDay.Closed => true,
+            IndexDay.Half => local.TimeOfDay >= TimeSpan.FromHours(12.5),
+            _ => local.Hour==12
+        };
+    }
+
+    // Intersect the broad contract header with tradable segments. The early
+    // morning belongs to the preceding evening, even across a holiday boundary.
+    internal static IEnumerable<TradingSession> IndexSegments(TradingSession outer)
+    {
+        var hk=TimeSpan.FromHours(8);
+        var date=new DateTimeOffset(outer.EndUtc.ToOffset(hk).Date,hk);
+        for (; date.AddHours(27)>outer.StartUtc; date=date.AddDays(-1))
+        {
+            var day=HongKongDay(date);
+            if (day==IndexDay.Closed) continue;
+            var half=day==IndexDay.Half || outer.EndUtc==date.AddHours(12.5);
+            if (!half)
+            {
+                if (Intersect(17,27) is { } night) yield return night;
+                if (Intersect(13,16.5) is { } afternoon) yield return afternoon;
+            }
+            if (Intersect(9.25,half ? 12.5 : 12) is { } morning) yield return morning;
+
+            TradingSession? Intersect(double from,double to)
+            {
+                var start=date.AddHours(from);
+                var end=date.AddHours(to);
+                if (start<outer.StartUtc) start=outer.StartUtc;
+                if (end>outer.EndUtc) end=outer.EndUtc;
+                return start<end ? outer with { StartUtc=start.ToUniversalTime(),EndUtc=end.ToUniversalTime() } : null;
+            }
+        }
+    }
+
     // HKEX USD/CNH futures (CUS), Hong Kong local time. Only intersect a
     // broker-supplied span; this schedule never establishes an open date.
     internal static bool IsCus(SupervisorInstrument item) =>
@@ -241,27 +302,9 @@ internal sealed partial class MarketDataService
                 segments.AddRange(MarketCalendar.CusSegments(row));
                 continue;
             }
-            var noon = new DateTimeOffset(row.EndUtc.ToOffset(TimeSpan.FromHours(8)).Date.AddHours(12),TimeSpan.FromHours(8));
-            if (row.Source!="o3105" || !CodexSupervisorAnalyst.IndexBreak(item,noon))
-            {
-                segments.Add(row);
-                continue;
-            }
-            // Intersect the reported span with HK index sessions. Never extend a
-            // short day or manufacture a session outside the contract header.
-            for (var day=noon; day.AddHours(15)>row.StartUtc; day=day.AddDays(-1))
-            {
-                Add(day.AddHours(5),day.AddHours(15));
-                Add(day.AddHours(1),day.AddHours(4.5));
-                var halfDay = row.EndUtc==day.AddMinutes(30);
-                Add(day.AddMinutes(-165),halfDay ? row.EndUtc : day);
-            }
-            void Add(DateTimeOffset from,DateTimeOffset until)
-            {
-                var start = row.StartUtc>from ? row.StartUtc : from;
-                var end = row.EndUtc<until ? row.EndUtc : until;
-                if (start<end) segments.Add(row with { StartUtc=start.ToUniversalTime(),EndUtc=end.ToUniversalTime() });
-            }
+            if (row.Source=="o3105" && MarketCalendar.IsHongKongIndex(item))
+                segments.AddRange(MarketCalendar.IndexSegments(row));
+            else segments.Add(row);
         }
         return segments.ToArray();
     }

@@ -292,6 +292,41 @@ internal static class MarketDataChecks
                 Source="calendar/open/test",EndUtc=bell.AddHours(3), ReceivedUtc=bell.AddMinutes(-1) });
             Check((await service.SessionsAsync(hk,friday,token)) is [{ Source:"calendar/open/test" }],
                 "authoritative short session beats newer broad contract header");
+            var earlyClose=new DateTimeOffset(2026,12,24,4,30,0,TimeSpan.Zero);
+            var eve=outer with { TradingDay="20261224",StartUtc=earlyClose.AddHours(-19.5),
+                EndUtc=earlyClose.AddHours(4),ReceivedUtc=earlyClose.AddHours(-1) };
+            await store.SaveAsync([],earlyClose,token,session:eve);
+            var eveHours=(await service.SessionsAsync(hk,earlyClose,token))
+                .Where(s=>s.TradingDay==eve.TradingDay).ToArray();
+            Check(eveHours.Length==2 && eveHours[0].StartUtc==earlyClose.AddMinutes(-195) &&
+                eveHours[0].EndUtc==earlyClose && eveHours[1].StartUtc==eve.StartUtc &&
+                eveHours[1].EndUtc==earlyClose.AddHours(-9.5) &&
+                MarketSessionResolver.LastClose(new(hk,1),earlyClose.AddHours(2),eveHours)==earlyClose,
+                "HKFE half day retains prior night and ends at 12:30 HKT despite a full-day o3105 span");
+            foreach (var close in new[]{earlyClose,earlyClose.AddDays(7),earlyClose.AddDays(43)})
+            {
+                Check(!await service.IsClosedAsync(hk,close.AddMinutes(-30),token) &&
+                    !await service.IsClosedAsync(hk,close.AddTicks(-1),token) &&
+                    await service.IsClosedAsync(hk,close,token) &&
+                    await service.IsClosedAsync(hk,close.AddHours(5),token) &&
+                    await service.IsClosedAsync(hk,close.AddHours(13),token) &&
+                    !await service.IsClosedAsync(cus,close.AddHours(2),token),
+                    "HKFE index only: no lunch interruption or evening reopening on half days");
+            }
+            Check(!MarketCalendar.IndexSegments(eve with { StartUtc=eve.StartUtc.AddDays(1),
+                EndUtc=eve.EndUtc.AddDays(1) }).Any() && await service.IsClosedAsync(hk,earlyClose.AddDays(1),token),
+                "next contract header cannot restore a cancelled evening or holiday");
+            Check(MarketCalendar.HongKongBreak(hk with { Symbol="HBIZ26",Exchange="HKFE" },earlyClose) &&
+                !MarketCalendar.HongKongBreak(hk with { Symbol="MCAZ26" },earlyClose),
+                "biotech index follows the half day, MSCI contracts are excluded");
+            var eveService=new MarketDataService(new(factory),new(factory),new Clock(earlyClose.AddHours(1)));
+            var afterClose=await eveService.GetBarsAsync(new(hk,1,210),
+                new(MarketUse.LiveAnalysis,earlyClose.AddHours(1)),token);
+            Check(afterClose.Reason=="SessionBreak","no live gap repair after half-day close");
+            await store.SaveAsync([],earlyClose,token,session:eve with { Target="calendar/"+hk.Id,
+                Source="calendar/open/test",StartUtc=earlyClose.AddHours(1),EndUtc=earlyClose.AddHours(2) });
+            Check(!await service.IsClosedAsync(hk,earlyClose.AddHours(1),token),
+                "explicit contract calendar wins over the bundled half-day rule");
             var corrected = rows[^1] with { ReceivedUtc=clock.Now, Close=101 };
             await store.SaveAsync([MarketDataStore.Bar(key,corrected)],clock.Now,token);
             await store.SaveAsync([MarketDataStore.Bar(key,corrected),MarketDataStore.Bar(key,rows[^1])],clock.Now,token);
@@ -914,6 +949,41 @@ internal static class MarketDataChecks
         }).Task;
         if (!await repair || await service.RepairPreviousStockAsync(item,clock.Now,()=>true,Reserve,token) ||
             sends!=1 || fake.TryTake()) throw new Exception("duplicate previous session page");
+
+        // A complete previous-session tail (220 continuous bars and the closing print)
+        // may still carry a broker cursor for earlier data. Allow just one transmission.
+        var paged=stock with { Id="Stock/KOSPI/991105",Symbol="991105" };
+        var end=open.AddDays(-1).AddHours(6.5);
+        var range=new MarketRange(end.AddMinutes(-230),end);
+        var query=new BarQuery(paged,1,230,range);
+        int attempts=0;
+        var live=new MarketReadContext(MarketUse.LiveAnalysis,clock.Now,Reserve:()=>++attempts==1);
+        var before=scheduler.Transmissions;
+        var read=service.GetBarsAsync(query,live,token);
+        var page=await fake.NextAsync(token);
+        await dispatcher.InvokeAsync(()=>
+        {
+            page.Query.IsNext=true;
+            page.Query.Output["t8412OutBlock"]=[new(){["shcode"]=paged.Symbol,
+                ["cts_date"]="20261222",["cts_time"]="114000"}];
+            page.Query.RespondRows("t8412OutBlock1",Enumerable.Range(0,221).Select(i=>new Dictionary<string,string>
+            {
+                ["date"]="20261222",["time"]=i==0 ? "153000" : new TimeOnly(15,20).AddMinutes(1-i).ToString("HHmmss"),
+                ["open"]="100",["high"]="103",["low"]="99",["close"]="101",["jdiff_vol"]="40"
+            }).ToArray());
+        }).Task;
+        var complete=await read.WaitAsync(token);
+        if (complete is not {Status:MarketStatus.Complete,Items.Length:221,Reason:null,RetryAfterUtc:null,Persisted:true} ||
+            attempts!=2 || scheduler.Transmissions!=before+1 || fake.TryTake())
+            throw new Exception($"covered previous page misclassified: {complete.Status} {complete.Reason} {complete.Items.Length} rows, {attempts} reservations");
+        var saved=new BackfillCoordinator.Batch(complete.Items,true,"budget_exhausted");
+        var gap=CoveragePlanner.Assess(query,live,complete.Items[70..],sessions,"Mixed");
+        if (gap.Reason!="MissingRange" || MarketDataService.CoveredPreviousStockRepair(query,live,sessions,gap,saved) ||
+            MarketDataService.CoveredPreviousStockRepair(query,live,[],complete,saved) ||
+            MarketDataService.CoveredPreviousStockRepair(query,live,sessions,complete,saved with {Persisted=false}) ||
+            MarketDataService.CoveredPreviousStockRepair(query,live,sessions,complete,saved with {Failure="PartialPage"}) ||
+            MarketDataService.CoveredPreviousStockRepair(query,live,sessions,complete,saved with {Failure="contract_mismatch"}))
+            throw new Exception("coverage gaps, unknown sessions, failed saves and provider errors must not be waived");
         var key=MarketDataService.BarsKey(service.EnvironmentId,new(item,1));
         clock.Now=open.AddMinutes(11);
         await service.Store.SaveAsync(Enumerable.Range(0,11).Select(i=>MarketDataStore.Bar(key,

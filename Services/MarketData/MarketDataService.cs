@@ -34,7 +34,7 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
     };
     internal bool BackfillEnabled => Environment.GetEnvironmentVariable("DUMBTRADER_BACKFILL") != "0";
     internal bool CollectionEnabled => Environment.GetEnvironmentVariable("DUMBTRADER_COLLECT") != "0";
-    internal async Task<bool> IsClosedAsync(SupervisorInstrument item,DateTimeOffset now,CancellationToken token, bool scheduledBreak = false)
+    internal async Task<bool> IsClosedAsync(SupervisorInstrument item,DateTimeOffset now,CancellationToken token)
     {
         var sessions = await SessionsAsync(item,now,token).ConfigureAwait(false);
         if (item.Market=="Stock")
@@ -52,7 +52,7 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
             if (calendar.Any(s => s.StartUtc <= now && now < s.EndUtc)) return false;
             if (calendar.Any(s => s.TradingDay == tradingDay)) return true;
         }
-        if (scheduledBreak || MarketCalendar.CusBreak(item,now)) return true;
+        if (MarketCalendar.HongKongBreak(item,now)) return true;
         if (sessions.Any(s=>s.StartUtc<=now && s.EndUtc>now)) return false;
         var previous = sessions.Where(s=>s.EndUtc<=now).MaxBy(s=>s.EndUtc);
         return previous != null && sessions.Any(s=>s.StartUtc>now) && now-previous.EndUtc<=TimeSpan.FromDays(7);
@@ -191,7 +191,7 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
         var cacheable = ctx.Purpose == MarketUse.Preview && q.Range == null && ctx.KnownAtUtc == null && count <= 180;
         var sessions = await SessionsAsync(q.Item, ctx.KnownAtUtc ?? now, token).ConfigureAwait(false);
         if (ctx.Purpose==MarketUse.LiveAnalysis && q.Range==null && q.Minutes<1440 &&
-            MarketCalendar.CusBreak(q.Item,now) && !sessions.Any(s=>s.Source.StartsWith("calendar/open/") &&
+            MarketCalendar.HongKongBreak(q.Item,now) && !sessions.Any(s=>s.Source.StartsWith("calendar/open/") &&
                 s.StartUtc<=now && now<s.EndUtc))
             return new([],MarketStatus.Unavailable,"calendar","SessionBreak");
         if (q.Item.Market=="OFuture" && q.Minutes is 1 or 5 or 10 && q.Range==null &&
@@ -303,7 +303,7 @@ internal sealed partial class MarketDataService(MarketDataStore store, LocalMark
                 var combined = valid.Concat(bars).OrderByDescending(b=>b.ReceivedUtc).DistinctBy(b=>b.OpenUtc)
                     .OrderBy(b=>b.OpenUtc).TakeLast(count).ToArray();
                 var history = CoveragePlanner.Assess(q,ctx,combined,sessions,valid.Length==0 ? source : "Mixed");
-                if (batch.Failure is { } failure)
+                if (batch.Failure is { } failure && !CoveredPreviousStockRepair(q,ctx,sessions,history,batch))
                     history = history with { Reason=failure, Status=combined.Length==0 ? MarketStatus.Empty : MarketStatus.Partial };
                 if (history.Status != MarketStatus.Complete)
                 {

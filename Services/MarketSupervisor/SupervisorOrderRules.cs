@@ -259,29 +259,31 @@ internal static class SupervisorOrderRules
         return false;
     }
 
-    // Only a single replacement of the parent's unfilled balance is supported.
-    // Require a unique link in the order ledger, independently counted executions
-    // and a terminal child. A cumulative parent fill cannot be counted twice.
+    // Verify each edge of a closing chain. Every link has its own nonzero fills,
+    // a strictly smaller outstanding quantity and a strictly later send time.
+    // The child is also checked as a parent if its remainder was amended again.
     private static bool ProvesReplacement(SupervisorBrokerOrder parent, ILookup<string,SupervisorBrokerOrder> ledger,
-        ILookup<string,FutureExecution> details, DateTime? lastEntry)
+        ILookup<string,FutureExecution> details, DateTime? lastOpeningFill)
     {
         var parentId=parent.Number.TrimStart('0');
         var children=ledger.SelectMany(g=>g).Where(r=>r.OriginalNumber?.TrimStart('0')==parentId).ToArray();
-        if (children.Length!=1 || parent.OriginalNumber?.TrimStart('0').Length>0 ||
+        if (children.Length!=1 ||
             parent.Executed<=0 || parent.Cancelled!=0 || parent.Rejected!=0 ||
             parent.Modified<=0 || (decimal)parent.Executed+parent.Modified!=parent.Quantity) return false;
         var child=children[0];
         var childId=child.Number.TrimStart('0');
         if (childId.Length==0 || childId==parentId || ledger[childId].Count()!=1 ||
             child.Side!=parent.Side || child.ConfirmedDay!=parent.ConfirmedDay ||
-            child.Quantity!=parent.Modified || child.Executed!=child.Quantity || child.Remaining!=0 ||
-            child.Modified!=0 || child.Cancelled!=0 || child.Rejected!=0 ||
-            ledger.SelectMany(g=>g).Any(r=>r.OriginalNumber?.TrimStart('0')==childId)) return false;
+            child.Quantity!=parent.Modified || child.Executed<=0 || child.Remaining!=0 ||
+            child.Modified<0 || (decimal)child.Executed+child.Modified!=child.Quantity ||
+            child.Cancelled!=0 || child.Rejected!=0 ||
+            child.Modified==0 && ledger.SelectMany(g=>g).Any(r=>r.OriginalNumber?.TrimStart('0')==childId)) return false;
         var original=details[parentId].ToArray();
         var replaced=details[childId].ToArray();
         return original.Sum(e=>(decimal)e.Quantity)==parent.Executed &&
             replaced.Sum(e=>(decimal)e.Quantity)==child.Executed &&
-            original.All(e=>e.OriginalNumber.Length==0 && e.SentLocal>lastEntry) &&
+            original.All(e=>e.OriginalNumber.TrimStart('0')==(parent.OriginalNumber?.TrimStart('0') ?? "") &&
+                e.SentLocal>lastOpeningFill) &&
             replaced.All(e=>e.OriginalNumber.TrimStart('0')==parentId && e.SentLocal>original.Max(p=>p.FilledLocal));
     }
 
@@ -322,7 +324,8 @@ internal static class SupervisorOrderRules
             rows[0].Modified!=0 || rows[0].OriginalNumber?.TrimStart('0').Length>0 ||
             entry.Any(e=>e.OriginalNumber.Length>0)) return local;
         var lastEntry = entry.Max(e=>e.FilledLocal);
-        var groups = exit.OrderBy(e=>e.FilledLocal).GroupBy(e=>e.OrderNumber.TrimStart('0')).ToArray();
+        var laterDetails = exit.OrderBy(e=>e.FilledLocal).ToLookup(e=>e.OrderNumber.TrimStart('0'));
+        var groups = laterDetails.ToArray();
         // Number groups locally. Do not log account, broker order or execution identifiers.
         string Describe(IGrouping<string,FutureExecution> group,int index)
         {
@@ -340,7 +343,7 @@ internal static class SupervisorOrderRules
             return $"#{index+1} {first.Side} {first.Day:MMdd} 발송 {first.SentLocal:MMdd-HHmmss.fff} 체결 {first.FilledLocal:MMdd-HHmmss.fff}~{group.Last().FilledLocal:HHmmss.fff} {group.Sum(e=>(decimal)e.Quantity)}/{first.OrderQuantity} 원장 {detail}";
         }
         summary += $" · 진입 {local.Order.Side} {lastEntry:MMdd-HHmmss.fff} {qty}계약 · " +
-            string.Join(" · ",groups.Take(4).Select(Describe));
+            string.Join(" · ",groups.Take(8).Select(Describe));
         reason = $"{summary} · 후속 체결 없음";
         if (exit.Length==0) return local;
         reason = $"{summary} · 진입 이전·동시 체결 또는 발송/체결 순서 불일치";
@@ -348,6 +351,8 @@ internal static class SupervisorOrderRules
         var added = exit.Any(e=>e.Side==local.Order.Side);
         var allDetails = fills.ToLookup(e=>e.OrderNumber.TrimStart('0'));
         var modified = groups.Any(g=>ledger[g.Key].Any(r=>r.Modified!=0));
+        var lastOpeningFill = added && modified ? exit.Where(e=>e.Side==local.Order.Side).Max(e=>e.FilledLocal) : lastEntry;
+        var verifiedParents = new HashSet<string>(StringComparer.Ordinal);
         foreach (var group in groups)
         {
             var first = group.First();
@@ -367,9 +372,15 @@ internal static class SupervisorOrderRules
                 proof.Executed!=executed || executed+proof.Cancelled+proof.Rejected+proof.Modified!=proof.Quantity) return local;
             var parent=proof.OriginalNumber?.TrimStart('0') ?? "";
             reason = $"{summary} · 정정 부모·자식 연결, 발송 순서 또는 잔량 증빙 부족";
-            if (proof.Modified>0 && (added || !ProvesReplacement(proof,ledger,allDetails,lastEntry)) ||
-                parent.Length>0 && !groups.Any(g=>g.Key==parent && ledger[parent].Any(p=>p.Modified>0)) ||
+            // Groups are ordered by first execution. A replacement cannot be
+            // admitted until its sole parent and all of that parent's fills match.
+            if (parent.Length>0 && !verifiedParents.Contains(parent) ||
                 group.Any(e=>e.OriginalNumber.Length>0 && e.OriginalNumber.TrimStart('0')!=parent)) return local;
+            if (proof.Modified>0)
+            {
+                if (proof.Side==local.Order.Side || !ProvesReplacement(proof,ledger,laterDetails,lastOpeningFill)) return local;
+                verifiedParents.Add(group.Key);
+            }
             // Subsequent executions of one order may omit its order fields. Require
             // at least one full match and never overwrite conflicting nonzero values.
             reason = $"{summary} · 후속 주문 수량·지정가 불일치";
@@ -410,16 +421,21 @@ internal static class SupervisorOrderRules
                 reason=$"{summary} · 독립 재진입 발송 시각·후속 종결 증빙 부족";
                 if (!added || independent || flatAt==null || at.First().Side!=local.Order.Side ||
                     exit.Where(e=>e.FilledLocal>=at.Key).Any(e=>e.SentLocal==null || e.SentLocal<=flatAt) ||
-                    ledger.Any(g=>g.Any(o=>o.Modified!=0))) return local;
+                    ledger.Any(g=>g.Any(o=>o.Modified!=0) && !verifiedParents.Contains(g.Key))) return local;
                 independent=true;
             }
             balance += at.Sum(e=>e.Side==local.Order.Side ? (decimal)e.Quantity : -e.Quantity);
             if (balance==0) flatAt=at.Key;
         }
+        // Do not infer that a scale-in and an amended exit belong to one trade.
+        // Only an independently reopened, fully closed position admits both.
+        reason = $"{summary} · 정정 청산 전 독립 거래 경계 미확인";
+        if (added && modified && !independent) return local;
         reason = $"{summary} · 후속 체결 반영 후 잔량 {balance}계약";
         if (balance!=0) return local;
         reason = $"{summary} · 전량 진입·청산 및 잔고 확인" +
-            (modified ? " · 정정 연결 확인" : independent ? " · 독립 거래 종결 확인" : "");
+            (modified ? $" · 정정 연결 확인 {verifiedParents.Count}건" : "") +
+            (independent ? " · 독립 거래 종결 확인" : "");
         return local with { State="reconciled", ReportedFilled=qty, BalanceConfirmedFills=qty, LastOrderIssue=null };
     }
 

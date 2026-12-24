@@ -252,7 +252,7 @@ public partial class AiMonitoringView : UserControl
         var period = horizon == 2 ? "Day" : horizon == 3 ? "Swing" : null;
         var today = TradeDate.SelectedIndex == 0;
         bool Include(DateTimeOffset at) => !today || TimeZoneInfo.ConvertTime(at, MarketTime.Seoul).Date == _tradeNow.Date;
-        var orders = _otherTrades.Where(r => Include(r.Order.At) && (period == null || r.Horizon == period)).ToArray();
+        var orders = _otherTrades.Where(r => Include(r.ReservedAt) && (period == null || r.Horizon == period)).ToArray();
         OtherTradeGrid.ItemsSource = orders;
         ShowTradeDetails();
         if (_scalpAccounts is not { Length: > 0 } || _scalpVersion < 0) return;

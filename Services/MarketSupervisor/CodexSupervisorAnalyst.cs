@@ -146,6 +146,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
         var streaming = regular && universe.OnPlansReady is not null;
         var spike = !regular && universe.AnalysisKind == "가격 급변";
         var deadlineSeconds = spike ? 30 : streaming ? 110 : 90;
+        var horizonRetryUsed = 0;
         var targetEffort = regular || spike ? "medium" : "high";
         var levels = SupervisorCodexSettings.EffortsFor(preferences.Model ?? "", SupervisorCodexSettings.CachedModels());
         var effort = (preferences.Effort is null or "medium" or "high") && levels.Contains(targetEffort)
@@ -173,8 +174,8 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                 if (account.Positions.ContainsKey(item.Symbol) ||
                     account.Orders.Any(o => o.Symbol == item.Symbol && o.Remaining > 0)) continue;
                 if (_tools.Service is { } service
-                    ? await service.IsClosedAsync(item, began, token, IndexBreak(item, began)).ConfigureAwait(false)
-                    : IndexBreak(item, began) || MarketCalendar.CusBreak(item,began)) closed.Add(item.Id);
+                    ? await service.IsClosedAsync(item, began, token).ConfigureAwait(false)
+                    : MarketCalendar.HongKongBreak(item,began)) closed.Add(item.Id);
             }
             if (closed.Count > 0)
             {
@@ -549,6 +550,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                     foreach (var i in group.Select(id => universe.Instruments[id]).Where(i => !movers.ContainsKey(i.Id)).Take(1))
                         await HydrateAsync(i.Id,5,"initial");
                 var repair = new HashSet<string>(StringComparer.Ordinal);
+                var horizonRepair = new HashSet<string>(StringComparer.Ordinal);
                 async Task<ToolStep> RequestAsync(CodexStrategyGenerator client, string input, int round, bool basic, bool finishOnly,
                     HashSet<string> ids, Dictionary<string, SupervisorEvidence> sources, bool retrying = false)
                 {
@@ -560,6 +562,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                         TimeoutSeconds = Math.Min(settings.TimeoutSeconds,Math.Min(callLimit,Math.Max(1,secondsLeft-1)))
                     };
                     var malformed = new HashSet<string>(StringComparer.Ordinal);
+                    var invalidHorizon = new HashSet<string>(StringComparer.Ordinal);
                     var rejected = new HashSet<string>(StringComparer.Ordinal);
                     var diagnostics = new List<string>();
                     SupervisorSelection[] accepted = [];
@@ -575,17 +578,24 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                         {
                             var error = step.Action == "finish"
                                 ? ValidateSelections(step.Selections, account, universe, ids, sources, eligible, profile,
-                                    rejected, diagnostics, out accepted, malformed)
+                                    rejected, diagnostics, out accepted, malformed, invalidHorizon)
                                 : basic || finishOnly ? "Action은 finish여야 합니다."
                                 : step.Selections is not null ? $"도구 조회 시 Selections는 null이어야 합니다. 배열 길이={step.Selections.Length}"
                                 : null;
-                            if (!basic && !retrying && malformed.Count > 0) return true;
+                            // At most one batch per analysis, including concurrent groups. Reuse its
+                            // finish-only missing-answer request and leave time for publication.
+                            if (!basic && !retrying && !spike && invalidHorizon.Count > 0 &&
+                                clock.GetUtcNow() < began.AddSeconds(deadlineSeconds - 20) &&
+                                Interlocked.CompareExchange(ref horizonRetryUsed, 1, 0) == 0)
+                                horizonRepair.UnionWith(invalidHorizon);
+                            if (!basic && !retrying && (malformed.Count > 0 || horizonRepair.Overlaps(ids))) return true;
                             if (error is not null)
                             {
                                 var message =
                                     $"Codex 응답 검증 실패 [{market} · 분할 {index + 1}/{groups.Length} · {(basic ? "기본 비교" : $"{round + 1}회차")} · Action={LogId(step.Action)}] " +
                                     $"{error} (실행 ID={runId:N})";
-                                if (rejected.Count > 0) throw new SelectionValidationException(message);
+                                if (rejected.Count > 0 || retrying && horizonRepair.Overlaps(ids))
+                                    throw new SelectionValidationException(message);
                                 throw new InvalidOperationException(message);
                             }
                             return true;
@@ -598,6 +608,7 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                         {
                             repair.UnionWith(malformed);
                             rejected.ExceptWith(malformed);
+                            rejected.ExceptWith(horizonRepair);
                         }
                         wanted.ExceptWith(rejected);
                         foreach (var message in diagnostics)
@@ -678,7 +689,8 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                         row.Id, row.Name, row.Exchange, row.ContractMonth, row.IsEtf,
                         MaxSwingSessions=maxSessions.GetValueOrDefault(row.Id),
                         ExistingPolicy=assigned.TryGetValue(row.Id,out var held) && account.Positions.ContainsKey(row.Symbol)
-                            ? new { held.StrategyId,Period=held.Profile?.Label,held.ExitBy,held.ProfitTarget } : null,
+                            ? new { held.StrategyId,Period=held.Profile?.Label,Horizon=held.Profile?.Horizon,
+                                HoldingSessions=held.Profile?.HoldingSessions,TargetR=held.Profile?.TargetR,held.ExitBy,held.ProfitTarget } : null,
                         Quote = movers.GetValueOrDefault(row.Id),
                         BlockedBuyStrategies = universe.Candidates.FirstOrDefault(c => c.Instrument.Id == row.Id)?.ChangePercent >= 15
                             ? BreakoutStrategies : market == "Stock" && StockAnalysisPolicy.OpeningExpired(promptAt)
@@ -825,17 +837,21 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                             "Rationale.Support와 Oppose에는 해당 선택의 EvidenceIds에 있는 ID만 넣는다. " +
                             "설명은 Reason에만 쓰고 근거 구분이 불확실하면 Rationale은 null로 둔다.";
                     }
+                    var correctingHorizon = retrying && idsForCall.Overlaps(horizonRepair);
+                    if (correctingHorizon)
+                        input += "\n자동 기간 교정 요청 (1회). 이번 후보만 다시 판단한다. AutoChoices[StrategyId]와 MaxSwingSessions를 확인하고 " +
+                            "기간·거래일 수·TargetR이 모두 맞는 경우에만 진입을 배정한다. 근거가 부족하면 watch로 둔다.";
                     var dataCutoff = clock.GetUtcNow();
                     ToolStep step;
                     try
                     {
                         step = await RequestAsync(client, input, round, false, finishOnly, idsForCall, evidence, retrying).ConfigureAwait(false);
                     }
-                    catch (Exception ex) when (retrying && idsForCall.Overlaps(repair) &&
+                    catch (Exception ex) when (retrying && (correctingHorizon || idsForCall.Overlaps(repair)) &&
                         ex is SelectionValidationException or TimeoutException &&
                         (decisions.Count > 0 || wanted.Count > idsForCall.Count))
                     {
-                        warnings.Add($"근거 ID 재검증 실패 · 해당 종목 제외 · {ex.Message}");
+                        warnings.Add((correctingHorizon ? "자동 기간" : "근거 ID") + $" 재검증 실패 · 해당 종목 제외 · {ex.Message}");
                         wanted.ExceptWith(idsForCall);
                         step = new("finish",null,null,null,null,null,null,null,null,[]);
                     }
@@ -907,7 +923,9 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
                             else
                             {
                                 retry.Enqueue(missing);
-                                warnings.Add((repair.Overlaps(missing) ? "근거 ID 오류" : "AI 판단 누락") + $" · 재요청 {names}");
+                                var reason = horizonRepair.Overlaps(missing) ? "자동 기간 오류" :
+                                    repair.Overlaps(missing) ? "근거 ID 오류" : "AI 판단 누락";
+                                warnings.Add(reason + $" · 재요청 {names}");
                             }
                         }
                         if (decisions.Count < wanted.Count || groups.Length > 1)
@@ -1203,7 +1221,8 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
     internal static string? ValidateSelections(SupervisorSelection[]? values, SupervisorAccountState account,
         SupervisorUniverse universe, HashSet<string> wanted, Dictionary<string, SupervisorEvidence> evidence,
         IReadOnlyDictionary<string, SupervisorStrategy> eligible, TradingProfile profile,
-        HashSet<string> rejected, List<string> diagnostics, out SupervisorSelection[] accepted, HashSet<string>? malformed = null)
+        HashSet<string> rejected, List<string> diagnostics, out SupervisorSelection[] accepted, HashSet<string>? malformed = null,
+        HashSet<string>? invalidHorizon = null)
     {
         accepted = [];
         if (values is null) return "Selections가 null입니다. 배열이 필요합니다.";
@@ -1323,10 +1342,6 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
             at += $"StrategyId={LogId(p.StrategyId)} · ";
             if (p.Direction == "watch") return at + "watch에서는 StrategyId가 null이어야 합니다.";
             if (!eligible.TryGetValue(p.StrategyId, out var active)) return at + "미등록 전략 또는 투자 기간 불일치";
-            if (profile.Horizon=="Auto" && p.Direction is "buy" or "short" &&
-                (!AutoHorizon.Valid(p.Horizon,p.HoldingSessions,p.TargetR) ||
-                 !AutoHorizon.Choices(active).Contains(p.Horizon)))
-                return at+"자동 기간·전략 불일치. AutoChoices와 HoldingSessions(Scalp 0, Day 1, Swing 2~10), TargetR을 확인하세요.";
             if (p.Direction is "buy" or "short" && universe.Candidates.FirstOrDefault(c => c.Instrument.Id == target.Id) is { } candidate)
             {
                 if (candidate.BestBid is > 0 && candidate.BestAsk is > 0 &&
@@ -1342,6 +1357,18 @@ internal sealed partial class CodexSupervisorAnalyst(CodexStrategyGenerator code
             if (!SupervisorCatalog.Supports(active, target.Market, p.Direction)) return at + "전략이 해당 시장 또는 방향을 지원하지 않습니다.";
             if (!SupervisorCatalog.CanManage(active, account.Positions.GetValueOrDefault(target.Symbol)))
                 return at + "전략이 현재 보유 방향을 관리할 수 없습니다.";
+            if (profile.Horizon == "Auto" && p.Direction is "buy" or "short")
+            {
+                var choices = AutoHorizon.Choices(active);
+                if (!AutoHorizon.Valid(p.Horizon, p.HoldingSessions, p.TargetR) || !choices.Contains(p.Horizon))
+                {
+                    if (choices.Length > 0 && !account.Positions.ContainsKey(target.Symbol) &&
+                        !account.Orders.Any(o => o.Symbol == target.Symbol && o.Remaining > 0))
+                        invalidHorizon?.Add(target.Id);
+                    return at + $"자동 기간·전략 불일치. AutoChoices=[{string.Join(",", choices)}], " +
+                        $"Horizon={LogId(p.Horizon)}, HoldingSessions={p.HoldingSessions}, TargetR={p.TargetR}";
+                }
+            }
             return null;
         }
     }

@@ -720,6 +720,25 @@ internal static class SupervisorChecks
                         log.Steps.Last().Detail!.Contains(six.Values.Last().DisplayLabel) &&
                         log.FinalSummary!.Contains("5/6"), "deadline keeps five published decisions and identifies the missing candidate");
                 }
+                foreach (var context in new[] { "repair-horizon", "invalid-horizon" })
+                {
+                    var previousCalls = options.CodexUsage.Read(DateTimeOffset.UtcNow).Calls;
+                    var delivered = new List<string>();
+                    var reviewed = await planner.PlanAsync(snapshot, universe with
+                    {
+                        ReviewContext = context,
+                        OnPlansReady = plans => delivered.AddRange(plans.Select(p => p.Selection.InstrumentId))
+                    }, token);
+                    Check(options.CodexUsage.Read(DateTimeOffset.UtcNow).Calls == previousCalls + 2 &&
+                        reviewed.Single(p => p.Selection.InstrumentId == held.Id).Selection.Direction == "hold",
+                        "one horizon repair preserves the valid holding");
+                    Check(context == "repair-horizon"
+                        ? delivered.SequenceEqual([held.Id, Broker.Equity.Id]) &&
+                            reviewed.Single(p => p.Selection.InstrumentId == Broker.Equity.Id).Selection is
+                                { Direction: "watch", StrategyId: null, Horizon: null }
+                        : delivered.SequenceEqual([held.Id]) && reviewed.Length == 1,
+                        "publish valid peer first, accept a corrected watch and exclude persistent mismatches");
+                }
             }
             reopened.SaveCodexSettings(saved with { StockHorizon = "Scalp", StockRevision = Guid.NewGuid() });
             var scalp = reopened.LoadCodexSettings()!.Profile("Stock");
@@ -840,6 +859,26 @@ internal static class SupervisorChecks
         Check(args.Contains($"model_reasoning_effort=\"{expectedEffort}\""), "regular and precise reasoning effort reaches CLI");
         Check(payload.GetProperty("candidates").EnumerateArray().All(c =>
             c.GetProperty("orderBook").GetString()!.Contains("양방향")), "preloaded quotes available before each analysis");
+        if (payload.GetProperty("reviewContext").GetString() is "repair-horizon" or "invalid-horizon")
+        {
+            var retryHorizon = input.Contains("자동 기간 교정 요청");
+            var subjectId = Broker.Equity.Id;
+            Check(input.Contains("AutoChoices[StrategyId]") && input.Contains("MaxSwingSessions가 2 미만") &&
+                payload.GetProperty("autoChoices").GetProperty("trend-long").EnumerateArray().Single().GetString() == "Swing",
+                "the prompt distinguishes Swing-only strategies and unavailable sessions");
+            if (retryHorizon)
+                Check(subjects.SetEquals([subjectId]) && payload.GetProperty("remainingCalls").GetInt32() == 0,
+                    "retry only the mismatched candidate with no research calls");
+            var repairPicks = new List<SupervisorSelection>();
+            if (!retryHorizon) repairPicks.Add(new("Stock/KOSPI/111111", "hold", null, "보유 관리", []));
+            repairPicks.Add(retryHorizon && payload.GetProperty("reviewContext").GetString() == "repair-horizon"
+                ? new(subjectId, "watch", null, "확인된 세션 부족", [])
+                : new(subjectId, "buy", "trend-long", "기간 불일치", ["market/" + subjectId])
+                    { Horizon = "Day", HoldingSessions = 1 });
+            await File.WriteAllTextAsync(args[Array.IndexOf(args, "--output-last-message") + 1],
+                JsonSerializer.Serialize(new { Action = "finish", Selections = repairPicks }));
+            return;
+        }
         if (payload.GetProperty("universe").GetString() == "timing-31")
         {
             var selections = payload.GetProperty("candidates").EnumerateArray()
@@ -1116,6 +1155,39 @@ internal static class SupervisorChecks
                     Replay(later with {SentLocal=cover.FilledLocal},back)==submission &&
                     Replay(later,back with {Quantity=8})==submission && Replay(later,back,back)==submission,
                     "HMH subsequent nine contracts need an independent flat boundary and proven terminal fills");
+
+                // The 24 Dec log showed 8 short -> 8 covered -> 9 short, then
+                // 5/9 and 3/4. The final link was truncated, so exercise both
+                // an unproven remainder and a separate synthetic proof of it.
+                var five=back with {Quantity=5,Price=100,SentLocal=new(2026,12,18,16,37,17),
+                    FilledLocal=new(2026,12,18,16,37,30)};
+                var three=five with {OrderNumber="69",OriginalNumber="68",ExecutionNumber="92",
+                    Quantity=3,OrderQuantity=4,SentLocal=new(2026,12,18,16,37,35),FilledLocal=new(2026,12,18,16,37,42)};
+                var final=three with {OrderNumber="70",OriginalNumber="69",ExecutionNumber="93",
+                    Quantity=1,OrderQuantity=1,SentLocal=new(2026,12,18,16,38,0),FilledLocal=new(2026,12,18,16,38,1)};
+                var root=backRow with {Executed=5,Modified=4};
+                var middle=backRow with {Number="69",OriginalNumber="00068",Quantity=4,Executed=3,Modified=1};
+                var end=backRow with {Number="70",OriginalNumber="00069",Quantity=1,Executed=1};
+                SupervisorSubmission Amend(FutureExecution[] closingFills,out string message,params SupervisorBrokerOrder[] closes) =>
+                    SupervisorOrderRules.RecoverClosedEntry(submission,historic,flat.TradeDay,
+                        [open,cover,later,..closingFills],[proof,full,laterRow,..closes],out message,next);
+                Check(Amend([final,three,five],out var trace,end,middle,root) is
+                        {State:"reconciled",KnownFilled:8,BalanceConfirmedFills:8} &&
+                    trace.Contains("#5") && trace.Contains("부모 #4") && trace.Contains("독립 거래 종결 확인") &&
+                    !trace.Contains("00069"), "verified ordered replacements close only the original eight");
+                Check(Amend([five,three],out _,root,middle)==submission &&
+                    Amend([five,three],out _,root,middle,end)==submission &&
+                    Amend([five,three,final],out _,root,middle)==submission &&
+                    Amend([five,three,final],out _,root,middle,end with {OriginalNumber="68"})==submission &&
+                    Amend([five,three,final with {OriginalNumber="68"}],out _,root,middle,end)==submission &&
+                    Amend([five,three,final with {OriginalNumber=""}],out _,root,middle,end)==submission &&
+                    Amend([five,three,final with {SentLocal=three.FilledLocal}],out _,root,middle,end)==submission &&
+                    Amend([five,three,final with {ExecutionNumber="92"}],out _,root,middle,end)==submission &&
+                    Amend([five,three,final],out _,root,middle with {Modified=2},end)==submission &&
+                    Amend([five,three,final],out _,root,middle,end with {Remaining=1})==submission &&
+                    Amend([five,three,final],out _,root,middle,end,end with {Number="71"})==submission &&
+                    Amend([five,three,final],out _,root with {OriginalNumber="70"},middle,end)==submission,
+                    "incomplete, out-of-order, ambiguous and cyclic replacement evidence must keep the entry pending");
             }
             Check(Reconcile([open,split,tail],full).State=="reconciled" &&
                 Reconcile([open,split,tail])==submission &&
@@ -1318,11 +1390,25 @@ internal static class SupervisorChecks
         Check(reader.RecentHolding(stock) == held && broker.AccountReads == 17, "verified holdings can share a short monitoring read");
         var exit = await reader.PreflightAsync(stock, default, exit: true);
         Check(broker.AccountReads == 18 && broker.RiskReads == riskReads + 2 && exit.StillCurrent() &&
-            SupervisorAccountReader.CanExitHolding(held, exit.State, position), "exit revalidates cached holdings");
+            SupervisorAccountReader.CanExitHolding(held, exit.State, position, out var same) && !same,
+            "exit revalidates cached holdings without an immediate poll");
         var changed = held with { Orders = [new(position.Symbol, "42", SupervisorOrderSide.Sell, 1, 100, 1, clock.GetUtcNow())] };
-        Check(!SupervisorAccountReader.CanExitHolding(held, changed, position) &&
-            !SupervisorAccountReader.CanExitHolding(held, held with { Positions = new Dictionary<string, SupervisorPosition>() }, position),
-            "changed holdings and pending orders prevent stale exits");
+        Check(!SupervisorAccountReader.CanExitHolding(held, changed, position, out var newPending) && newPending &&
+            !SupervisorAccountReader.CanExitHolding(held, held with { Positions = new Dictionary<string, SupervisorPosition>() },
+                position, out var sold) && sold, "verified changes block stale exits and request one fresh poll");
+        Check(!SupervisorAccountReader.CanExitHolding(changed, changed, position, out var repeated) && !repeated &&
+            !SupervisorAccountReader.CanExitHolding(held, changed with { StockOrdersVerified=false }, position, out var unverified) && !unverified &&
+            !SupervisorAccountReader.CanExitHolding(held, changed with { Incomplete=true }, position, out var incomplete) && !incomplete &&
+            !SupervisorAccountReader.CanExitHolding(held, changed with { Epoch=held.Epoch+1 }, position, out var replaced) && !replaced,
+            "repeated pending orders and untrusted exit preflights cannot trigger an immediate polling loop");
+        var amended=new SupervisorSubmission(stock.Key,Broker.Equity.Id,1,at,
+            new(SupervisorOrderSide.Sell,2,100),"42","accepted"){ ReplaceAttempts=1 };
+        var cancelled=amended with {State="cancelled"};
+        Check(!MarketSupervisor.NeedsOrderRefresh(amended,amended) &&
+            !MarketSupervisor.NeedsOrderRefresh(amended,amended with {LastOrderIssue="price unavailable"}) &&
+            !MarketSupervisor.NeedsOrderRefresh(cancelled,cancelled) &&
+            MarketSupervisor.NeedsOrderRefresh(amended,amended with {ReplaceAttempts=2}) &&
+            MarketSupervisor.NeedsOrderRefresh(amended,cancelled), "only new replacement attempts or cancellations force an immediate poll");
         reader.Invalidate(stock.Key);
         Check(!exit.StillCurrent() && reader.RecentHolding(stock) == null, "notice invalidates exit and cached holding");
         await Read(true);
@@ -1338,10 +1424,10 @@ internal static class SupervisorChecks
             XingTrQuerySchedulerService.EstimateQuoteBudget(TimeSpan.FromSeconds(12), 5).TotalSeconds == 7,
             "quote budget follows queue within bounds");
         var index = Broker.Contract with { Exchange = "HKEX", Symbol = "HSIZ26" };
-        Check(CodexSupervisorAnalyst.IndexBreak(index, at) &&
-            !CodexSupervisorAnalyst.IndexBreak(index with { Symbol = "CUSF27" }, at) &&
-            !CodexSupervisorAnalyst.IndexBreak(index, at.AddMinutes(60)) &&
-            !CodexSupervisorAnalyst.IndexBreak(index, at.AddSeconds(-1)), "HKEX lunch by product and local time");
+        Check(MarketCalendar.HongKongBreak(index, at) &&
+            !MarketCalendar.HongKongBreak(index with { Symbol = "CUSF27" }, at) &&
+            !MarketCalendar.HongKongBreak(index, at.AddMinutes(60)) &&
+            !MarketCalendar.HongKongBreak(index, at.AddSeconds(-1)), "HKEX lunch by product and local time");
         using var feed = new MarketFeedCoordinator();
         for (int i = 0; i <= 5; i++)
             feed.ObserveTrade("OFuture", index.Symbol, 100 + i, 2, at.AddMinutes(i));
@@ -1543,8 +1629,9 @@ internal static class SupervisorChecks
                     {Opening=true,Horizon="Day",Filled=7,StrategyId=saved.StrategyId,SourceHash=saved.SourceHash,PlannedExit=due}),
                     "confirmed entry journal");
             if (mode=="stop") before.SaveProtection(new(Broker.Stock.Key,Broker.Equity.Id,126,null,130,125,first));
+            var reservedAt=clock.GetUtcNow().AddMinutes(-1);
             if (mode=="replace")
-                Check(before.Reserve(new(Broker.Stock.Key,Broker.Equity.Id,first.UtcTicks,clock.GetUtcNow().AddMinutes(-1),
+                Check(before.Reserve(new(Broker.Stock.Key,Broker.Equity.Id,first.UtcTicks,reservedAt,
                     new(SupervisorOrderSide.Sell,2,126),"42","accepted")
                     {Horizon="Day",TradingDay="20261215",PlannedExit=due}),"pending deadline exit");
             var journal=new SupervisorStore(path);
@@ -1559,6 +1646,24 @@ internal static class SupervisorChecks
                     && last.Order.Tag==(mode=="stop" ? "hard-stop-loss" : "holding-deadline") && last.PlannedExit==due
                     : broker.Submissions.IsEmpty),
                 "Day recovery "+mode+" · "+string.Join(",",supervisor.GetStatus().Select(x=>x.State)));
+            if (mode=="replace")
+            {
+                var other=Broker.Stock with {Key="other-stock"};
+                var later=reservedAt.AddSeconds(30);
+                Check(journal.Reserve(new(other.Key,Broker.Equity.Id,later.UtcTicks,later,
+                    new(SupervisorOrderSide.Sell,2,125),"44","reconciled")
+                    {Horizon="Day",Filled=2,FirstFill=later.AddSeconds(1),ExitAt=later.AddSeconds(3)}),
+                    "second reservation before replacement");
+                var rows=journal.ReadTradeOrders([Broker.Stock,other]);
+                static string Kst(DateTimeOffset at)=>TimeZoneInfo.ConvertTime(at,MarketTime.Seoul).ToString("MM/dd HH:mm:ss");
+                Check(rows.Length==2 && rows[0].ReservedAt==later && rows[1].ReservedAt==reservedAt &&
+                    rows[1].When==Kst(reservedAt) && rows[1].Order.At>later &&
+                    rows[1].Details.Contains($"마지막 정정 시도 {Kst(rows[1].Order.At)}") &&
+                    !rows[0].Details.Contains("정정 시도") &&
+                    rows[0].Details.Contains($"첫 체결 {Kst(later.AddSeconds(1))}") &&
+                    rows[0].Details.Contains($"최근 청산 체결 {Kst(later.AddSeconds(3))}"),
+                    "order monitor keeps original reservation time and separates replacement and fill times");
+            }
         }
     }
 

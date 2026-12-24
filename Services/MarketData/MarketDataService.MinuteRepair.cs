@@ -23,6 +23,24 @@ internal sealed partial class MarketDataService
         return null;
     }
 
+    private static MarketRange PreviousStockRange(TradingSession prior)
+    {
+        var start=prior.EndUtc.AddMinutes(-230);
+        return new(start<prior.StartUtc ? prior.StartUtc : start,prior.EndUtc);
+    }
+
+    // The stock history cursor can point farther back than the requested tail.
+    // Only waive the refused next page after validating the merged, saved range.
+    internal static bool CoveredPreviousStockRepair(BarQuery query,MarketReadContext context,
+        TradingSession[] sessions,MarketDataResult<MarketBar> history,BackfillCoordinator.Batch batch) =>
+        batch is { Failure:"budget_exhausted", Persisted:true } &&
+        context.Purpose==MarketUse.LiveAnalysis && query is { Item.Market:"Stock", Minutes:1, Range:{ } range } &&
+        PreviousStockSession(sessions,context.AsOfUtc) is { } prior && range==PreviousStockRange(prior) &&
+        history is { Status:MarketStatus.Complete, MissingRanges.Length:0, Items.Length:>0 } &&
+        batch.Bars.Any(b=>b.OpenUtc>=range.FromUtc && b.ClosedUtc<=range.ToUtc) &&
+        history.Items.All(b=>b.Valid && !b.DateOnly && b.ReceivedUtc>=b.ClosedUtc &&
+            b.OpenUtc>=range.FromUtc && b.ClosedUtc<=range.ToUtc && b.ClosedUtc==b.OpenUtc.AddMinutes(1));
+
     internal async Task<bool> RepairPreviousStockAsync(SupervisorInstrument item,DateTimeOffset now,
         Func<bool> current,Func<bool> reserve,CancellationToken token)
     {
@@ -32,9 +50,7 @@ internal sealed partial class MarketDataService
         if (_previousRetry.GetValueOrDefault(key)>now) return false;
         var sessions=await SessionsAsync(item,now,token).ConfigureAwait(false);
         if (PreviousStockSession(sessions,now) is not { } prior) return false;
-        var start=prior.EndUtc.AddMinutes(-230);
-        if (start<prior.StartUtc) start=prior.StartUtc;
-        var range=new MarketRange(start,prior.EndUtc);
+        var range=PreviousStockRange(prior);
         var query=new BarQuery(item,1,230,range);
         var local=await GetBarsAsync(query,new(MarketUse.LocalOnly,now,KnownAtUtc:now,Lifetime:token),token)
             .ConfigureAwait(false);

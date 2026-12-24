@@ -4,18 +4,6 @@ namespace DumbTrader.Services;
 
 internal sealed partial class CodexSupervisorAnalyst
 {
-    // HKEX equity index futures only. Currency futures trade through lunch.
-    internal static bool IndexBreak(SupervisorInstrument item, DateTimeOffset now)
-    {
-        if (item.Exchange is not ("HKEX" or "HKFE")) return false;
-        var local = now.ToOffset(TimeSpan.FromHours(8));
-        if (local.Hour != 12) return false;
-        var symbol = item.Symbol.ToUpperInvariant();
-        var product = symbol.Length > 3 && "FGHJKMNQUVXZ".Contains(symbol[^3]) &&
-            char.IsAsciiDigit(symbol[^2]) && char.IsAsciiDigit(symbol[^1]) ? symbol[..^3] : item.BaseProductCode;
-        return product is "HSI" or "MHI" or "HMH" or "HCEI" or "HHI" or "HMCE" or "MCH" or "HTI";
-    }
-
     internal static string[][] AnalysisGroups(IEnumerable<string> ids, SupervisorAccountState account,
         SupervisorUniverse universe, IReadOnlyDictionary<string, SupervisorCandidate> movers, bool regular)
     {

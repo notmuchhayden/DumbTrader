@@ -470,6 +470,12 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         NotifyStateChanged();
     }
 
+    // A deferred price check can return the same previously amended order
+    // every pass. Only a new cancellation or amendment needs a fresh poll.
+    internal static bool NeedsOrderRefresh(SupervisorSubmission? before, SupervisorSubmission? after) =>
+        before!=null && after!=null && (after.State=="cancelled" && before.State!="cancelled" ||
+            after.ReplaceAttempts>before.ReplaceAttempts);
+
     private void WakeExecution()
     {
         try
@@ -1270,11 +1276,12 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
             var (managedOrder, actionStatus) = await _orderManager.ManageUnfilledOrderAsync(
                 _broker, account, instrument, position, orders, storedOrder, risk, now,
                 CanManageOrder, token, assignment?.ExitBy <= now, _clock).ConfigureAwait(false);
+            var refresh=NeedsOrderRefresh(storedOrder,managedOrder);
             storedOrder = managedOrder;
             if (!IsCurrent(config) || IsManual(instrument)) return;
             if (actionStatus is not null)
             {
-                if (managedOrder?.State == "cancelled" || managedOrder?.ReplaceAttempts > 0)
+                if (refresh)
                 {
                     _accountService?.NotifyAccountTraded(account.Account.Number);
                     WakeExecution();
@@ -1863,12 +1870,14 @@ internal sealed partial class MarketSupervisor : IDisposable, IAsyncDisposable
         if (verifyExit)
         {
             var check = await _accounts.PreflightAsync(account.Account, token, exit: true).ConfigureAwait(false);
-            if (!check.StillCurrent() || !SupervisorAccountReader.CanExitHolding(account, check.State, position) ||
+            var canExit=SupervisorAccountReader.CanExitHolding(account,check.State,position,out var exposureChanged);
+            var current=check.StillCurrent();
+            if (!current || !canExit ||
                 SupervisorOrderRules.InFlight(_store.LastOrder(key.Key, key.Id)) ||
                 !SupervisorOrderRules.Reduces(position, order!))
             {
                 Publish("청산 보류 · 잔고 변동 또는 중복 주문 확인 필요");
-                WakeExecution();
+                if (current && exposureChanged) WakeExecution();
                 return;
             }
             account = check.State;

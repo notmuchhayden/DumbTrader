@@ -49,11 +49,22 @@ internal sealed class SupervisorAccountReader(ISupervisorBroker broker, TimeProv
             entries.GetValueOrDefault(account.Key) == entry ? state : null;
     }
 
-    internal static bool CanExitHolding(SupervisorAccountState prior, SupervisorAccountState fresh, SupervisorPosition position) =>
-        !fresh.Incomplete && (fresh.Account.Market == "OFuture" || fresh.StockOrdersVerified) && fresh.Account == prior.Account &&
-        fresh.Epoch == prior.Epoch && fresh.ConnectionGeneration == prior.ConnectionGeneration &&
-        fresh.TradeDay == prior.TradeDay && fresh.Positions.GetValueOrDefault(position.Symbol) == position &&
-        !fresh.Orders.Any(o => o.Symbol == position.Symbol && o.Remaining > 0);
+    internal static bool CanExitHolding(SupervisorAccountState prior, SupervisorAccountState fresh,
+        SupervisorPosition position, out bool exposureChanged)
+    {
+        exposureChanged = false;
+        if (fresh.Incomplete || fresh.Account.Market != "OFuture" && !fresh.StockOrdersVerified ||
+            fresh.Account != prior.Account || fresh.Epoch != prior.Epoch ||
+            fresh.ConnectionGeneration != prior.ConnectionGeneration || fresh.TradeDay != prior.TradeDay) return false;
+
+        bool Working(SupervisorBrokerOrder order) => order.Symbol == position.Symbol && order.Remaining > 0;
+        var changed = fresh.Positions.GetValueOrDefault(position.Symbol) != position;
+        var pending = fresh.Orders.Any(Working);
+        // Invalid snapshots still block dispatch. Only verified new information
+        // should wake the execution loop ahead of its next scheduled poll.
+        exposureChanged = fresh.ObservedAt >= prior.ObservedAt && (changed || pending && !prior.Orders.Any(Working));
+        return !changed && !pending;
+    }
 
     // Replace the entry so a queued routine read can never hold up preflight.
     internal async Task<(SupervisorAccountState State, Func<bool> StillCurrent, bool ReusedBalance)> PreflightAsync(
